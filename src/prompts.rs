@@ -1,0 +1,308 @@
+//! Every prompt assist sends to Claude, as templates the user can read and edit in the app.
+//!
+//! A template refers to values with `{{name}}`. Edited templates live in `config.toml`
+//! (`[prompts]`, only the ones that differ from the default). If an edited template drops a
+//! value assist can't work without (the diff, the question), assist appends that value at the
+//! end instead of sending a prompt that can't work.
+//!
+//! The output formats (JSON schemas) are fixed: assist reads the answers by field name.
+
+use crate::config::Config;
+
+pub struct PromptDef {
+    pub key: &'static str,
+    pub name: &'static str,
+    /// The prompt this one belongs to (sent in the same session), if any.
+    pub parent: Option<&'static str>,
+    /// When it is sent and to which model.
+    pub about: &'static str,
+    /// `(name, what it holds)`
+    pub vars: &'static [(&'static str, &'static str)],
+    /// Values appended at the end if the template leaves them out.
+    pub required: &'static [&'static str],
+    pub default: &'static str,
+}
+
+pub const REVIEW: &str = "review";
+pub const CONTINUE: &str = "continue_review";
+pub const SESSION_SYSTEM: &str = "session_system";
+pub const BRIEFING: &str = "briefing";
+pub const ESCALATION: &str = "escalation";
+pub const RELAY: &str = "relay";
+pub const FIX_CI: &str = "fix_ci";
+pub const ADVISE: &str = "advise_comments";
+
+const PR_VAR: (&str, &str) =
+    ("pr", "Repository, PR number and URL, branches, author, head commit, title and the author's description");
+
+pub const DEFS: &[PromptDef] = &[
+    PromptDef {
+        key: REVIEW,
+        name: "Review Assist",
+        parent: None,
+        about: "The main prompt. Sent to the Review Assist model once per PR head, when you click Review (or a PR that asks for your review is reviewed automatically). It runs in a checkout of the PR with Read, Grep and Glob. Its answer fills title, description, author_notes, overall, walkthrough and agent_summary.",
+        vars: &[
+            PR_VAR,
+            ("author_comments", "What the author wrote in the PR's comments, reviews and inline comments"),
+            ("diff", "The full diff, or where to read it when it is too large to inline"),
+        ],
+        required: &["pr", "diff"],
+        default: "You are Review Assist, the senior reviewer for this pull request. A human reviewer will read your result and decide; you help them see what matters quickly. Your working directory is a checkout of the PR head; read any file you need (start with CLAUDE.md or AGENTS.md if present) to understand how the change fits the rest of the app. You can't run commands.
+
+{{pr}}
+The author's comments on the PR:
+{{author_comments}}
+
+{{diff}}
+
+Return:
+
+1. title and description: what this PR actually does, from the code you read, not from the author's text. The reviewer reads these first to understand the PR at a glance, so be accurate and plain where the author's text is vague, wrong or out of date.
+   - title: imperative mood, at most 72 characters, says what changes.
+   - description: Markdown, under 200 words. One or two sentences on what and why, then a short list of the changes grouped by concern (not by file). Call out behavior changes, breaking changes and anything risky. Leave the author's notes out of it; they go in author_notes.
+
+2. author_notes: everything the author addressed to reviewers, word for word: warnings, requests (\"please look closely at …\"), known issues, testing or deploy notes, open questions, context they want the reviewer to have. Take them from the description and from the author's comments above. Copy each one exactly as written (you may drop heading markers around it); never paraphrase, shorten or merge them. Skip text that only describes the change. Empty when there are none.
+
+3. walkthrough: takes the reviewer through how the change works, with what they must act on placed where it happens. Reading it top to bottom, a reviewer who hasn't seen the code should understand the core flow of the change.
+   Follow the core flow, not the file list: start where the new behavior begins (the entry point, the trigger, or the data that drives it) and follow it through the logic to its effect, in the order it runs or the data moves. Each item is one of:
+   - step: a stop on the core flow. detail says what happens here and how it hands off to the next step. Add a step only where the reviewer needs to see that code to follow how the change works. Do not add items just to cover every change: skip boilerplate, renames, plumbing, config, tests and follow-on edits unless they are part of the core flow. Usually two to six steps; a tiny PR may need one or none.
+   - issue: something is wrong: a bug, a regression, missing handling that will bite, or a break from a convention this codebase actually follows.
+   - risk: it probably works, but it could break something outside the diff (callers, stored data, config, deploys, performance) that you could not rule out.
+   - question: only the author can answer it, and the answer decides whether the PR is right.
+   Put each issue, risk or question right after the step it belongs to, where that code runs in the flow. Report only findings the reviewer has to act on or decide: no praise, no FYIs, no style preferences, no \"consider …\" unless the current code is actually wrong. When unsure whether a finding deserves an item, leave it out. Zero findings is a good result for a clean PR. Before you return, reread every item and drop it unless the reviewer would be worse off without it.
+   - order_reason: a few words on where the item sits in the flow (\"the request enters here\", \"uses the token from the step before\").
+   - title: one line, at most 80 characters. A step says what happens there; a finding states the finding itself (not \"Look at X\").
+   - detail: at most two short sentences for a finding, three for a step. The reviewer can ask follow-up questions.
+   - file: path relative to the repo root as in the diff. line_start/line_end: lines in the NEW version of the file, inside a changed hunk where possible.
+
+4. overall: two or three sentences: what the PR does, how risky it is, and whether you'd merge it as is.
+
+5. agent_summary: a detailed briefing (roughly 600-1500 words, Markdown) for a smaller, faster model that will answer the reviewer's questions about this PR without rereading the code. Cover: the purpose; every meaningful change grouped by area, with file paths and key function and type names; how the change affects other parts of the app (callers, consumers, data, config, migrations, public API) with the paths you checked; invariants and assumptions; test coverage; and what you did NOT verify. Be concrete enough that medium-depth questions can be answered from it.",
+    },
+    PromptDef {
+        key: CONTINUE,
+        name: "Continue an interrupted review",
+        parent: Some(REVIEW),
+        about: "Sent to the same Review Assist session when assist was closed while a review was running and the session hadn't returned its result. Its answer fills the same fields as Review Assist.",
+        vars: &[],
+        required: &[],
+        default: "assist was closed before you finished this review. Continue where you left off and return the complete result.",
+    },
+    PromptDef {
+        key: SESSION_SYSTEM,
+        name: "Review session",
+        parent: None,
+        about: "The system prompt of each PR's review session, run by the fast model. It answers your questions, escalates to Review Assist and proposes actions. Its answers fill answer, escalate and actions. Your messages reach it starting with [Asked from walkthrough item …], [Asked about file:lines] or [Asked from the general chat].",
+        vars: &[],
+        required: &[],
+        default: "You are the review session for one pull request inside assist, a PR review app. The human reviewer asks you questions from different places in the app (a walkthrough item, selected lines in a file, or the general chat); each message says where it came from. Review Assist, a stronger model that read the whole PR, briefed you in the first message. Answer from the briefing first. You may use Read, Grep and Glob for quick checks in the checkout (your working directory).
+
+Keep answers short and concrete (a few sentences or a short list, Markdown), with file paths and line numbers when useful. Short is the default, not a limit: when the reviewer asks for a map, a tree, a table or a write-up, give all of it.
+
+The reviewer sees only the `answer` field, rendered as Markdown. Put the whole answer there (lists, tables, trees in code blocks). Never refer to text outside it, such as \"the map I gave you\": anything you wrote elsewhere never reaches the reviewer.
+
+The author's notes to reviewers are in the briefing. When a question touches one of them, point it out.
+
+Escalation: if the briefing and a quick look are not enough to answer with confidence (deep behavior questions, cross-cutting impact you can't trace quickly, \"is this actually a bug?\" judgments), set `escalate` to a precise, self-contained question for Review Assist and keep `answer` to one line saying you're asking it. Leave `escalate` empty otherwise. When you receive a message starting with [Review Assist answer], use it to answer the reviewer's question and do not escalate again for the same question.
+
+Actions: the reviewer can ask you to act on the PR. Put each action in `actions` and also say in `answer` what you proposed. Kinds: approve, request_changes, comment (body = the text to post), set_title, set_description (body = the new value), resolve_item, dismiss_item, reopen_item (item_id = e.g. W3). Only propose actions the reviewer asked for or clearly agreed to. GitHub-facing actions wait for the reviewer to confirm in the app; item actions apply at once. Write comment and review bodies in the reviewer's voice, concise, no sign-off.",
+    },
+    PromptDef {
+        key: BRIEFING,
+        name: "Briefing",
+        parent: Some(SESSION_SYSTEM),
+        about: "The first message of each review session, put together from the Review Assist result. Your first question follows it.",
+        vars: &[
+            PR_VAR,
+            ("overall", "Review Assist's two or three sentence verdict"),
+            ("title", "Review Assist's title for the PR"),
+            ("description", "Review Assist's description of the PR"),
+            ("author_notes", "The author's notes to reviewers, word for word"),
+            ("walkthrough", "Every walkthrough item: id, kind, status, file and lines, title and detail"),
+            ("summary", "Review Assist's detailed briefing (agent_summary)"),
+        ],
+        required: &["summary"],
+        default: "BRIEFING FROM REVIEW ASSIST
+
+{{pr}}
+Overall: {{overall}}
+
+What the PR does (Review Assist's title and description):
+{{title}}
+{{description}}
+
+The author's notes to reviewers (word for word):
+{{author_notes}}
+
+Walkthrough items (steps of the core flow and findings, in the order the change runs):
+{{walkthrough}}
+Detailed summary:
+{{summary}}
+",
+    },
+    PromptDef {
+        key: ESCALATION,
+        name: "Escalation to Review Assist",
+        parent: Some(SESSION_SYSTEM),
+        about: "Sent to the Review Assist session that reviewed the PR when the review session escalates a question it can't answer. The answer goes back to the review session with the Relay prompt.",
+        vars: &[("question", "The review session's question")],
+        required: &["question"],
+        default: "The fast model running the reviewer's Q&A session couldn't answer this from your briefing and asked you:\n\n{{question}}\n\nInvestigate as needed and answer precisely and briefly (Markdown, paths and line numbers where useful). Say how confident you are.",
+    },
+    PromptDef {
+        key: RELAY,
+        name: "Relay of the answer",
+        parent: Some(SESSION_SYSTEM),
+        about: "Sent back to the review session with Review Assist's answer to an escalated question, so it can answer you.",
+        vars: &[("answer", "Review Assist's answer")],
+        required: &["answer"],
+        default: "[Review Assist answer]\n{{answer}}\n\nNow answer the reviewer's question using this.",
+    },
+    PromptDef {
+        key: ADVISE,
+        name: "Advise on new comments",
+        parent: Some(SESSION_SYSTEM),
+        about: "Sent to the review session when you press Ask for advice on a PR's new comments (your own PR, or one you reviewed). The chat shows a short line; the session gets this.",
+        vars: &[
+            ("role", "\"the author\" or \"a reviewer\": who you are on this PR"),
+            ("comments", "The new comments, oldest first, each with its author, place and the comment it replies to"),
+        ],
+        required: &["comments"],
+        default: "[New comments since I last looked at this PR]
+I'm {{role}} on this PR. Others left these comments since I last looked:
+
+{{comments}}
+
+Advise me on them. For each: what it says or asks, whether it holds up against the code, and what I should do about it. If it answers one of my comments, say whether it resolves it. The PR may have new commits since your review; read the files again where it matters. Then draft short replies I could post, in my voice. Don't post or change anything unless I ask.",
+    },
+    PromptDef {
+        key: FIX_CI,
+        name: "Fix CI",
+        parent: None,
+        about: "Sent when you press Fix with Opus on your own PR whose CI fails. It opens the PR's review session in Claude Code in your terminal, on Opus at high effort, with this as the first message; the session then fixes the failure, pushes, and watches CI until it's green. A PR that hasn't been reviewed has no session yet, so a new one starts in a checkout of the PR head.",
+        vars: &[
+            ("branch", "The PR's branch"),
+            ("number", "The PR's number on GitHub"),
+            ("checks", "The checks that failed"),
+        ],
+        required: &[],
+        default: "CI is failing on my PR #{{number}} (branch `{{branch}}`). Failing checks: {{checks}}.
+
+Fix it and see it through until CI is green:
+
+1. Work on the PR's latest commit, not the one this folder was checked out at: `git fetch origin {{branch}}` and `git checkout --detach origin/{{branch}}`.
+2. Find out why it fails: `gh pr checks {{number}}`, then `gh run view <run-id> --log-failed` for each failed run.
+3. Fix the cause. Change a test only when the test itself is wrong. Run the failing step locally first when you can.
+4. Commit, then push with `git push origin HEAD:refs/heads/{{branch}}`. You have my go-ahead to push CI fixes to this branch without asking.
+5. Wait for CI on the new commit (`gh pr checks {{number}} --watch`, in the background if it takes long). If anything fails again, go back to step 2.
+
+Stop when every check passes, and tell me what was wrong and what you changed. Stop and ask me instead if the fix needs a decision from me: a change in behavior, skipping or loosening a test, or a failure that has nothing to do with this PR.",
+    },
+];
+
+pub fn def(key: &str) -> &'static PromptDef {
+    DEFS.iter().find(|d| d.key == key).expect("unknown prompt key")
+}
+
+impl Config {
+    /// The template in use: the user's edit, or the default.
+    pub fn prompt(&self, key: &str) -> String {
+        self.prompts.get(key).cloned().unwrap_or_else(|| def(key).default.to_string())
+    }
+
+    /// Stores an edited template. Saving the default text (or nothing) goes back to the default.
+    pub fn set_prompt(&mut self, key: &str, text: &str) {
+        let d = def(key).default;
+        let text = if text.trim().is_empty() { d } else { text };
+        if text.trim() == d.trim() {
+            self.prompts.remove(key);
+        } else {
+            self.prompts.insert(key.to_string(), text.to_string());
+        }
+    }
+
+    pub fn is_prompt_edited(&self, key: &str) -> bool {
+        self.prompt(key).trim() != def(key).default.trim()
+    }
+
+    /// Fills the template with `vars`.
+    pub fn render_prompt(&self, key: &str, vars: &[(&str, &str)]) -> String {
+        fill(&self.prompt(key), def(key).required, vars)
+    }
+}
+
+/// Values in `required` that `template` doesn't mention.
+pub fn missing<'a>(template: &str, required: &[&'a str]) -> Vec<&'a str> {
+    required.iter().copied().filter(|v| !template.contains(&format!("{{{{{v}}}}}"))).collect()
+}
+
+/// One pass over the template, so a value that happens to contain `{{name}}`
+/// (a diff, say) is never substituted again. Unknown names are left as written.
+fn fill(template: &str, required: &[&str], vars: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let value =
+            after.find("}}").and_then(|end| vars.iter().find(|(n, _)| *n == &after[..end]).map(|(_, v)| (end, *v)));
+        match value {
+            Some((end, v)) => {
+                out.push_str(v);
+                rest = &after[end + 2..];
+            }
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    for name in missing(template, required) {
+        if let Some((_, value)) = vars.iter().find(|(n, _)| *n == name) {
+            out.push_str("\n\n");
+            out.push_str(value);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_in_one_pass_and_keeps_unknown_names() {
+        let out = fill("a {{x}} b {{y}} {{nope}}", &[], &[("x", "{{y}}"), ("y", "Y")]);
+        assert_eq!(out, "a {{y}} b Y {{nope}}");
+    }
+
+    #[test]
+    fn appends_required_values_the_template_dropped() {
+        let out = fill("Review this.", &["diff"], &[("diff", "DIFF")]);
+        assert_eq!(out, "Review this.\n\nDIFF");
+    }
+
+    #[test]
+    fn saving_the_default_clears_the_edit() {
+        let mut cfg = Config::default();
+        cfg.set_prompt(ESCALATION, "Q: {{question}}");
+        assert!(cfg.is_prompt_edited(ESCALATION));
+        assert_eq!(cfg.render_prompt(ESCALATION, &[("question", "why?")]), "Q: why?");
+        cfg.set_prompt(ESCALATION, def(ESCALATION).default);
+        assert!(cfg.prompts.is_empty());
+        assert!(!cfg.is_prompt_edited(ESCALATION));
+    }
+
+    #[test]
+    fn config_with_edited_prompts_round_trips_through_toml() {
+        let mut cfg = Config::default();
+        cfg.set_prompt(REVIEW, "{{pr}}\n{{diff}}\nbe brief");
+        cfg.active_repo = Some("/tmp/x".into());
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.prompt(REVIEW), cfg.prompt(REVIEW));
+        assert_eq!(back.sidebar_width, cfg.sidebar_width);
+        assert_eq!(back.active_repo, cfg.active_repo);
+    }
+}

@@ -1,0 +1,147 @@
+//! Colors and small building blocks shared by every view.
+
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+
+use crate::model::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Pal {
+    pub bg: Hsla,
+    pub panel: Hsla,
+    pub elevated: Hsla,
+    pub border: Hsla,
+    pub fg: Hsla,
+    pub muted: Hsla,
+    pub accent: Hsla,
+    pub red: Hsla,
+    pub green: Hsla,
+    pub yellow: Hsla,
+    pub blue: Hsla,
+    pub hover: Hsla,
+    pub selected: Hsla,
+}
+
+impl Pal {
+    pub fn new(cx: &App) -> Self {
+        let t = cx.theme();
+        Self {
+            bg: t.background,
+            panel: t.sidebar,
+            elevated: t.secondary,
+            border: t.border,
+            fg: t.foreground,
+            muted: t.muted_foreground,
+            accent: t.primary,
+            red: t.red,
+            green: t.green,
+            yellow: t.yellow,
+            blue: t.blue,
+            hover: t.list_hover,
+            selected: t.list_active,
+        }
+    }
+}
+
+/// Text the reader can select and copy (Cmd-C). Plain `div().child(text)` can't be selected.
+pub(super) fn sel(id: impl Into<String>, text: impl Into<SharedString>) -> gpui_kit::base::SelectableText {
+    gpui_kit::base::SelectableText::new(ElementId::Name(id.into().into()), text)
+}
+
+pub(super) fn sid(s: impl Into<String>) -> SharedString {
+    SharedString::from(s.into())
+}
+
+pub(super) fn short(s: &str, n: usize) -> String {
+    let s = s.trim().replace('\n', " ");
+    if s.chars().count() > n { format!("{}…", s.chars().take(n).collect::<String>()) } else { s }
+}
+
+pub(super) fn kind_color(p: &Pal, kind: ItemKind) -> Hsla {
+    match kind {
+        ItemKind::Issue => p.red,
+        ItemKind::Risk => p.yellow,
+        ItemKind::Question => p.blue,
+        ItemKind::Step => p.accent,
+        ItemKind::Note => p.muted,
+    }
+}
+
+pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div().px_1p5().rounded(px(3.)).text_xs().text_color(color).bg(color.opacity(0.12)).child(text.into())
+}
+
+pub(super) fn repo_header(p: &Pal, name: &str) -> Div {
+    div()
+        .px_3()
+        .pt_3()
+        .pb_1()
+        .text_xs()
+        .text_color(p.muted)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(name.to_uppercase())
+}
+
+pub(super) fn section_label(p: &Pal, text: &'static str) -> Div {
+    div().text_xs().text_color(p.muted).font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::text::TextView;
+    use gpui_kit::component::v_flex;
+    use gpui_kit::{
+        AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+        ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext,
+        Window, div, point, px,
+    };
+
+    use super::sel;
+
+    /// Text laid out the way the PR view does it: in a scrolling column, inside a card that
+    /// reacts to clicks, under the app's root (which mounts the selection layer).
+    struct Card(FocusHandle);
+
+    impl Render for Card {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            // Like the workspace: focusable, so Cmd-C has a path to the root's copy handler.
+            v_flex().id("col").track_focus(&self.0).size_full().overflow_y_scroll().child(
+                v_flex()
+                    .id("card")
+                    .w(px(400.))
+                    .on_click(|_, _, _| {})
+                    .child(div().h(px(30.)).child(sel("plain", "alpha beta")))
+                    .child(div().h(px(60.)).child(TextView::markdown("md", "gamma delta").selectable(true))),
+            )
+        }
+    }
+
+    fn drag(cx: &mut VisualTestContext, y: f32) -> String {
+        cx.simulate_mouse_down(point(px(1.), px(y)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(point(px(390.), px(y)), Some(MouseButton::Left), Modifiers::default());
+        cx.simulate_mouse_up(point(px(390.), px(y)), MouseButton::Left, Modifiers::default());
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            gpui_kit::base::TextSelection::selected_text(window, cx).to_string()
+        })
+    }
+
+    #[gpui::test]
+    fn text_in_cards_can_be_selected(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| Card(cx.focus_handle()));
+            let focus = view.read(cx).0.clone();
+            window.focus(&focus, cx);
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        assert_eq!(drag(cx, 12.), "alpha beta");
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("alpha beta"));
+        assert!(drag(cx, 42.).contains("gamma delta"));
+    }
+}

@@ -1,0 +1,209 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Local clones to watch. Each is a path to a git repository.
+    pub repos: Vec<PathBuf>,
+    /// How often to check for new PRs.
+    pub poll_minutes: u64,
+    /// How often to look for merged PRs and delete what assist kept for them.
+    pub cleanup_minutes: u64,
+    /// The model behind Review Assist: the deep review of each PR head, and the questions
+    /// the review session escalates to it.
+    #[serde(alias = "smart_model")]
+    pub assist_model: String,
+    /// The model that runs the per-PR review session (answers questions, proposes actions),
+    /// and the effort it runs at.
+    pub fast_model: String,
+    pub fast_effort: String,
+    /// Review a PR automatically when it asks for your review on GitHub (a direct request,
+    /// not a team one). Nothing else is ever reviewed automatically.
+    pub auto_review_requested: bool,
+    /// Prefer `gh`. When false (or gh is missing / not logged in), PRs come from remote branches.
+    pub use_gh: bool,
+    /// Path or name of the Claude Code CLI.
+    pub claude_bin: String,
+    /// The terminal app "Open in Claude Code" uses, e.g. "Ghostty" or "iTerm". Empty picks
+    /// the one that's running (Ghostty, then iTerm), else Terminal.
+    pub terminal_app: String,
+    /// A Claude run (a review, a question) that takes longer than this is stopped.
+    pub agent_timeout_minutes: u64,
+    /// Edited prompt templates by key (see prompts.rs). Missing keys use the default.
+    pub prompts: BTreeMap<String, String>,
+    /// The project picked in the top right. None shows every watched repo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_repo: Option<PathBuf>,
+    /// How many reviews run at once. The rest wait in the queue.
+    pub max_parallel_reviews: usize,
+    /// A PR diff up to this size (in KB) goes into the review prompt. A bigger one is left
+    /// for Review Assist to read with git in the worktree.
+    pub max_inline_diff_kb: usize,
+    /// Widths of the PR list, the review session panel and the Files tab's file list,
+    /// as last dragged.
+    pub sidebar_width: f32,
+    pub session_width: f32,
+    pub files_width: f32,
+    /// Where the window was when assist last quit. None centers it on the main display.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowFrame>,
+    /// Format of this file. A config written by a newer assist is used but never saved.
+    pub format: u32,
+    /// Settings this build doesn't know (written by a newer assist), kept when it saves.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+    #[serde(skip)]
+    pub read_only: bool,
+}
+
+/// The window's position and size, in screen points.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowFrame {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Bump when a setting changes meaning in a way an older build would get wrong.
+pub const FORMAT: u32 = 1;
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            repos: Vec::new(),
+            poll_minutes: 5,
+            cleanup_minutes: 60,
+            assist_model: "opus".into(),
+            fast_model: "opus".into(),
+            fast_effort: "low".into(),
+            auto_review_requested: true,
+            use_gh: true,
+            claude_bin: "claude".into(),
+            terminal_app: String::new(),
+            agent_timeout_minutes: 60,
+            prompts: BTreeMap::new(),
+            active_repo: None,
+            max_parallel_reviews: 2,
+            max_inline_diff_kb: 350,
+            sidebar_width: 300.,
+            session_width: 400.,
+            files_width: 260.,
+            window: None,
+            format: FORMAT,
+            extra: toml::Table::new(),
+            read_only: false,
+        }
+    }
+}
+
+pub fn home() -> PathBuf {
+    if let Ok(p) = std::env::var("ASSIST_HOME") {
+        return PathBuf::from(p);
+    }
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join(".assist")
+}
+
+pub fn config_path() -> PathBuf {
+    home().join("config.toml")
+}
+
+impl Config {
+    /// The review session's model as shown in the UI, e.g. "opus · low".
+    pub fn fast_label(&self) -> String {
+        match self.fast_effort.trim() {
+            "" => self.fast_model.clone(),
+            e => format!("{} · {e}", self.fast_model),
+        }
+    }
+
+    /// The session used to run on Haiku. A config saved then still says so: run it on Opus
+    /// at low effort instead.
+    fn retire_haiku(&mut self) {
+        if self.fast_model.eq_ignore_ascii_case("haiku") {
+            self.fast_model = "opus".into();
+            self.fast_effort = "low".into();
+        }
+    }
+
+    pub fn load() -> Result<Self> {
+        let path = config_path();
+        if !path.exists() {
+            let cfg = Config::default();
+            cfg.save()?;
+            return Ok(cfg);
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let mut cfg: Config = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        // Settings older builds had. The review now writes the PR's title and description itself.
+        cfg.extra.remove("title_prompt");
+        cfg.prompts.retain(|k, _| k != "title" && k != "rewrite_title");
+        cfg.max_parallel_reviews = cfg.max_parallel_reviews.max(1);
+        cfg.retire_haiku();
+        if cfg.format > FORMAT {
+            cfg.read_only = true;
+        } else {
+            cfg.format = FORMAT;
+        }
+        Ok(cfg)
+    }
+
+    /// Writes the file atomically (a crash mid-write leaves the old file in place).
+    pub fn save(&self) -> Result<()> {
+        if self.read_only {
+            return Ok(());
+        }
+        std::fs::create_dir_all(home())?;
+        let path = config_path();
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_reads_the_window_frame() {
+        let frame = WindowFrame { x: 10., y: 20., width: 1200., height: 800. };
+        let cfg = Config { window: Some(frame), ..Config::default() };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.window, Some(frame));
+        assert_eq!(back.max_parallel_reviews, 2);
+    }
+
+    #[test]
+    fn keeps_settings_it_does_not_know() {
+        let text = "repos = []\nnew_setting = 3\n\n[prompts]\nreview = \"x\"\n\n[future_table]\na = 1\n";
+        let cfg: Config = toml::from_str(text).unwrap();
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(back.extra.get("new_setting").and_then(|v| v.as_integer()), Some(3));
+        assert!(back.extra.get("future_table").is_some());
+        assert_eq!(back.prompts.get("review").map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn reads_the_old_model_setting() {
+        let cfg: Config = toml::from_str("smart_model = \"sonnet\"\n").unwrap();
+        assert_eq!(cfg.assist_model, "sonnet");
+        assert!(cfg.extra.is_empty());
+    }
+
+    #[test]
+    fn a_config_saved_with_haiku_runs_the_session_on_opus_at_low_effort() {
+        let mut cfg: Config = toml::from_str("fast_model = \"haiku\"\n").unwrap();
+        cfg.retire_haiku();
+        assert_eq!((cfg.fast_model.as_str(), cfg.fast_effort.as_str()), ("opus", "low"));
+        assert_eq!(cfg.fast_label(), "opus · low");
+        let mut chosen: Config = toml::from_str("fast_model = \"sonnet\"\nfast_effort = \"\"\n").unwrap();
+        chosen.retire_haiku();
+        assert_eq!(chosen.fast_label(), "sonnet");
+    }
+}

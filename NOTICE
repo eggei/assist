@@ -1,0 +1,7 @@
+assist
+Copyright 2026 eggei
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It depends on third-party crates under their own licenses, including
+gpui-pre, gpui-kit and gpui-component, all under the Apache License, Version 2.0.

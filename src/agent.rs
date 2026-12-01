@@ -1,0 +1,541 @@
+//! Claude Code, run headless (`claude -p`). Uses the login the user already has.
+//!
+//! Two roles:
+//! - Review Assist (the stronger model) does one deep review per PR head, and answers
+//!   escalations by resuming that same session, so it keeps what it already read;
+//! - the fast model runs the per-PR *review session*. Every question about the
+//!   PR goes to this one session, which the user can also open with
+//!   `claude --resume <id>`.
+
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Result, anyhow, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::model::{ActionKind, ItemKind, PendingReview, PrAction, PrInfo, PrRecord, Review, WalkItem};
+use crate::process;
+use crate::prompts;
+use crate::source::PrComment;
+
+pub struct RunResult {
+    pub structured: Option<Value>,
+    pub text: String,
+    pub cost: f64,
+}
+
+#[derive(Deserialize)]
+struct CliOut {
+    #[serde(default)]
+    result: String,
+    #[serde(default)]
+    structured_output: Option<Value>,
+    #[serde(default)]
+    total_cost_usd: f64,
+    #[serde(default)]
+    is_error: bool,
+    #[serde(default)]
+    subtype: String,
+}
+
+pub enum Session<'a> {
+    /// Start a new session with this id.
+    New(&'a str),
+    /// Continue an existing session.
+    Resume(&'a str),
+}
+
+pub struct Run<'a> {
+    pub cfg: &'a Config,
+    pub model: &'a str,
+    /// `--effort` for the run. Empty leaves the CLI's default.
+    pub effort: &'a str,
+    pub cwd: &'a Path,
+    pub session: Session<'a>,
+    pub system: Option<&'a str>,
+    pub schema: Option<Value>,
+    pub tools: &'a str,
+    pub extra_dirs: Vec<String>,
+    pub name: Option<String>,
+}
+
+impl Run<'_> {
+    pub fn exec(&self, prompt: &str) -> Result<RunResult> {
+        let mut cmd = Command::new(&self.cfg.claude_bin);
+        cmd.current_dir(self.cwd)
+            .arg("-p")
+            .args(["--model", self.model])
+            .args(["--output-format", "json"])
+            // Keep the user's own skills, MCP servers and hooks out of these runs:
+            // cheaper and predictable. The repo is read through the tools below.
+            .arg("--safe-mode")
+            .arg("--strict-mcp-config")
+            .args(["--setting-sources", ""])
+            .args(["--tools", self.tools])
+            .args(["--permission-mode", "dontAsk"]);
+        match self.session {
+            Session::New(id) => {
+                cmd.args(["--session-id", id]);
+            }
+            Session::Resume(id) => {
+                cmd.args(["--resume", id]);
+            }
+        }
+        if !self.effort.trim().is_empty() {
+            cmd.args(["--effort", self.effort.trim()]);
+        }
+        if let Some(name) = &self.name {
+            cmd.args(["--name", name]);
+        }
+        if let Some(sys) = self.system {
+            cmd.args(["--append-system-prompt", sys]);
+        }
+        if let Some(schema) = &self.schema {
+            cmd.args(["--json-schema", &schema.to_string()]);
+        }
+        for d in &self.extra_dirs {
+            cmd.args(["--add-dir", d]);
+        }
+        let timeout = std::time::Duration::from_secs(self.cfg.agent_timeout_minutes.max(1) * 60);
+        let out = process::output(cmd, Some(prompt.as_bytes()), timeout)?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parsed: CliOut = serde_json::from_str(stdout.trim()).map_err(|e| {
+            anyhow!(
+                "claude exited with {} and no JSON ({e}): {}{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim(),
+                stdout.chars().take(400).collect::<String>()
+            )
+        })?;
+        if parsed.is_error {
+            bail!("claude: {} {}", parsed.subtype, parsed.result);
+        }
+        let structured = parsed
+            .structured_output
+            .or_else(|| serde_json::from_str::<Value>(parsed.result.trim()).ok().filter(|v| v.is_object()));
+        Ok(RunResult { structured, text: parsed.result, cost: parsed.total_cost_usd })
+    }
+}
+
+fn pr_header(pr: &PrInfo) -> String {
+    format!(
+        "Repository: {repo}\nPR: {label}{url}\nBranch: {branch} -> {base}\nAuthor: {author}\nHead: {sha}\nTitle: {title}\n\nDescription as written by the author:\n{body}\n",
+        repo = pr.repo_name,
+        label = pr.label(),
+        url = pr.url.as_deref().map(|u| format!(" ({u})")).unwrap_or_default(),
+        branch = pr.branch,
+        base = pr.base,
+        author = pr.author,
+        sha = pr.head_sha,
+        title = pr.title,
+        body = if pr.body.trim().is_empty() { "(empty)" } else { pr.body.trim() },
+    )
+}
+
+fn review_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "description", "author_notes", "overall", "walkthrough", "agent_summary"],
+        "properties": {
+            "title": {"type": "string"},
+            "description": {"type": "string"},
+            "author_notes": {"type": "array", "items": {"type": "string"}},
+            "overall": {"type": "string", "description": "Two or three sentences: what this PR does and how risky it is."},
+            "walkthrough": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["title", "detail", "kind", "file", "line_start", "line_end", "order_reason"],
+                    "properties": {
+                        "title": {"type": "string"},
+                        "detail": {"type": "string"},
+                        "kind": {"type": "string", "enum": ["step", "issue", "risk", "question"]},
+                        "file": {"type": "string"},
+                        "line_start": {"type": "integer"},
+                        "line_end": {"type": "integer"},
+                        "order_reason": {"type": "string"}
+                    }
+                }
+            },
+            "agent_summary": {"type": "string"}
+        }
+    })
+}
+
+/// What the author wrote besides the description, for the review prompt.
+pub fn format_author_comments(comments: &anyhow::Result<Vec<PrComment>>) -> String {
+    match comments {
+        Ok(c) if c.is_empty() => "(none)".into(),
+        Ok(c) => c.iter().map(|c| format!("--- {}\n{}\n", c.place, c.body)).collect(),
+        Err(e) => format!("(couldn't load them: {e})"),
+    }
+}
+
+/// Runs the deep review in a new session with the given id (the caller saves it first,
+/// so the review can be picked up after a restart; see [`recover_review`]).
+pub fn review(
+    cfg: &Config,
+    pr: &PrInfo,
+    diff: &str,
+    diff_path: &Path,
+    author_comments: &str,
+    worktree: &Path,
+    session: &str,
+) -> Result<Review> {
+    let diff_part = if diff.len() <= cfg.max_inline_diff_kb * 1000 {
+        format!(
+            "The full diff (against the merge base) follows. It is also saved at {}.\n\n```diff\n{diff}\n```",
+            diff_path.display()
+        )
+    } else {
+        format!(
+            "The diff is large ({} KB). Read it from {} in parts with the Read tool.",
+            diff.len() / 1024,
+            diff_path.display()
+        )
+    };
+    let header = pr_header(pr);
+    let prompt = cfg
+        .render_prompt(prompts::REVIEW, &[("pr", &header), ("author_comments", author_comments), ("diff", &diff_part)]);
+    let parent = diff_path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let res = Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: "",
+        cwd: worktree,
+        session: Session::New(session),
+        system: None,
+        schema: Some(review_schema()),
+        tools: "Read,Grep,Glob",
+        extra_dirs: vec![parent],
+        name: Some(format!("assist review {} {}", pr.repo_name, pr.label())),
+    }
+    .exec(&prompt)?;
+    let v = res.structured.ok_or_else(|| anyhow!("the review came back without structured output: {}", res.text))?;
+    Ok(review_from_value(&v, &pr.head_sha, session, res.cost, worktree))
+}
+
+fn or(a: String, b: String) -> String {
+    if a.is_empty() { b } else { a }
+}
+
+fn review_from_value(v: &Value, head_sha: &str, session: &str, cost: f64, worktree: &Path) -> Review {
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let mut items = Vec::new();
+    for (i, it) in v.get("walkthrough").and_then(|w| w.as_array()).cloned().unwrap_or_default().iter().enumerate() {
+        let g = |k: &str| it.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+        let n = |k: &str| it.get(k).and_then(|x| x.as_u64()).unwrap_or(1) as usize;
+        items.push(WalkItem {
+            id: format!("W{}", i + 1),
+            title: g("title"),
+            detail: g("detail"),
+            kind: ItemKind::parse(&g("kind")),
+            file: g("file"),
+            line_start: n("line_start"),
+            line_end: n("line_end").max(n("line_start")),
+            order_reason: g("order_reason"),
+            status: Default::default(),
+        });
+    }
+    Review {
+        head_sha: head_sha.to_string(),
+        // Transcripts of reviews started by older builds use the old names.
+        title: or(s("title"), s("ideal_title")),
+        description: or(s("description"), s("ideal_description")),
+        author_notes: v
+            .get("author_notes")
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|n| n.as_str()).map(str::to_string).filter(|n| !n.trim().is_empty()).collect())
+            .unwrap_or_default(),
+        walkthrough: items,
+        agent_summary: s("agent_summary"),
+        overall: s("overall"),
+        assist_session_id: session.to_string(),
+        cost_usd: cost,
+        created_at: chrono::Utc::now(),
+        worktree: Some(worktree.to_path_buf()),
+    }
+}
+
+/// Whether a `claude` process for this session is still running, e.g. one left behind
+/// when assist was killed without the chance to stop it.
+fn session_running(session: &str) -> bool {
+    let mut cmd = Command::new("pgrep");
+    cmd.args(["-f", session]);
+    process::output(cmd, None, std::time::Duration::from_secs(10)).is_ok_and(|o| o.status.success())
+}
+
+/// Whether Claude Code has saved this session, so it can be resumed.
+pub fn session_exists(session: &str) -> bool {
+    session_file(session).is_some()
+}
+
+/// The name a review session is listed under in `claude --resume`.
+pub fn session_name(rec: &PrRecord) -> String {
+    format!("assist session {} {}", rec.info.repo_name, rec.info.label())
+}
+
+/// Where Claude Code keeps a session's transcript: `<config dir>/projects/<cwd>/<id>.jsonl`.
+fn session_file(session: &str) -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))?;
+    std::fs::read_dir(base.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|d| d.path().join(format!("{session}.jsonl")))
+        .find(|p| p.exists())
+}
+
+/// The last complete review the session returned, read from its transcript.
+/// With `--json-schema`, the answer is the input of a `StructuredOutput` tool call.
+fn finished_review_in(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let required = ["overall", "walkthrough", "agent_summary"];
+    text.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|d| d.pointer("/message/content").and_then(|c| c.as_array()).cloned())
+        .flatten()
+        .filter(|c| {
+            c.get("type").and_then(|t| t.as_str()) == Some("tool_use")
+                && c.get("name").and_then(|n| n.as_str()) == Some("StructuredOutput")
+        })
+        .filter_map(|c| c.get("input").cloned())
+        .find(|v| {
+            required.iter().all(|k| v.get(k).is_some()) && (v.get("title").is_some() || v.get("ideal_title").is_some())
+        })
+}
+
+const WAIT_FOR_ORPHAN: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+
+/// Picks up a review that was running when assist last closed:
+/// - waits while its `claude` process is still running;
+/// - takes the result from the session's transcript if the review got that far;
+/// - otherwise resumes the session (`worktree()` gives its checkout) and asks it to finish.
+pub fn recover_review(
+    cfg: &Config,
+    pending: &PendingReview,
+    worktree: impl FnOnce() -> Result<std::path::PathBuf>,
+    diff_dir: Option<String>,
+) -> Result<Review> {
+    let started = std::time::Instant::now();
+    while session_running(&pending.session_id) && started.elapsed() < WAIT_FOR_ORPHAN {
+        process::sleep(std::time::Duration::from_secs(10))?;
+    }
+    let file = session_file(&pending.session_id).ok_or_else(|| anyhow!("the review's session was never saved"))?;
+    let wt = worktree()?;
+    if let Some(v) = finished_review_in(&file) {
+        return Ok(review_from_value(&v, &pending.head_sha, &pending.session_id, 0.0, &wt));
+    }
+    let res = Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: "",
+        cwd: &wt,
+        session: Session::Resume(&pending.session_id),
+        system: None,
+        schema: Some(review_schema()),
+        tools: "Read,Grep,Glob",
+        extra_dirs: diff_dir.into_iter().collect(),
+        name: None,
+    }
+    .exec(&cfg.render_prompt(prompts::CONTINUE, &[]))?;
+    let v = res
+        .structured
+        .ok_or_else(|| anyhow!("the resumed review came back without structured output: {}", res.text))?;
+    Ok(review_from_value(&v, &pending.head_sha, &pending.session_id, res.cost, &wt))
+}
+
+fn answer_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["answer", "escalate", "actions"],
+        "properties": {
+            "answer": {
+                "type": "string",
+                "description": "The complete answer, in Markdown. It is the only text the reviewer sees: put any map, tree, table or list in it in full."
+            },
+            "escalate": {"type": "string"},
+            "actions": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "body", "item_id"],
+                    "properties": {
+                        "kind": {"type": "string", "enum": ["approve", "request_changes", "comment", "set_title", "set_description", "resolve_item", "dismiss_item", "reopen_item"]},
+                        "body": {"type": "string"},
+                        "item_id": {"type": "string"}
+                    }
+                }
+            }
+        }
+    })
+}
+
+pub fn briefing(cfg: &Config, rec: &PrRecord) -> String {
+    let Some(r) = rec.review.as_ref() else { return String::new() };
+    let mut items = String::new();
+    for it in &r.walkthrough {
+        items.push_str(&format!(
+            "- {} [{}] ({:?}) {}:{}-{} — {}\n  {}\n",
+            it.id,
+            it.kind.label(),
+            it.status,
+            it.file,
+            it.line_start,
+            it.line_end,
+            it.title,
+            it.detail
+        ));
+    }
+    let header = pr_header(&rec.info);
+    let notes = if r.author_notes.is_empty() {
+        "(none)".to_string()
+    } else {
+        r.author_notes.iter().map(|n| format!("- {}\n", n.replace('\n', "\n  "))).collect()
+    };
+    cfg.render_prompt(
+        prompts::BRIEFING,
+        &[
+            ("pr", &header),
+            ("overall", &r.overall),
+            ("title", &r.title),
+            ("description", &r.description),
+            ("author_notes", &notes),
+            ("walkthrough", &items),
+            ("summary", &r.agent_summary),
+        ],
+    )
+}
+
+pub struct Answer {
+    pub answer: String,
+    pub escalate: String,
+    pub actions: Vec<PrAction>,
+    pub cost: f64,
+}
+
+fn parse_answer(res: RunResult) -> Answer {
+    let Some(v) = res.structured else {
+        return Answer { answer: res.text, escalate: String::new(), actions: vec![], cost: res.cost };
+    };
+    let actions = v
+        .get("actions")
+        .and_then(|a| a.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|a| {
+            let g = |k: &str| a.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+            PrAction::new(ActionKind::parse(&g("kind")), g("body"), g("item_id"))
+        })
+        .collect();
+    Answer {
+        answer: v.get("answer").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+        escalate: v.get("escalate").and_then(|x| x.as_str()).unwrap_or_default().trim().to_string(),
+        actions,
+        cost: res.cost,
+    }
+}
+
+/// Sends one message to the PR's review session (fast model). Starts the session with the briefing if needed.
+pub fn ask_session(
+    cfg: &Config,
+    rec: &PrRecord,
+    session_id: &str,
+    started: bool,
+    cwd: &Path,
+    message: &str,
+) -> Result<Answer> {
+    let prompt = if started { message.to_string() } else { format!("{}\n\n---\n\n{message}", briefing(cfg, rec)) };
+    let system = cfg.prompt(prompts::SESSION_SYSTEM);
+    let res = Run {
+        cfg,
+        model: &cfg.fast_model,
+        effort: &cfg.fast_effort,
+        cwd,
+        session: if started { Session::Resume(session_id) } else { Session::New(session_id) },
+        system: Some(&system),
+        schema: Some(answer_schema()),
+        tools: "Read,Grep,Glob",
+        extra_dirs: vec![],
+        name: if started { None } else { Some(session_name(rec)) },
+    }
+    .exec(&prompt)?;
+    Ok(parse_answer(res))
+}
+
+/// Review Assist answers an escalated question, in the session that reviewed the PR.
+pub fn ask_assist(cfg: &Config, assist_session: &str, cwd: &Path, question: &str) -> Result<(String, f64)> {
+    let prompt = cfg.render_prompt(prompts::ESCALATION, &[("question", question)]);
+    let res = Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: "",
+        cwd,
+        session: Session::Resume(assist_session),
+        system: None,
+        schema: None,
+        tools: "Read,Grep,Glob",
+        extra_dirs: vec![],
+        name: None,
+    }
+    .exec(&prompt)?;
+    Ok((res.text, res.cost))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_last_complete_review_from_a_transcript() {
+        let dir = std::env::temp_dir().join(format!("assist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let call = |input: Value| {
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "StructuredOutput", "input": input}]}}).to_string()
+        };
+        let full = |title: &str| {
+            json!({"title": title, "description": "d", "author_notes": ["Careful with X."], "overall": "o", "agent_summary": "s",
+                   "walkthrough": [{"title": "t", "detail": "x", "kind": "issue", "file": "a.rs", "line_start": 3, "line_end": 2, "order_reason": "r"}]})
+        };
+        let lines = [
+            "not json".to_string(),
+            call(full("first")),
+            call(json!({"title": "incomplete"})),
+            call(full("last")),
+            json!({"type": "cost-state"}).to_string(),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let v = finished_review_in(&path).expect("a review");
+        let r = review_from_value(&v, "abc", "sid", 0.0, Path::new("/wt"));
+        assert_eq!(r.title, "last");
+        assert_eq!(r.author_notes, vec!["Careful with X.".to_string()]);
+        assert_eq!(r.walkthrough.len(), 1);
+        assert_eq!((r.walkthrough[0].line_start, r.walkthrough[0].line_end), (3, 3));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_review_in_a_transcript_that_stopped_early() {
+        let dir = std::env::temp_dir().join(format!("assist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        std::fs::write(
+            &path,
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "reading files"}]}})
+                .to_string(),
+        )
+        .unwrap();
+        assert!(finished_review_in(&path).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

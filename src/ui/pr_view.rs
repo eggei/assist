@@ -1,0 +1,892 @@
+//! The PR in the middle: overview, walkthrough and files.
+
+use std::collections::HashMap;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{
+    Diff, DiffAnnotation, DiffDecoration, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffSide,
+};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::comments;
+use super::theme::*;
+use crate::app::{Asked, ComposerPlace, Tab, Workspace};
+use crate::model::Role;
+use crate::model::*;
+
+impl Workspace {
+    // ---------------- center ----------------
+
+    pub(super) fn render_center(&mut self, p: &Pal, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let container = v_flex().size_full().min_w_0();
+        if self.show_prompts {
+            return container.child(self.render_prompts(p, window, cx));
+        }
+        let Some(key) = self.selected.clone() else {
+            return container.child(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .text_color(p.muted)
+                    .child(div().text_lg().child("assist"))
+                    .child("Select a pull request on the left.")
+                    .child(div().text_xs().child(format!("Config: {}", crate::config::config_path().display()))),
+            );
+        };
+        let Some(rec) = self.rec(&key).cloned() else { return container };
+
+        // Your own PR has no Review tab: GitHub's "finish your review" is for other people's PRs.
+        let mine = Workspace::is_mine(&rec);
+        if mine && self.tab == Tab::Review {
+            self.tab = Tab::Overview;
+        }
+        let tabs = [
+            (Tab::Overview, "Overview"),
+            (Tab::Walkthrough, "Walkthrough"),
+            (Tab::Files, "Files"),
+            (Tab::Review, "Review"),
+        ];
+        let mut tab_bar = h_flex().h(px(34.)).px_2().gap_1().border_b_1().border_color(p.border).bg(p.panel);
+        for (tab, label) in tabs.into_iter().filter(|(t, _)| !(mine && *t == Tab::Review)) {
+            let active = self.tab == tab;
+            let count = match tab {
+                Tab::Walkthrough => match rec.open_items() {
+                    0 => String::new(),
+                    n => format!(" {n}"),
+                },
+                Tab::Files => self.diffs.get(&key).map(|d| format!(" {}", d.files.len())).unwrap_or_default(),
+                Tab::Review => match rec.draft.comments.len() {
+                    0 => String::new(),
+                    n => format!(" {n}"),
+                },
+                Tab::Overview => String::new(),
+            };
+            let k = key.clone();
+            tab_bar = tab_bar.child(
+                div()
+                    .id(sid(format!("tab-{label}")))
+                    .px_3()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .border_b_2()
+                    .border_color(if active { p.accent } else { gpui_kit::transparent_black() })
+                    .text_color(if active { p.fg } else { p.muted })
+                    .hover(|s| s.text_color(p.fg))
+                    .child(format!("{label}{count}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = tab;
+                        if tab == Tab::Files {
+                            this.ensure_diff(&k, cx);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let body: AnyElement = match self.tab {
+            Tab::Overview => self.render_overview(p, &rec, window, cx).into_any_element(),
+            Tab::Walkthrough => self.render_walkthrough(p, &rec, window, cx).into_any_element(),
+            Tab::Files => self.render_files(p, &rec, cx).into_any_element(),
+            Tab::Review => self.render_review(p, &rec, window, cx).into_any_element(),
+        };
+
+        container
+            .child(self.render_header(p, &rec, cx))
+            .child(tab_bar)
+            .child(div().flex_1().min_h_0().w_full().child(body))
+    }
+
+    pub(super) fn render_header(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = rec.info.key();
+        let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
+        let review_label = match (rec.status, rec.review.is_some()) {
+            (ReviewStatus::Reviewing, _) => "Reviewing…",
+            (ReviewStatus::Queued, _) => "Queued…",
+            (_, true) => "Re-review",
+            (_, false) => "Review",
+        };
+        let (k1, k3) = (key.clone(), key.clone());
+        let url = rec.info.url.clone();
+        v_flex()
+            .px_4()
+            .py_3()
+            .gap_1()
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_color(p.muted).child(rec.info.label()))
+                    .child(
+                        div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(sel(
+                            "pr-title",
+                            rec.review
+                                .as_ref()
+                                .map(|r| r.title.clone())
+                                .filter(|t| !t.trim().is_empty())
+                                .unwrap_or_else(|| rec.info.title.clone()),
+                        )),
+                    )
+                    .child(
+                        Button::new("review")
+                            .label(review_label)
+                            .small()
+                            .when(rec.review.is_none(), |b| b.primary())
+                            .when(rec.review.is_some(), |b| b.ghost())
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k1, cx))),
+                    )
+                    .when(busy, |d| {
+                        d.child(
+                            Button::new("cancel-review")
+                                .label("Cancel")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| this.cancel_review(&k3, cx))),
+                        )
+                    })
+                    .when_some(url, |d, url| {
+                        d.child(
+                            Button::new("open")
+                                .label("GitHub ↗")
+                                .small()
+                                .ghost()
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(format!("{} → {}", rec.info.branch, rec.info.base))
+                    .child("·")
+                    .child(rec.info.author.clone())
+                    .child("·")
+                    .child(format!("head {}", &rec.info.head_sha[..rec.info.head_sha.len().min(7)]))
+                    .child("·")
+                    .child(match rec.info.source {
+                        SourceKind::Gh => "GitHub",
+                        SourceKind::Git => "branch (git only)",
+                    })
+                    .when_some(rec.info.remote_status(), |d, s| {
+                        let c = match rec.info.my_review {
+                            Some(MyReview::Approved) => p.green,
+                            Some(MyReview::ChangesRequested) => p.red,
+                            _ => p.muted,
+                        };
+                        d.child(chip(s, c))
+                    })
+                    .when_some(rec.info.stack.as_ref(), |d, s| d.child(chip(s.describe(), p.accent)))
+                    .when(rec.is_stale(), |d| d.child(chip("reviewed an older head", p.yellow))),
+            )
+            .when(rec.status == ReviewStatus::Failed, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(p.red)
+                        .child(sel("review-failed", format!("Review failed: {}", short(&rec.status_note, 400)))),
+                )
+            })
+            .when(rec.status == ReviewStatus::Reviewing, |d| {
+                d.child(div().text_xs().text_color(p.yellow).child(format!(
+                    "Review Assist ({}) is reviewing this PR in a worktree. This usually takes a few minutes.",
+                    self.cfg.assist_model
+                )))
+            })
+    }
+
+    /// The author's notes to reviewers, as written. Shown right after the verdict.
+    fn render_author_notes(&self, p: &Pal, notes: &[String]) -> impl IntoElement {
+        let mut col = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(px(6.))
+            .border_l_2()
+            .border_color(p.yellow)
+            .bg(p.yellow.opacity(0.08))
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.yellow).child("FROM THE AUTHOR"));
+        for (i, n) in notes.iter().enumerate() {
+            col = col
+                .child(TextView::markdown(SharedString::from(format!("author-note-{i}")), n.clone()).selectable(true));
+        }
+        col
+    }
+
+    /// The first thing you see of a reviewed PR, meant to be read in under a minute:
+    /// the verdict with a few numbers, the author's notes, then what the PR really does.
+    /// The author's full text stays on GitHub.
+    pub(super) fn render_overview(
+        &mut self,
+        p: &Pal,
+        rec: &PrRecord,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = rec.info.key();
+        let mut col = v_flex().id("overview").size_full().overflow_y_scroll().p_4().gap_4();
+        let card = || v_flex().gap_2().p_4().rounded(px(6.)).border_1().border_color(p.border);
+        // On your own PR: where it stands and what changed since you last looked. On a PR you
+        // reviewed: what others said since.
+        if let Some(status) = self.render_own_status(p, rec, cx) {
+            col = col.child(status);
+        }
+        let Some(r) = &rec.review else {
+            // Before a review: the author's own description and the conversation so far.
+            let k = key.clone();
+            let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
+            col = col.child(
+                card().child(
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().text_color(p.muted).child(format!(
+                            "Not reviewed yet. Review Assist ({}) reads the PR in a local worktree, \
+                                 describes what it really does and walks you through what needs a look.",
+                            self.cfg.assist_model
+                        )))
+                        .child(
+                            Button::new("review-big")
+                                .label(if busy { "Reviewing…" } else { "Review this PR" })
+                                .primary()
+                                .small()
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k, cx))),
+                        ),
+                ),
+            );
+            let body = rec.info.body.trim();
+            col = col.child(card().child(section_label(p, "DESCRIPTION")).child(if body.is_empty() {
+                div().text_color(p.muted).child("The author left no description.").into_any_element()
+            } else {
+                self.markdown_body(p, "pr-body".into(), body, cx)
+            }));
+            return col.child(self.render_conversation(p, rec, cx));
+        };
+
+        // Verdict, numbers, and the way in.
+        let open =
+            |kind: ItemKind| r.walkthrough.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
+        let mut stats = h_flex().gap_3().text_xs().text_color(p.muted);
+        for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
+            let n = open(kind);
+            if n > 0 {
+                stats = stats.child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().size(px(7.)).rounded_full().bg(kind_color(p, kind)))
+                        .child(format!("{n} {word}{}", if n == 1 { "" } else { "s" })),
+                );
+            }
+        }
+        if let Some(d) = self.diffs.get(&key) {
+            let (adds, dels) = d.files.iter().fold((0, 0), |(a, b), f| (a + f.additions, b + f.deletions));
+            stats = stats.child(format!(
+                "{} file{} · +{adds} −{dels}",
+                d.files.len(),
+                if d.files.len() == 1 { "" } else { "s" }
+            ));
+        }
+        let open_items = rec.open_items();
+        let steps = r.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
+        let nothing = r.walkthrough.is_empty();
+        let (cta, k_cta) = (
+            if open_items > 0 {
+                format!("Start walkthrough · {open_items} to look at")
+            } else if steps > 0 && r.walkthrough.iter().any(|i| i.status == ItemStatus::Open) {
+                format!("Walk through the change · {steps} step{}", if steps == 1 { "" } else { "s" })
+            } else if r.walkthrough.is_empty() {
+                "Nothing needs a look · Open files".to_string()
+            } else {
+                "Every item is handled · Open walkthrough".to_string()
+            },
+            key.clone(),
+        );
+        col = col.child(
+            card()
+                .child(section_label(p, "VERDICT"))
+                .child(div().text_base().line_height(relative(1.5)).child(sel("verdict", r.overall.clone())))
+                .child(stats)
+                .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        if nothing {
+                            this.tab = Tab::Files;
+                            this.ensure_diff(&k_cta, cx);
+                            cx.notify();
+                        } else {
+                            this.start_walkthrough(&k_cta, cx);
+                        }
+                    }),
+                ))),
+        );
+        if !r.author_notes.is_empty() {
+            col = col.child(self.render_author_notes(p, &r.author_notes));
+        }
+
+        // What the PR really does.
+        col = col.child(
+            card()
+                .child(section_label(p, "WHAT THIS PR DOES"))
+                .when(r.title.trim() != rec.info.title.trim(), |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(sel("authors-title", format!("Author's title: {}", rec.info.title))),
+                    )
+                })
+                .child(TextView::markdown("refined-desc", r.description.clone()).selectable(true)),
+        );
+        col = col.child(self.render_conversation(p, rec, cx));
+
+        // Details, folded away.
+        col = col.child(
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .id("toggle-brief")
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(p.muted)
+                        .hover(|s| s.text_color(p.fg))
+                        .child(if self.show_briefing {
+                            "▾ BRIEFING FOR THE REVIEW SESSION"
+                        } else {
+                            "▸ BRIEFING FOR THE REVIEW SESSION"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_briefing = !this.show_briefing;
+                            cx.notify();
+                        })),
+                )
+                .when(self.show_briefing, |d| {
+                    d.child(TextView::markdown("briefing", r.agent_summary.clone()).selectable(true))
+                }),
+        );
+
+        if !rec.actions.is_empty() {
+            let mut log = v_flex().gap_1().child(section_label(p, "ACTIVITY"));
+            for a in rec.actions.iter().rev().take(30) {
+                let (txt, c) = match a.status {
+                    ActionStatus::Pending => ("pending", p.yellow),
+                    ActionStatus::Applied => ("done", p.green),
+                    ActionStatus::Rejected => ("rejected", p.muted),
+                    ActionStatus::Failed => ("failed", p.red),
+                };
+                log = log.child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .child(chip(txt, c))
+                        .child(
+                            div()
+                                .text_color(p.muted)
+                                .child(a.at.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(sel(format!("act-{}", a.id), a.describe())))
+                        .when(!a.error.is_empty() && a.status == ActionStatus::Failed, |d| {
+                            d.child(div().text_color(p.red).child(short(&a.error, 80)))
+                        }),
+                );
+            }
+            col = col.child(log);
+        }
+
+        col.child(div().text_xs().text_color(p.muted).child(format!(
+            "Reviewed head {} on {} · review cost ${:.2}",
+            &r.head_sha[..r.head_sha.len().min(7)],
+            r.created_at.with_timezone(&chrono::Local).format("%b %d %H:%M"),
+            r.cost_usd
+        )))
+    }
+
+    /// Everyone's comments on the PR, newest first: the conversation, reviews and inline comments.
+    fn render_conversation(&mut self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> AnyElement {
+        if rec.info.source != SourceKind::Gh {
+            return div().into_any_element();
+        }
+        let key = rec.info.key();
+        let mut col = v_flex().gap_2();
+        let loaded = self.conversations.get(&key).map(|(_, c)| c.clone());
+        let count = match &loaded {
+            Some(Ok(c)) if !c.comments.is_empty() => format!(" · {}", c.comments.len()),
+            _ => String::new(),
+        };
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .child(section_label(p, "CONVERSATION"))
+                .child(div().text_xs().text_color(p.muted).child(count))
+                .when(self.conversation_loading(&key), |d| {
+                    d.child(div().text_xs().text_color(p.muted).child("updating…"))
+                }),
+        );
+        match &loaded {
+            None => col = col.child(div().text_xs().text_color(p.muted).child("Loading comments…")),
+            Some(Err(e)) => {
+                col = col.child(
+                    div().text_xs().text_color(p.red).child(format!("Couldn't load comments: {}", short(e, 200))),
+                )
+            }
+            Some(Ok(c)) if c.comments.is_empty() => {
+                col = col.child(div().text_xs().text_color(p.muted).child("No comments yet."))
+            }
+            Some(Ok(c)) => {
+                for (i, cm) in c.comments.iter().enumerate().rev() {
+                    let body =
+                        (!cm.body.is_empty()).then(|| self.markdown_body(p, sid(format!("comment-{i}")), &cm.body, cx));
+                    let when = cm
+                        .at
+                        .map(|t| t.with_timezone(&chrono::Local).format(" · %b %d %H:%M").to_string())
+                        .unwrap_or_default();
+                    let author_color = if cm.author.eq_ignore_ascii_case(&rec.info.author) { p.yellow } else { p.fg };
+                    col = col.child(
+                        v_flex()
+                            .gap_1()
+                            .p_3()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(author_color)
+                                            .child(cm.author.clone()),
+                                    )
+                                    .child(div().text_color(p.muted).child(format!("{}{when}", cm.place))),
+                            )
+                            .when_some(body, |d, b| d.child(b)),
+                    );
+                }
+            }
+        }
+        col.into_any_element()
+    }
+
+    pub(super) fn render_walkthrough(
+        &mut self,
+        p: &Pal,
+        rec: &PrRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = rec.info.key();
+        let Some(review) = rec.review.clone() else {
+            return v_flex().id("walk").size_full().p_4().child(div().text_color(p.muted).child(match rec.status {
+                ReviewStatus::Reviewing | ReviewStatus::Queued => "The walkthrough appears when the review finishes.",
+                _ => "No walkthrough yet. Click Review.",
+            }));
+        };
+        let files = self.diffs.get(&key).map(|d| d.files.clone());
+        let mut col = v_flex().id("walk").size_full().overflow_y_scroll().p_4().gap_3();
+        let total = review.walkthrough.len();
+        let steps = review.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
+        let findings = total - steps;
+        let summary = match (steps, findings) {
+            (0, f) => format!("{} of {f} still open", rec.open_items()),
+            (s, 0) => format!("{s} step{} · nothing to flag", if s == 1 { "" } else { "s" }),
+            (s, f) => {
+                format!("{s} step{} · {} of {f} findings still open", if s == 1 { "" } else { "s" }, rec.open_items())
+            }
+        };
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(p.muted)
+                .child(format!("{summary} · in the order the change runs, not file order"))
+                .when(rec.is_stale(), |d| d.child(chip("new commits since this review", p.yellow))),
+        );
+        if total == 0 {
+            col = col.child(div().text_color(p.muted).child("Nothing needs a look. See Overview for the summary."));
+        }
+        for (ix, item) in review.walkthrough.iter().enumerate() {
+            col = col.child(self.render_item(p, &key, ix, item, files.as_deref(), window, cx));
+        }
+        col
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_item(
+        &mut self,
+        p: &Pal,
+        key: &str,
+        ix: usize,
+        item: &WalkItem,
+        files: Option<&[crate::diff::FilePatch]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let done = item.status != ItemStatus::Open;
+        let is_step = !item.kind.is_finding();
+        let kc = kind_color(p, item.kind);
+        let input = self.item_input(key, &item.id, window, cx);
+        let ctx = self.item_context(key, &item.id);
+        // The latest answer given for a question asked from this item.
+        let last_answer = self.rec(key).and_then(|r| {
+            r.chat.iter().rev().find(|m| matches!(m.role, Role::Assistant) && m.context == ctx).map(|m| m.text.clone())
+        });
+        let busy_here = self.chat_busy.contains_key(key)
+            && self
+                .rec(key)
+                .and_then(|r| r.chat.iter().rev().find(|m| m.role == Role::User))
+                .is_some_and(|m| m.context == ctx);
+
+        // Your draft comments on these lines, and the composer if it was opened here.
+        let place = ComposerPlace::Item(item.id.clone());
+        let ws = cx.entity().downgrade();
+        let composer = self.composer.clone().filter(|c| c.is_at(key, &place));
+        let (lo, hi) = (item.line_start.saturating_sub(3), item.line_end + 3);
+        let near = |l: &LineRef| (l.path == item.file || l.path.ends_with(&item.file)) && l.start <= hi && lo <= l.end;
+        let drafts: Vec<DraftComment> = self
+            .rec(key)
+            .map(|r| r.draft.comments.iter().filter(|c| near(&c.lines)).cloned().collect())
+            .unwrap_or_default();
+
+        // The lines it points at, drawn by the diff view so they get syntax highlighting.
+        let code: AnyElement = match self.snippet_state(key, item, cx) {
+            Some((state, lines)) => {
+                let rem = window.rem_size();
+                let row = rem * (f32::from(cx.theme().mono_font_size) / 16.) * 1.6;
+                let range = DiffLineRange::new(item.file.clone(), DiffSide::Modified, item.line_start, item.line_end);
+                let mut decorations = vec![DiffDecoration::new(range).with_background(kc.opacity(0.14))];
+                decorations.extend(comments::decorations(p, composer.as_ref().map(|c| &c.lines), &drafts));
+                let (this, k_add, pl, st) = (ws.clone(), key.to_string(), place.clone(), state.clone());
+                let area = div()
+                    .id(sid(format!("snippet-{}", item.id)))
+                    .w_full()
+                    .h(row * (lines.min(24) + 1) as f32 + px(2.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(p.border)
+                    .overflow_hidden();
+                let diff = Diff::new(&state)
+                    .header_visible(false)
+                    .hunk_separator(DiffHunkSeparator::Simple)
+                    .decorations(decorations)
+                    .on_add_annotation(move |range: &DiffLineRange, window, cx| {
+                        let _ = this.update(cx, |ws, cx| ws.open_composer(&k_add, pl.clone(), &st, range, window, cx));
+                    });
+                comments::pick_area(&ws, key, place.clone(), &state, area, diff).into_any_element()
+            }
+            None => div()
+                .p_2()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(p.border)
+                .text_xs()
+                .text_color(p.muted)
+                .child(if files.is_none() { "Loading diff…" } else { "No diff lines at this location (see Files)." })
+                .into_any_element(),
+        };
+
+        let (k_jump, file, line) = (key.to_string(), item.file.clone(), item.line_start);
+        let (k_res, id_res) = (key.to_string(), item.id.clone());
+        let (k_dis, id_dis) = (key.to_string(), item.id.clone());
+        let (k_re, id_re) = (key.to_string(), item.id.clone());
+        let item_id = item.id.clone();
+        let focused = self.focused_item.as_deref() == Some(item.id.as_str());
+
+        v_flex()
+            .id(sid(format!("item-{}", item.id)))
+            .gap_2()
+            .p_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if focused { p.accent } else { p.border })
+            .bg(p.panel)
+            .when(done, |d| d.opacity(0.55))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.focused_item = Some(item_id.clone());
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().text_xs().text_color(p.muted).child(format!("{}", ix + 1)))
+                    .child(chip(item.kind.label(), kc))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(done, |d| d.line_through())
+                            .child(sel(format!("item-title-{}", item.id), item.title.clone())),
+                    )
+                    .when(item.status == ItemStatus::Resolved, |d| {
+                        d.child(chip(if is_step { "seen" } else { "resolved" }, p.green))
+                    })
+                    .when(item.status == ItemStatus::Dismissed, |d| d.child(chip("dismissed", p.muted))),
+            )
+            .child(div().child(sel(format!("item-detail-{}", item.id), item.detail.clone())))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .id(sid(format!("jump-{}", item.id)))
+                            .cursor_pointer()
+                            .text_color(p.accent)
+                            .hover(|s| s.underline())
+                            .child(format!("{}:{}  ↗ jump to file", item.file, item.line_start))
+                            .on_click(cx.listener(move |this, _, _, cx| this.jump_to(&k_jump, &file, line, cx))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(sel(format!("item-why-{}", item.id), format!("· {}", item.order_reason))),
+                    ),
+            )
+            .child(code)
+            .children(
+                drafts
+                    .iter()
+                    .filter(|c| composer.as_ref().is_none_or(|k| k.editing.as_deref() != Some(c.id.as_str())))
+                    .map(|c| comments::draft_card(p, &ws, key, c, place.clone(), true)),
+            )
+            .when_some(composer.as_ref(), |d, c| d.child(comments::composer_card(p, &ws, c)))
+            .when_some(last_answer, |d, a| {
+                d.child(
+                    div()
+                        .p_2()
+                        .rounded(px(4.))
+                        .bg(p.elevated)
+                        .child(TextView::markdown(sid(format!("ans-{}", item.id)), a).selectable(true)),
+                )
+            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&input).small()))
+                    .child({
+                        let (k, ctx, input) = (key.to_string(), ctx.clone(), input.clone());
+                        Button::new(sid(format!("cc-{}", item.id)))
+                            .label("Claude Code")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Asks this in Claude Code in your terminal, with the item as context: the same session, with your skills and tools")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let text = input.read(cx).value().to_string();
+                                input.update(cx, |s, cx| s.clean(window, cx));
+                                if let Some(c) = ctx.clone() {
+                                    this.ask_in_claude_code(&k, text, Asked::Item(c), cx);
+                                }
+                            }))
+                    })
+                    .when(busy_here, |d| d.child(div().text_xs().text_color(p.yellow).child("thinking…")))
+                    .when(!done, |d| {
+                        d.child(
+                            Button::new(sid(format!("res-{}", item.id)))
+                                .label(if is_step { "Got it" } else { "Resolve" })
+                                .xsmall()
+                                .ghost()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.add_action(&k_res, ActionKind::ResolveItem, String::new(), id_res.clone(), cx)
+                                })),
+                        )
+                    })
+                    .when(!done && !is_step, |d| {
+                        d.child(
+                            Button::new(sid(format!("dis-{}", item.id))).label("Dismiss").xsmall().ghost().on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.add_action(&k_dis, ActionKind::DismissItem, String::new(), id_dis.clone(), cx)
+                                }),
+                            ),
+                        )
+                    })
+                    .when(done, |d| {
+                        d.child(Button::new(sid(format!("re-{}", item.id))).label("Reopen").xsmall().ghost().on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.add_action(&k_re, ActionKind::ReopenItem, String::new(), id_re.clone(), cx)
+                            }),
+                        ))
+                    }),
+            )
+    }
+
+    pub(super) fn render_files(&mut self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> AnyElement {
+        let key = rec.info.key();
+        if let Some(err) = self.diff_errors.get(&key) {
+            return h_flex()
+                .size_full()
+                .p_4()
+                .child(div().text_color(p.red).child(format!("Couldn't load the diff: {err}")))
+                .into_any_element();
+        }
+        let Some(d) = self.diffs.get(&key) else {
+            return h_flex()
+                .size_full()
+                .p_4()
+                .child(div().text_color(p.muted).child("Loading diff…"))
+                .into_any_element();
+        };
+        // Findings mark the diff; the walkthrough's steps stay in the walkthrough.
+        let items: Vec<WalkItem> = rec
+            .review
+            .as_ref()
+            .map(|r| r.walkthrough.iter().filter(|i| i.kind.is_finding()).cloned().collect())
+            .unwrap_or_default();
+        let mut per_file: HashMap<String, usize> = HashMap::new();
+        for it in items.iter().filter(|i| i.status == ItemStatus::Open) {
+            *per_file.entry(it.file.clone()).or_default() += 1;
+        }
+
+        let mut list =
+            v_flex().id("file-list").size_full().overflow_y_scroll().border_r_1().border_color(p.border).py_1();
+        for f in &d.files {
+            let path = f.path.clone();
+            let k = key.clone();
+            let n = per_file.get(&f.path).copied().unwrap_or(0);
+            list = list.child(
+                h_flex()
+                    .id(sid(format!("f-{}", f.path)))
+                    .px_2()
+                    .py_0p5()
+                    .gap_1()
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(d) = this.diffs.get(&k) {
+                            d.state.update(cx, |s, cx| s.scroll_to_file(&path, cx));
+                        }
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
+                    .when(n > 0, |d| d.child(chip(n.to_string(), p.blue)))
+                    .child(div().text_color(p.green).child(format!("+{}", f.additions)))
+                    .child(div().text_color(p.red).child(format!("-{}", f.deletions))),
+            );
+        }
+
+        // Walkthrough items, your draft comments and the composer appear under the line
+        // they point at. One annotation per line holds all of them.
+        let drafts = rec.draft.comments.clone();
+        let composer = self.composer.clone().filter(|c| c.is_at(&key, &ComposerPlace::Files));
+        let mut at: Vec<DiffLinePosition> = items
+            .iter()
+            .filter(|i| i.status == ItemStatus::Open)
+            .map(|i| DiffLinePosition::new(i.file.clone(), DiffSide::Modified, i.line_end))
+            .chain(
+                drafts
+                    .iter()
+                    .map(|c| DiffLinePosition::new(c.lines.path.clone(), comments::side(&c.lines), c.lines.end)),
+            )
+            .chain(
+                composer
+                    .iter()
+                    .map(|c| DiffLinePosition::new(c.lines.path.clone(), comments::side(&c.lines), c.lines.end)),
+            )
+            .filter(|pos| d.state.read(cx).has_line(pos))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        at.retain(|pos| seen.insert((pos.path().clone(), pos.side() == DiffSide::Modified, pos.line())));
+        let annotations: Vec<DiffAnnotation> = at
+            .into_iter()
+            .map(|pos| {
+                let id = format!("ann-{}-{}-{}", pos.path(), pos.side() == DiffSide::Modified, pos.line());
+                DiffAnnotation::line(sid(id), pos)
+            })
+            .collect();
+        let decorations = comments::decorations(p, composer.as_ref().map(|c| &c.lines), &drafts);
+        let pal = *p;
+        let ws = cx.entity().downgrade();
+        let (this, k_ask, k_ask2) = (ws.clone(), key.clone(), key.clone());
+        let (state, area_state, area_ws) = (d.state.clone(), d.state.clone(), ws.clone());
+        let diff = Diff::new(&d.state)
+            .on_add_annotation(move |range: &DiffLineRange, window, cx| {
+                let _ =
+                    this.update(cx, |ws, cx| ws.open_composer(&k_ask, ComposerPlace::Files, &state, range, window, cx));
+            })
+            .annotations(annotations)
+            .decorations(decorations)
+            .render_annotation(move |ann: &DiffAnnotation, _, _| {
+                let Some(pos) = ann.position() else { return v_flex() };
+                let (path, line, modified) = (ann.path().as_ref(), pos.line(), pos.side() == DiffSide::Modified);
+                let mut col = v_flex().gap_1();
+                for it in items
+                    .iter()
+                    .filter(|i| modified && i.status == ItemStatus::Open && i.file == path && i.line_end == line)
+                {
+                    col = col.child(
+                        v_flex()
+                            .mx_2()
+                            .my_1()
+                            .p_2()
+                            .rounded(px(4.))
+                            .border_l_2()
+                            .border_color(kind_color(&pal, it.kind))
+                            .bg(pal.elevated)
+                            .child(
+                                h_flex().gap_2().child(chip(it.id.clone(), kind_color(&pal, it.kind))).child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(sel(format!("ann-title-{}", it.id), it.title.clone())),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child(sel(format!("ann-detail-{}", it.id), it.detail.clone())),
+                            ),
+                    );
+                }
+                let here = |l: &LineRef| l.path == path && l.modified == modified && l.end == line;
+                for c in drafts.iter().filter(|c| here(&c.lines)) {
+                    let editing = composer.as_ref().is_some_and(|k| k.editing.as_deref() == Some(c.id.as_str()));
+                    if !editing {
+                        col = col.child(comments::draft_card(&pal, &ws, &k_ask2, c, ComposerPlace::Files, true));
+                    }
+                }
+                if let Some(c) = composer.as_ref().filter(|c| here(&c.lines)) {
+                    col = col.child(comments::composer_card(&pal, &ws, c));
+                }
+                col
+            });
+
+        let hint = div()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .text_color(p.muted)
+            .border_b_1()
+            .border_color(p.border)
+            .child("Press + and drag to pick lines (or select them, then press +) to comment on them or ask the review session.");
+        let diff_column = v_flex().size_full().min_w_0().child(hint).child(comments::pick_area(
+            &area_ws,
+            &key,
+            ComposerPlace::Files,
+            &area_state,
+            div().id("files-diff").flex_1().min_h_0(),
+            diff,
+        ));
+        // Drag the file list's edge to resize it; the width is remembered.
+        let ws_resize = cx.entity().downgrade();
+        h_resizable("files")
+            .on_resize(move |state, _, cx| {
+                if let Some(w) = state.read(cx).sizes().first().map(|s| f32::from(*s)) {
+                    let _ = ws_resize.update(cx, |this, _| this.set_files_width(w));
+                }
+            })
+            .child(resizable_panel().size(px(self.cfg.files_width)).size_range(px(140.)..px(900.)).fixed().child(list))
+            .child(resizable_panel().child(diff_column))
+            .into_any_element()
+    }
+}

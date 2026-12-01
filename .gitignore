@@ -1,0 +1,13 @@
+# Build output
+target/
+
+# Claude Code local state: worktrees, local settings, session files
+.claude/
+
+# macOS
+.DS_Store
+
+# Logs and local env
+*.log
+.env
+.env.*

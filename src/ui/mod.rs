@@ -1,0 +1,196 @@
+//! Rendering. Three areas: the PR list on the left,
+//! the PR in the middle, the review session on the right. Each area is its own file;
+//! the state they draw lives in `app`.
+
+mod comments;
+mod images;
+mod own;
+mod pr_view;
+mod prompt_editor;
+mod review_tab;
+mod session;
+mod sidebar;
+mod theme;
+
+use std::path::PathBuf;
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::Workspace;
+use theme::*;
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Pal::new(cx);
+        // Bring back what you typed on the selected PR and didn't send.
+        self.sync_chat_input(window, cx);
+        self.restore_composer(window, cx);
+        let ws = cx.entity().downgrade();
+        let panels = h_resizable("main")
+            .on_resize(move |state, _, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                let w = |i: usize| sizes.get(i).map(|s| f32::from(*s));
+                let _ = ws.update(cx, |this, _| this.set_panel_widths(w(0), w(2)));
+            })
+            .child(
+                resizable_panel()
+                    .size(px(self.cfg.sidebar_width))
+                    .size_range(px(180.)..px(1000.))
+                    .fixed()
+                    .child(self.render_sidebar(&p, window, cx)),
+            )
+            .child(resizable_panel().child(self.render_center(&p, window, cx)))
+            .child(
+                resizable_panel()
+                    .size(px(self.cfg.session_width))
+                    .size_range(px(280.)..px(1000.))
+                    .fixed()
+                    .child(self.render_session(&p, window, cx)),
+            );
+        let zoom = self.render_zoom(&p, window, cx);
+        v_flex()
+            .id("workspace")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .bg(p.bg)
+            .text_color(p.fg)
+            .text_sm()
+            .child(self.render_title_bar(&p, cx))
+            .child(div().flex_1().min_h_0().w_full().child(panels))
+            .child(self.render_status_bar(&p, cx))
+            .when_some(zoom, |d, z| d.child(z))
+    }
+}
+
+impl Workspace {
+    // ---------------- top: title bar with the project picker ----------------
+
+    fn render_title_bar(&self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = match &self.cfg.active_repo {
+            Some(repo) => crate::source::repo_name(repo),
+            None if self.cfg.repos.is_empty() => "Open a project".to_string(),
+            None => "All projects".to_string(),
+        };
+        let ws = cx.entity().downgrade();
+        let repos = self.cfg.repos.clone();
+        let active = self.cfg.active_repo.clone();
+        let picker = Button::new("project-picker")
+            .label(label)
+            .ghost()
+            .small()
+            .dropdown_caret(true)
+            .tooltip(active.as_ref().map(|a| a.display().to_string()).unwrap_or_else(|| "Pick a project".into()))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                let pick = |repo: Option<PathBuf>| {
+                    let ws = ws.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = ws.update(cx, |this, cx| this.set_active_repo(repo.clone(), cx));
+                    }
+                };
+                menu = menu.min_w(px(240.)).max_h(px(480.)).scrollable(true);
+                if repos.len() > 1 {
+                    menu = menu.item(PopupMenuItem::new("All projects").checked(active.is_none()).on_click(pick(None)));
+                    menu = menu.separator();
+                }
+                if !repos.is_empty() {
+                    menu = menu.label("Projects");
+                }
+                for repo in &repos {
+                    menu = menu.item(
+                        PopupMenuItem::new(crate::source::repo_name(repo))
+                            .checked(active.as_ref() == Some(repo))
+                            .on_click(pick(Some(repo.clone()))),
+                    );
+                }
+                if !repos.is_empty() {
+                    menu = menu.separator();
+                }
+                let ws_open = ws.clone();
+                menu = menu.item(PopupMenuItem::new("Open project…").on_click(move |_, _, cx| {
+                    let _ = ws_open.update(cx, |this, cx| this.open_project_dialog(cx));
+                }));
+                if let Some(repo) = active.clone() {
+                    let ws_rm = ws.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("Remove {} from assist", crate::source::repo_name(&repo))).on_click(
+                            move |_, _, cx| {
+                                let _ = ws_rm.update(cx, |this, cx| this.remove_repo(repo.clone(), cx));
+                            },
+                        ),
+                    );
+                }
+                menu
+            });
+        TitleBar::new().child(
+            h_flex()
+                .w_full()
+                .pr_2()
+                .justify_between()
+                .child(div().text_xs().text_color(p.muted).font_weight(FontWeight::SEMIBOLD).child("assist"))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new("prompts")
+                                .label("Prompts")
+                                .ghost()
+                                .small()
+                                .selected(self.show_prompts)
+                                .tooltip("See and edit every prompt assist sends to Claude")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_prompts(cx))),
+                        )
+                        .child(picker),
+                ),
+        )
+    }
+
+    fn render_status_bar(&self, p: &Pal, _cx: &mut Context<Self>) -> impl IntoElement {
+        let poll = if self.polling {
+            "Checking for PRs…".to_string()
+        } else {
+            match self.last_poll {
+                Some(t) => format!(
+                    "Checked {} · every {} min",
+                    t.with_timezone(&chrono::Local).format("%H:%M"),
+                    self.cfg.poll_minutes
+                ),
+                None => "Not checked yet".into(),
+            }
+        };
+        h_flex()
+            .h(px(24.))
+            .px_3()
+            .gap_3()
+            .text_xs()
+            .text_color(p.muted)
+            .bg(p.panel)
+            .border_t_1()
+            .border_color(p.border)
+            .child(poll)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(!self.status.is_empty(), |d| d.text_color(p.yellow))
+                    .child(self.status.clone()),
+            )
+            .when(!self.running_reviews.is_empty(), |d| d.child(format!("{} reviewing", self.running_reviews.len())))
+            .child(format!("${:.2} spent since launch", self.spent))
+            .child(
+                Button::new("open-log")
+                    .label("Log")
+                    .xsmall()
+                    .ghost()
+                    .tooltip("Open assist's log file")
+                    .on_click(|_, _, cx| cx.open_with_system(&crate::logging::path())),
+            )
+    }
+}

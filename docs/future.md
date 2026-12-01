@@ -1,0 +1,19 @@
+# Future work
+
+Ideas that were decided on but not built yet.
+
+## CI babysitter inside assist
+
+**Fix with Opus** (`Workspace::fix_ci`, `src/app/own.rs`) runs in Claude Code in your terminal: you see it work, it asks for permissions there, and assist doesn't know when it's done. An in-app version would run the PR's session headless on Opus at high effort with write access to its worktree. It would watch `statusCheckRollup` on each poll and resume the session with the new failing checks until CI is green, showing progress on the Overview card. Open points: the permissions it needs to push without a prompt, a cap on attempts, and stopping when you push yourself.
+
+## New-commit checker for approved PRs
+
+Approved PRs fold into the collapsed **Approved** section at the bottom of the PR list (`PrInfo::is_approved`, `src/ui/sidebar.rs`). They shouldn't stay hidden when they change after approval.
+
+When an approved PR gets new commits (its head moves past the commit you approved, or past the reviewed head, see `PrRecord::is_stale`), a "new commit checker" agent should read only what changed since then. If it finds something you should know about (a behavior change, a risky edit, anything beyond a rebase, a typo fix or a small follow-up to review comments), the PR moves back up into the main list, the "needs your attention" part. The row says why, for example "new commits: changes the retry logic". Otherwise the PR stays folded away.
+
+Open points:
+
+- Which commit counts as "approved": your own approval's commit, from `latestReviews` (needs the review's `commit` field), or the head Review Assist reviewed.
+- The checker's prompt and output schema: probably a short verdict, a `needs_attention` flag and one line for the row. It could reuse the Review Assist session (cheap, since it already knows the PR) or run on the fast model against `git diff <approved>..<head>`.
+- Where its result lives (`PrRecord`), and clearing it once you've looked at the PR again.
