@@ -101,8 +101,8 @@ fn images(body: &str) -> Vec<Found> {
             out.push(f);
             continue;
         }
-        if body[i..].len() >= 4
-            && body[i..i + 4].eq_ignore_ascii_case("<img")
+        // Compared as bytes: `i + 4` may fall inside a multi-byte character.
+        if bytes[i..].get(..4).is_some_and(|b| b.eq_ignore_ascii_case(b"<img"))
             && let Some(f) = html_image(body, i)
         {
             i = f.span.end;
@@ -266,6 +266,18 @@ mod tests {
         assert_eq!(urls("<IMG SRC=https://x.io/a.png>"), ["https://x.io/a.png"]);
         assert_eq!(urls("<img data-src=\"https://x.io/no.png\" src='https://x.io/yes.png'>"), ["https://x.io/yes.png"]);
         assert!(urls("an ![unfinished](https://x.io/a.png").is_empty());
+    }
+
+    #[test]
+    fn multibyte_text_does_not_panic() {
+        // A 4-byte look-ahead that ends inside a character used to panic: an emoji after
+        // a CRLF, and the narrow no-break space in macOS screenshot names.
+        assert!(urls("ok\n\r\n🤖 Generated with Claude Code").is_empty());
+        assert_eq!(
+            urls("Screenshot at 10.48\u{202f}AM <img src=\"https://x.io/a.png\">"),
+            ["https://x.io/a.png"]
+        );
+        assert_eq!(with_zoom_links("ab—<IMG src=x>🤖", |_| None), "ab—<IMG src=x>🤖");
     }
 
     #[test]
