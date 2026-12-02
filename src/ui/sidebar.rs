@@ -205,7 +205,10 @@ impl Workspace {
             if group.len() < size { format!("{} of {size} PRs here", group.len()) } else { format!("{size} PRs") };
         // What the bottom PR sits on, when that's a branch rather than another PR of the stack.
         let base = group[0].info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#'));
+        // overflow_hidden (which rounds the selected row's corners) drops the block's minimum
+        // height to zero, so without flex_none the scrolling list squeezes it and clips rows.
         let mut block = v_flex()
+            .flex_none()
             .mx_1()
             .my_1()
             .rounded(px(6.))

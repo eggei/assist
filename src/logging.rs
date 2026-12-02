@@ -52,6 +52,12 @@ pub fn init() {
     if log::set_logger(logger).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+    // A panic closes assist; without this its message only reaches a terminal, if any.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("panic: {info}\n{}", std::backtrace::Backtrace::force_capture());
+        default_hook(info);
+    }));
 }
 
 /// Reports an error that stops assist before its window opens. Without a terminal

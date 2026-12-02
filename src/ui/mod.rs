@@ -4,6 +4,7 @@
 
 mod comments;
 mod feedback;
+mod file_tree;
 mod images;
 mod own;
 mod pr_view;
