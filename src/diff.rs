@@ -1,5 +1,5 @@
 //! Just enough unified-diff parsing to cut out the hunk lines a walkthrough item points at,
-//! and to read back the code of selected lines.
+//! to tell whether the diff shows those lines at all, and to read back the code of selected lines.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineKind {
@@ -83,9 +83,59 @@ pub fn parse(patch: &str) -> Vec<FilePatch> {
     files
 }
 
+/// The file a walkthrough item names: the exact path, or else one that ends with it.
+pub fn find_file<'a>(files: &'a [FilePatch], path: &str) -> Option<&'a FilePatch> {
+    files.iter().find(|f| f.path == path).or_else(|| files.iter().find(|f| f.path.ends_with(path)))
+}
+
+/// Where a walkthrough item's lines (new-file line numbers) sit in the PR's diff.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// At least one of the lines is added or changed by the PR.
+    Changed,
+    /// Inside a hunk, but only on unchanged lines around a change.
+    Context,
+    /// The PR changes the file, but not near these lines: no hunk shows them.
+    OutsideHunks,
+    /// The PR doesn't change the file at all.
+    FileNotInDiff,
+}
+
+impl Anchor {
+    /// Whether the diff shows these lines, so the reviewer can comment on them here and on
+    /// GitHub (which takes line comments only on lines a hunk shows).
+    pub fn in_diff(self) -> bool {
+        matches!(self, Anchor::Changed | Anchor::Context)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Anchor::Changed => "on changed lines",
+            Anchor::Context => "on unchanged lines next to a change",
+            Anchor::OutsideHunks => "outside the diff",
+            Anchor::FileNotInDiff => "in a file the PR doesn't change",
+        }
+    }
+}
+
+/// Where `start..=end` of `path` sits in the diff.
+pub fn anchor(files: &[FilePatch], path: &str, start: usize, end: usize) -> Anchor {
+    let Some(file) = find_file(files, path) else { return Anchor::FileNotInDiff };
+    let (lo, hi) = (start.min(end), start.max(end));
+    let shown: Vec<&DLine> =
+        file.hunks.iter().flat_map(|h| &h.lines).filter(|l| l.new.is_some_and(|n| n >= lo && n <= hi)).collect();
+    if shown.is_empty() {
+        Anchor::OutsideHunks
+    } else if shown.iter().any(|l| l.kind == LineKind::Added) {
+        Anchor::Changed
+    } else {
+        Anchor::Context
+    }
+}
+
 /// The diff lines around `start..=end` (new-file line numbers), at most `max` lines.
 pub fn snippet(files: &[FilePatch], path: &str, start: usize, end: usize, ctx: usize, max: usize) -> Vec<DLine> {
-    let Some(file) = files.iter().find(|f| f.path == path || f.path.ends_with(path)) else {
+    let Some(file) = find_file(files, path) else {
         return Vec::new();
     };
     let lo = start.saturating_sub(ctx);
@@ -286,6 +336,33 @@ mod tests {
         assert!(!in_one_hunk(&files, "src/a.rs", true, 13, 41));
         assert!(!in_one_hunk(&files, "src/a.rs", true, 14, 14), "not in the diff");
         assert!(in_one_hunk(&files, "src/a.rs", false, 40, 40));
+    }
+
+    #[test]
+    fn tells_whether_an_anchor_is_on_the_diff() {
+        // New side of src/a.rs: 10 context, 11-12 added, 13 context. rules.json only loses a line.
+        let patch = format!(
+            "{PATCH}diff --git a/web/rules.json b/web/rules.json\n--- a/web/rules.json\n+++ b/web/rules.json\n@@ -5,3 +5,2 @@\n a\n-b\n c\n"
+        );
+        let files = parse(&patch);
+        assert_eq!(anchor(&files, "src/a.rs", 11, 11), Anchor::Changed);
+        assert_eq!(anchor(&files, "src/a.rs", 13, 9), Anchor::Changed, "a range that takes in a change");
+        assert_eq!(anchor(&files, "src/a.rs", 10, 10), Anchor::Context);
+        assert_eq!(anchor(&files, "src/a.rs", 14, 40), Anchor::OutsideHunks);
+        assert_eq!(anchor(&files, "a.rs", 12, 12), Anchor::Changed, "a path given without its folder");
+        // A change that only deletes lines: the lines around it are where to comment.
+        assert_eq!(anchor(&files, "web/rules.json", 6, 6), Anchor::Context);
+        assert_eq!(anchor(&files, "router/index.tsx", 4, 4), Anchor::FileNotInDiff);
+        assert!(Anchor::Context.in_diff());
+        assert!(!Anchor::OutsideHunks.in_diff() && !Anchor::FileNotInDiff.in_diff());
+    }
+
+    #[test]
+    fn an_exact_path_wins_over_a_longer_one_ending_with_it() {
+        let patch = "diff --git a/x/a.rs b/x/a.rs\n--- a/x/a.rs\n+++ b/x/a.rs\n@@ -1,1 +1,1 @@\n-p\n+q\ndiff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,1 @@\n-r\n+s\n";
+        let files = parse(patch);
+        assert_eq!(find_file(&files, "a.rs").map(|f| f.path.as_str()), Some("a.rs"));
+        assert_eq!(find_file(&files, "x/a.rs").map(|f| f.path.as_str()), Some("x/a.rs"));
     }
 
     #[test]

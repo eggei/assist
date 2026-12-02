@@ -57,6 +57,8 @@ pub struct Finder {
     pub md: HashMap<SharedString, MdView>,
     pub md_used: HashSet<SharedString>,
     pub overview_scroll: ScrollHandle,
+    /// The walkthrough's scroll position: find scrolls matches into view with it, and handling
+    /// an item uses it to bring up the next open one.
     pub walk_scroll: ScrollHandle,
 }
 

@@ -100,6 +100,12 @@ pub struct Workspace {
     prompt_editors: HashMap<&'static str, Entity<TextareaState>>,
     pub show_briefing: bool,
     pub focused_item: Option<String>,
+    /// Handled walkthrough items opened up again, by `<pr>|<item>`. Other handled items
+    /// show as one line.
+    pub expanded_items: HashSet<String>,
+    /// An item handled in the walkthrough on screen, as `(pr, item)`: the next render
+    /// scrolls the open item after it to the top.
+    pub handled_now: Option<(String, String)>,
     /// PR key -> folders folded shut in the Files tab's tree, by full path. Not saved.
     pub collapsed_dirs: HashMap<String, HashSet<String>>,
     /// PR key -> the file last opened from the Files tab's tree. Not saved.
@@ -302,6 +308,8 @@ impl Workspace {
             prompt_editors: HashMap::new(),
             show_briefing: false,
             focused_item: None,
+            expanded_items: HashSet::new(),
+            handled_now: None,
             collapsed_dirs: HashMap::new(),
             selected_file: HashMap::new(),
             snippets: HashMap::new(),
@@ -752,6 +760,7 @@ impl Workspace {
         let prefix = format!("{key}|");
         self.item_inputs.retain(|k, _| !k.starts_with(&prefix));
         self.snippets.retain(|k, _| !k.starts_with(&prefix));
+        self.expanded_items.retain(|k| !k.starts_with(&prefix));
         self.review_inputs.remove(key);
         self.submit_errors.remove(key);
         if self.composer.as_ref().is_some_and(|c| c.key == key) {
@@ -903,7 +912,7 @@ impl Workspace {
         if let Some(s) = self.snippets.get(&id) {
             return Some((s.clone(), n));
         }
-        let path = d.files.iter().find(|f| f.path == item.file || f.path.ends_with(&item.file))?.path.clone();
+        let path = diff::find_file(&d.files, &item.file)?.path.clone();
         let files = DiffFile::parse(&diff::mini_patch(&path, &lines)).ok()?;
         let state = cx.new(|cx| DiffState::new(files, cx).with_context_lines(None));
         self.snippets.insert(id, state.clone());

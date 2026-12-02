@@ -26,8 +26,20 @@ pub fn run(args: &[String]) -> Result<()> {
     println!("author comments:\n{comments}");
     let review = agent::review(&cfg, &rec.info, &diff, &path, &comments, &wt, &uuid::Uuid::new_v4().to_string())?;
     println!("\n== review (${:.3}) ==\ntitle: {}\noverall: {}\nitems:", review.cost_usd, review.title, review.overall);
+    let files = crate::diff::parse(&diff);
     for it in &review.walkthrough {
-        println!("  {} [{}] {}:{}-{} {}", it.id, it.kind.label(), it.file, it.line_start, it.line_end, it.title);
+        let at = crate::diff::anchor(&files, &it.file, it.line_start, it.line_end);
+        let warn = if it.kind.is_finding() && !at.in_diff() { "  <- not commentable" } else { "" };
+        println!(
+            "  {} [{}] {}:{}-{} {} ({}){warn}",
+            it.id,
+            it.kind.label(),
+            it.file,
+            it.line_start,
+            it.line_end,
+            it.title,
+            at.label()
+        );
     }
     println!("summary: {} words", review.agent_summary.split_whitespace().count());
     for n in &review.author_notes {
