@@ -227,9 +227,9 @@ impl Config {
         self.prompt(key).trim() != def(key).default.trim()
     }
 
-    /// Fills the template with `vars`.
+    /// Fills the template with `vars`, then adds the prompt's feedback guidance, if any.
     pub fn render_prompt(&self, key: &str, vars: &[(&str, &str)]) -> String {
-        fill(&self.prompt(key), def(key).required, vars)
+        crate::feedback::with_guidance(fill(&self.prompt(key), def(key).required, vars), self.guidance.get(key))
     }
 }
 

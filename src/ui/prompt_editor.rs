@@ -26,6 +26,8 @@ impl Workspace {
         let current = editor.read(cx).value().to_string();
         let unsaved = current != self.cfg.prompt(key);
         let missing = prompts::missing(&current, def.required);
+        // Development only: the prompt's feedback guidance in place of its template.
+        let guidance = self.fb.show_guidance && crate::feedback::TARGETS.contains(&key);
 
         // Left: the prompts as a tree, one group per Claude session.
         let mut list = v_flex().w(px(250.)).flex_none().h_full().py_2().gap_0p5().border_r_1().border_color(p.border);
@@ -72,6 +74,7 @@ impl Workspace {
                                 .child(d.name),
                         )
                         .when(self.cfg.is_prompt_edited(d.key), |e| e.child(chip("edited", p.yellow)))
+                        .when(self.cfg.guidance.contains_key(d.key), |e| e.child(chip("guided", p.accent)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.prompt_key = k;
                             cx.notify();
@@ -102,7 +105,9 @@ impl Workspace {
                     .gap_2()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(def.name))
                     .when(self.cfg.is_prompt_edited(key), |d| d.child(chip("edited", p.yellow)))
-                    .when(unsaved, |d| d.child(chip("unsaved", p.accent))),
+                    .when(unsaved, |d| d.child(chip("unsaved", p.accent)))
+                    .child(div().flex_1())
+                    .children(self.guidance_switch(p, key, cx)),
             )
             .child(div().text_xs().text_color(p.muted).child(def.about))
             .when_some(def.parent, |d, parent| {
@@ -113,9 +118,10 @@ impl Workspace {
                         .child(format!("Part of: {} (sent in the same Claude session)", prompts::def(parent).name)),
                 )
             })
-            .when(!def.vars.is_empty(), |d| d.child(section_label(p, "VALUES")).child(vars))
-            .child(div().flex_1().min_h_0().child(Textarea::new(&editor).h_full()))
-            .when(!missing.is_empty(), |d| {
+            .when(guidance, |d| d.child(self.render_guidance(p, key, window, cx)))
+            .when(!guidance && !def.vars.is_empty(), |d| d.child(section_label(p, "VALUES")).child(vars))
+            .when(!guidance, |d| d.child(div().flex_1().min_h_0().child(Textarea::new(&editor).h_full())))
+            .when(!guidance && !missing.is_empty(), |d| {
                 let names = missing.iter().map(|m| format!("{{{{{m}}}}}")).collect::<Vec<_>>().join(", ");
                 d.child(
                     div()
@@ -124,30 +130,35 @@ impl Workspace {
                         .child(format!("This prompt doesn't use {names}. assist will add it at the end.")),
                 )
             })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save-prompt")
-                            .label("Save")
-                            .small()
-                            .primary()
-                            .disabled(!unsaved)
-                            .on_click(cx.listener(move |this, _, window, cx| this.save_prompt(key, window, cx))),
-                    )
-                    .child(
-                        Button::new("reset-prompt")
-                            .label("Reset to default")
-                            .small()
-                            .ghost()
-                            .disabled(!self.cfg.is_prompt_edited(key) && !unsaved)
-                            .on_click(cx.listener(move |this, _, window, cx| this.reset_prompt(key, window, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div().text_xs().text_color(p.muted).child("Output formats are fixed. Saved to config.toml."),
-                    ),
-            );
+            .when(!guidance, |d| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save-prompt")
+                                .label("Save")
+                                .small()
+                                .primary()
+                                .disabled(!unsaved)
+                                .on_click(cx.listener(move |this, _, window, cx| this.save_prompt(key, window, cx))),
+                        )
+                        .child(
+                            Button::new("reset-prompt")
+                                .label("Reset to default")
+                                .small()
+                                .ghost()
+                                .disabled(!self.cfg.is_prompt_edited(key) && !unsaved)
+                                .on_click(cx.listener(move |this, _, window, cx| this.reset_prompt(key, window, cx))),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child("Output formats are fixed. Saved to config.toml."),
+                        ),
+                )
+            });
 
         v_flex()
             .size_full()

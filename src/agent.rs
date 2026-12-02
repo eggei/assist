@@ -119,7 +119,7 @@ impl Run<'_> {
     }
 }
 
-fn pr_header(pr: &PrInfo) -> String {
+pub(crate) fn pr_header(pr: &PrInfo) -> String {
     format!(
         "Repository: {repo}\nPR: {label}{url}\nBranch: {branch} -> {base}\nAuthor: {author}\nHead: {sha}\nTitle: {title}\n\nDescription as written by the author:\n{body}\n",
         repo = pr.repo_name,
@@ -496,7 +496,7 @@ pub fn ask_session(
     message: &str,
 ) -> Result<Answer> {
     let prompt = if started { message.to_string() } else { format!("{}\n\n---\n\n{message}", briefing(cfg, rec)) };
-    let system = cfg.prompt(prompts::SESSION_SYSTEM);
+    let system = cfg.render_prompt(prompts::SESSION_SYSTEM, &[]);
     let res = Run {
         cfg,
         model: &cfg.fast_model,

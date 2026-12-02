@@ -8,6 +8,7 @@ use gpui_kit::*;
 
 use super::theme::*;
 use crate::app::{Asked, Pane, Workspace};
+use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
 
@@ -53,16 +54,26 @@ impl Workspace {
                 }
                 Role::Assistant => v_flex()
                     .gap_0p5()
-                    .child(div().text_xs().text_color(p.muted).child(self.cfg.fast_label()))
-                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx)),
+                    .child(
+                        h_flex()
+                            .child(div().flex_1().text_xs().text_color(p.muted).child(self.cfg.fast_label()))
+                            .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
+                    )
+                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
+                    .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Assist => v_flex()
                     .gap_0p5()
                     .p_2()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(p.yellow.opacity(0.4))
-                    .child(div().text_xs().text_color(p.yellow).child("Review Assist (escalation)"))
-                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx)),
+                    .child(
+                        h_flex()
+                            .child(div().flex_1().text_xs().text_color(p.yellow).child("Review Assist (escalation)"))
+                            .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
+                    )
+                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
+                    .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Note => {
                     let text = self.find_sel(p, Pane::Chat, &scroll, format!("m-{i}"), m.text.clone());
                     v_flex().child(div().text_xs().text_color(p.muted).child(text))
