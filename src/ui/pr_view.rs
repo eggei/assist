@@ -1,6 +1,6 @@
 //! The PR in the middle: overview, walkthrough and files.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
@@ -9,11 +9,12 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::input::Input;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::comments;
+use super::file_tree;
 use super::theme::*;
 use crate::app::{Asked, ComposerPlace, Tab, Workspace};
 use crate::model::Role;
@@ -748,31 +749,80 @@ impl Workspace {
             *per_file.entry(it.file.clone()).or_default() += 1;
         }
 
+        // The changed files as a folder tree, like Zed's project panel.
         let mut list =
             v_flex().id("file-list").size_full().overflow_y_scroll().border_r_1().border_color(p.border).py_1();
-        for f in &d.files {
-            let path = f.path.clone();
-            let k = key.clone();
-            let n = per_file.get(&f.path).copied().unwrap_or(0);
-            list = list.child(
-                h_flex()
-                    .id(sid(format!("f-{}", f.path)))
-                    .px_2()
-                    .py_0p5()
-                    .gap_1()
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(p.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(d) = this.diffs.get(&k) {
-                            d.state.update(cx, |s, cx| s.scroll_to_file(&path, cx));
-                        }
-                    }))
-                    .child(div().flex_1().min_w_0().truncate().child(f.path.clone()))
-                    .when(n > 0, |d| d.child(chip(n.to_string(), p.blue)))
-                    .child(div().text_color(p.green).child(format!("+{}", f.additions)))
-                    .child(div().text_color(p.red).child(format!("-{}", f.deletions))),
-            );
+        let empty = HashSet::new();
+        let collapsed = self.collapsed_dirs.get(&key).unwrap_or(&empty);
+        let selected = self.selected_file.get(&key);
+        let paths: Vec<&str> = d.files.iter().map(|f| f.path.as_str()).collect();
+        for row in file_tree::rows(&paths, collapsed) {
+            match row.kind {
+                file_tree::RowKind::Dir { path, label, expanded, files } => {
+                    // A folded-shut folder still shows what's inside: open findings, and the open file.
+                    let (n, has_selected) = if expanded {
+                        (0, false)
+                    } else {
+                        let inside = || files.iter().map(|&i| &d.files[i].path);
+                        (
+                            inside().map(|f| per_file.get(f).copied().unwrap_or(0)).sum(),
+                            inside().any(|f| Some(f) == selected),
+                        )
+                    };
+                    let k = key.clone();
+                    let toggled = path.clone();
+                    list = list.child(
+                        tree_row(p, sid(format!("dir-{path}")), row.depth)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let shut = this.collapsed_dirs.entry(k.clone()).or_default();
+                                if !shut.remove(&toggled) {
+                                    shut.insert(toggled.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                tree_slot().child(
+                                    Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                                        .size_3()
+                                        .text_color(p.muted),
+                                ),
+                            )
+                            .child(
+                                Icon::new(if expanded { IconName::FolderOpen } else { IconName::Folder })
+                                    .size_3p5()
+                                    .flex_none()
+                                    .text_color(p.muted),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .when(has_selected, |d| d.child(div().size(px(6.)).rounded_full().bg(p.accent)))
+                            .when(n > 0, |d| d.child(chip(n.to_string(), p.blue))),
+                    );
+                }
+                file_tree::RowKind::File { index, name } => {
+                    let f = &d.files[index];
+                    let path = f.path.clone();
+                    let k = key.clone();
+                    let n = per_file.get(&f.path).copied().unwrap_or(0);
+                    let is_selected = selected == Some(&f.path);
+                    list = list.child(
+                        tree_row(p, sid(format!("f-{}", f.path)), row.depth)
+                            .when(is_selected, |d| d.bg(p.selected))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selected_file.insert(k.clone(), path.clone());
+                                if let Some(d) = this.diffs.get(&k) {
+                                    d.state.update(cx, |s, cx| s.scroll_to_file(&path, cx));
+                                }
+                                cx.notify();
+                            }))
+                            .child(tree_slot())
+                            .child(Icon::new(IconName::File).size_3p5().flex_none().text_color(p.muted))
+                            .child(div().flex_1().min_w_0().truncate().child(name))
+                            .when(n > 0, |d| d.child(chip(n.to_string(), p.blue)))
+                            .child(div().text_color(p.green).child(format!("+{}", f.additions)))
+                            .child(div().text_color(p.red).child(format!("-{}", f.deletions))),
+                    );
+                }
+            }
         }
 
         // Walkthrough items, your draft comments and the composer appear under the line
@@ -889,4 +939,26 @@ impl Workspace {
             .child(resizable_panel().child(diff_column))
             .into_any_element()
     }
+}
+
+/// Width of the chevron slot, and of each level of indent in the file tree.
+const TREE_INDENT: f32 = 12.;
+
+/// A row of the file tree at `depth`: the indent, with a thin guide line per level as in Zed,
+/// then whatever the caller adds. Guides line up under their folder's chevron because every
+/// guide and the chevron slot are the same width and the row's gap separates each of them.
+fn tree_row(p: &Pal, id: SharedString, depth: usize) -> Stateful<Div> {
+    let guides = (0..depth).map(|_| {
+        div()
+            .w(px(TREE_INDENT))
+            .h_full()
+            .flex_none()
+            .child(div().ml(px(TREE_INDENT / 2.)).h_full().border_l_1().border_color(p.border))
+    });
+    h_flex().id(id).h(px(22.)).px_2().gap_1().text_xs().cursor_pointer().hover(|s| s.bg(p.hover)).children(guides)
+}
+
+/// The chevron's place in a tree row, left empty on files so names line up as in Zed.
+fn tree_slot() -> Div {
+    h_flex().w(px(TREE_INDENT)).flex_none().justify_center()
 }

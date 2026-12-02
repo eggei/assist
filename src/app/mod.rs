@@ -95,6 +95,10 @@ pub struct Workspace {
     prompt_editors: HashMap<&'static str, Entity<TextareaState>>,
     pub show_briefing: bool,
     pub focused_item: Option<String>,
+    /// PR key -> folders folded shut in the Files tab's tree, by full path. Not saved.
+    pub collapsed_dirs: HashMap<String, HashSet<String>>,
+    /// PR key -> the file last opened from the Files tab's tree. Not saved.
+    pub selected_file: HashMap<String, String>,
     /// Diff views of walkthrough snippets, by `<pr>|<item>|<head>`.
     pub snippets: HashMap<String, Entity<DiffState>>,
     /// Open under lines picked in a diff.
@@ -283,6 +287,8 @@ impl Workspace {
             prompt_editors: HashMap::new(),
             show_briefing: false,
             focused_item: None,
+            collapsed_dirs: HashMap::new(),
+            selected_file: HashMap::new(),
             snippets: HashMap::new(),
             composer: None,
             line_pick: None,
