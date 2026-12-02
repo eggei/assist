@@ -2,13 +2,12 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::{Asked, Workspace};
+use crate::app::{Asked, Pane, Workspace};
 use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
@@ -37,28 +36,22 @@ impl Workspace {
                 "One session per PR. Questions from walkthrough items and from here all go to it. It answers from Review Assist's briefing and asks Review Assist when it needs to. It can also act on the PR: try \"approve with a short note\" or \"resolve W2\".",
             ));
         }
+        let scroll = self.chat_scroll.clone();
         for (i, m) in rec.chat.iter().enumerate() {
             let el = match m.role {
-                Role::User => v_flex()
-                    .gap_0p5()
-                    .items_end()
-                    .when_some(m.context.clone(), |d, c| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(p.muted)
-                                .child(sel(format!("m-ctx-{i}"), format!("↳ {}", short(&c, 60)))),
+                Role::User => {
+                    let ctx = m.context.as_ref().map(|c| {
+                        self.find_sel(p, Pane::Chat, &scroll, format!("m-ctx-{i}"), format!("↳ {}", short(c, 60)))
+                    });
+                    let text = self.find_sel(p, Pane::Chat, &scroll, format!("m-{i}"), m.text.clone());
+                    v_flex()
+                        .gap_0p5()
+                        .items_end()
+                        .when_some(ctx, |d, c| d.child(div().text_xs().text_color(p.muted).child(c)))
+                        .child(
+                            div().max_w(px(330.)).px_2().py_1().rounded(px(6.)).bg(p.accent.opacity(0.18)).child(text),
                         )
-                    })
-                    .child(
-                        div()
-                            .max_w(px(330.))
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .bg(p.accent.opacity(0.18))
-                            .child(sel(format!("m-{i}"), m.text.clone())),
-                    ),
+                }
                 Role::Assistant => v_flex()
                     .gap_0p5()
                     .child(
@@ -66,7 +59,7 @@ impl Workspace {
                             .child(div().flex_1().text_xs().text_color(p.muted).child(self.cfg.fast_label()))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
-                    .child(TextView::markdown(sid(format!("m-{i}")), m.text.clone()).selectable(true))
+                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Assist => v_flex()
                     .gap_0p5()
@@ -79,10 +72,11 @@ impl Workspace {
                             .child(div().flex_1().text_xs().text_color(p.yellow).child("Review Assist (escalation)"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
-                    .child(TextView::markdown(sid(format!("m-{i}")), m.text.clone()).selectable(true))
+                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Note => {
-                    v_flex().child(div().text_xs().text_color(p.muted).child(sel(format!("m-{i}"), m.text.clone())))
+                    let text = self.find_sel(p, Pane::Chat, &scroll, format!("m-{i}"), m.text.clone());
+                    v_flex().child(div().text_xs().text_color(p.muted).child(text))
                 }
             };
             msgs = msgs.child(el);
@@ -191,6 +185,7 @@ impl Workspace {
                         )
                     }),
             )
+            .children(self.render_find_bar(p, Pane::Chat, cx))
             .child(msgs)
             .child(
                 v_flex()

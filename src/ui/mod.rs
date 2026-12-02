@@ -5,6 +5,7 @@
 mod comments;
 mod feedback;
 mod file_tree;
+mod find;
 mod images;
 mod own;
 mod pr_view;
@@ -24,7 +25,7 @@ use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::Workspace;
+use crate::app::{CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, Pane, Workspace};
 use theme::*;
 
 impl Render for Workspace {
@@ -33,6 +34,19 @@ impl Render for Workspace {
         // Bring back what you typed on the selected PR and didn't send.
         self.sync_chat_input(window, cx);
         self.restore_composer(window, cx);
+        let sidebar = self.render_sidebar(&p, window, cx).into_any_element();
+        let center = self.render_center(&p, window, cx).into_any_element();
+        self.find_frame_done(Pane::Main, window);
+        let session = self.render_session(&p, window, cx).into_any_element();
+        self.find_frame_done(Pane::Chat, window);
+        self.prune_md_views();
+        // Cmd+F opens the find bar over the pane clicked last.
+        let in_pane = |pane: Pane, el: AnyElement| {
+            div()
+                .size_full()
+                .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.finder.last_pane = pane))
+                .child(el)
+        };
         let ws = cx.entity().downgrade();
         let panels = h_resizable("main")
             .on_resize(move |state, _, cx| {
@@ -45,20 +59,30 @@ impl Render for Workspace {
                     .size(px(self.cfg.sidebar_width))
                     .size_range(px(180.)..px(1000.))
                     .fixed()
-                    .child(self.render_sidebar(&p, window, cx)),
+                    .child(sidebar),
             )
-            .child(resizable_panel().child(self.render_center(&p, window, cx)))
+            .child(resizable_panel().child(in_pane(Pane::Main, center)))
             .child(
                 resizable_panel()
                     .size(px(self.cfg.session_width))
                     .size_range(px(280.)..px(1000.))
                     .fixed()
-                    .child(self.render_session(&p, window, cx)),
+                    .child(in_pane(Pane::Chat, session)),
             );
         let zoom = self.render_zoom(&p, window, cx);
         v_flex()
             .id("workspace")
+            .key_context(FIND_CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
+                // Esc closes the image zoom first.
+                if this.zoom.is_some() || !this.close_find(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .relative()
             .size_full()
             .bg(p.bg)

@@ -1,6 +1,6 @@
 //! Colors and small building blocks shared by every view.
 
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::*;
 
 use crate::model::*;
@@ -20,6 +20,9 @@ pub(super) struct Pal {
     pub blue: Hsla,
     pub hover: Hsla,
     pub selected: Hsla,
+    /// Behind every find match, and behind the current one.
+    pub find: Hsla,
+    pub find_current: Hsla,
 }
 
 impl Pal {
@@ -39,6 +42,8 @@ impl Pal {
             blue: t.blue,
             hover: t.list_hover,
             selected: t.list_active,
+            find: t.yellow.opacity(0.3),
+            find_current: t.yellow.mix(t.red, 0.5).opacity(0.6),
         }
     }
 }

@@ -6,6 +6,7 @@ mod cleanup;
 mod config;
 mod diff;
 mod feedback;
+mod find;
 mod images;
 mod instance;
 mod logging;
@@ -45,6 +46,7 @@ fn main() {
         gpui_kit::init(cx);
         Theme::sync_system_appearance(None, cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.bind_keys(app::find_key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.on_app_quit(|_| async { process::kill_all() }).detach();

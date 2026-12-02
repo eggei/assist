@@ -1,12 +1,11 @@
 //! Markdown with images (PR descriptions and comments), and the zoom view an image opens in.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::{ImageLoad, MIN_SCALE, Workspace};
+use crate::app::{ImageLoad, MIN_SCALE, Pane, Workspace};
 use crate::images;
 
 const STEP: f32 = 1.25;
@@ -21,9 +20,11 @@ impl Workspace {
         body: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Everywhere it's used, it's in the Overview tab.
+        let scroll = self.finder.overview_scroll.clone();
         let urls = images::urls(body);
         if urls.is_empty() {
-            return TextView::markdown(id, body.to_string()).selectable(true).into_any_element();
+            return self.md_view(p, Pane::Main, &scroll, id, body, cx).into_any_element();
         }
         self.ensure_images([body], cx);
         let paths = self.image_paths();
@@ -37,8 +38,9 @@ impl Workspace {
                 _ => None,
             })
             .collect();
-        let view = TextView::markdown(id, images::with_zoom_links(body, |u| sizes.get(u).copied()))
-            .selectable(true)
+        let linked = images::with_zoom_links(body, |u| sizes.get(u).copied());
+        let view = self
+            .md_view(p, Pane::Main, &scroll, id, &linked, cx)
             .image_source(move |uri| match paths.get(uri.as_ref()) {
                 Some(path) => ImageSource::from(path.clone()),
                 None => ImageSource::from(pending.clone()),
