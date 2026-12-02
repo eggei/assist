@@ -2,7 +2,7 @@
 
 *It dishes the assist. You make the shot.*
 
-![The assist](docs/assist.jpeg)
+![The assist](docs/assist.gif)
 
 assist is a pull request review assistant for macOS, written in Rust with GPUI. Claude reads each PR that asks for your review. It gives you a short verdict, the spots worth a look, and a clear title and description for the PR. It also opens a review session you can ask about the code. You make the call.
 
