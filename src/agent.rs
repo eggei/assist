@@ -154,8 +154,8 @@ fn review_schema() -> Value {
                         "title": {"type": "string"},
                         "detail": {"type": "string"},
                         "kind": {"type": "string", "enum": ["step", "issue", "risk", "question"]},
-                        "file": {"type": "string"},
-                        "line_start": {"type": "integer"},
+                        "file": {"type": "string", "description": "Where the reviewer would comment to the author, as in the diff. For an issue, risk or question: the file this PR changes in a way that causes the problem or should fix it. Name other code it affects in detail (\"See path:line.\")."},
+                        "line_start": {"type": "integer", "description": "First line, in the new version. For a finding, a line this PR adds or changes: GitHub takes comments only on lines in the diff."},
                         "line_end": {"type": "integer"},
                         "order_reason": {"type": "string"}
                     }
@@ -216,7 +216,25 @@ pub fn review(
     }
     .exec(&prompt)?;
     let v = res.structured.ok_or_else(|| anyhow!("the review came back without structured output: {}", res.text))?;
-    Ok(review_from_value(&v, &pr.head_sha, session, res.cost, worktree))
+    let review = review_from_value(&v, &pr.head_sha, session, res.cost, worktree);
+    // The prompt asks for findings on lines the PR changes; note the ones that aren't, to
+    // see how often that happens. The walkthrough marks them for the reviewer.
+    let files = crate::diff::parse(diff);
+    for it in review.walkthrough.iter().filter(|i| i.kind.is_finding()) {
+        let at = crate::diff::anchor(&files, &it.file, it.line_start, it.line_end);
+        if !at.in_diff() {
+            log::warn!(
+                "{} {}: {} is anchored {} ({}:{})",
+                pr.repo_name,
+                pr.label(),
+                it.id,
+                at.label(),
+                it.file,
+                it.line_start
+            );
+        }
+    }
+    Ok(review)
 }
 
 fn or(a: String, b: String) -> String {

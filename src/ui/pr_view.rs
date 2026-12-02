@@ -535,7 +535,16 @@ impl Workspace {
             }));
         };
         let files = self.diffs.get(&key).map(|d| d.files.clone());
-        let mut col = v_flex().id("walk").size_full().overflow_y_scroll().p_4().gap_3();
+        let mut col = v_flex().id("walk").track_scroll(&self.walk_scroll).size_full().overflow_y_scroll().p_4().gap_3();
+        // Just after an item was handled, bring the next open one to the top, once.
+        // Child 0 is the summary line, so item `ix` is child `ix + 1`.
+        if let Some((k, handled)) = self.handled_now.take()
+            && k == key
+            && let Some(ix) = review.next_open_after(&handled)
+        {
+            self.walk_scroll.scroll_to_top_of_item(ix + 1);
+            self.focused_item = Some(review.walkthrough[ix].id.clone());
+        }
         let total = review.walkthrough.len();
         let steps = review.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
         let findings = total - steps;
@@ -558,9 +567,47 @@ impl Workspace {
             col = col.child(div().text_color(p.muted).child("Nothing needs a look. See Overview for the summary."));
         }
         for (ix, item) in review.walkthrough.iter().enumerate() {
-            col = col.child(self.render_item(p, &key, ix, item, files.as_deref(), window, cx));
+            let folded =
+                item.status != ItemStatus::Open && !self.expanded_items.contains(&format!("{key}|{}", item.id));
+            col = col.child(if folded {
+                self.render_folded_item(p, &key, ix, item, cx).into_any_element()
+            } else {
+                self.render_item(p, &key, ix, item, files.as_deref(), window, cx).into_any_element()
+            });
         }
         col
+    }
+
+    /// A handled item as one line: its title and how it was handled. A click opens it up.
+    fn render_folded_item(
+        &mut self,
+        p: &Pal,
+        key: &str,
+        ix: usize,
+        item: &WalkItem,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let expand = format!("{key}|{}", item.id);
+        h_flex()
+            .id(sid(format!("item-{}", item.id)))
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(p.border)
+            .bg(p.panel)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.expanded_items.insert(expand.clone());
+                cx.notify();
+            }))
+            .child(div().text_xs().text_color(p.muted).child(format!("{}", ix + 1)))
+            .child(chip(item.kind.label(), kind_color(p, item.kind)).opacity(0.55))
+            .child(div().flex_1().min_w_0().truncate().text_color(p.muted).line_through().child(item.title.clone()))
+            .children(status_chip(p, item))
+            .child(div().text_xs().text_color(p.muted).child("▸"))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -577,6 +624,10 @@ impl Workspace {
         let done = item.status != ItemStatus::Open;
         let is_step = !item.kind.is_finding();
         let kc = kind_color(p, item.kind);
+        // Lines the diff doesn't show take no comment, here or on GitHub. Findings should
+        // sit where the reviewer would comment, so one that doesn't is marked.
+        let anchor = files.map(|f| crate::diff::anchor(f, &item.file, item.line_start, item.line_end));
+        let off_diff = !is_step && anchor.is_some_and(|a| !a.in_diff());
         let input = self.item_input(key, &item.id, window, cx);
         let ctx = self.item_context(key, &item.id);
         // The latest answer given for a question asked from this item.
@@ -633,7 +684,17 @@ impl Workspace {
                 .border_color(p.border)
                 .text_xs()
                 .text_color(p.muted)
-                .child(if files.is_none() { "Loading diff…" } else { "No diff lines at this location (see Files)." })
+                .child(match anchor {
+                    None => "Loading diff…".to_string(),
+                    Some(crate::diff::Anchor::FileNotInDiff) => format!(
+                        "This PR doesn't change {}, so you can't comment on it here or on GitHub. Comment on the change it relates to in Files.",
+                        item.file
+                    ),
+                    Some(_) => {
+                        "These lines are outside the diff, so you can't comment on them here or on GitHub (see Files)."
+                            .to_string()
+                    }
+                })
                 .into_any_element(),
         };
 
@@ -641,6 +702,7 @@ impl Workspace {
         let (k_res, id_res) = (key.to_string(), item.id.clone());
         let (k_dis, id_dis) = (key.to_string(), item.id.clone());
         let (k_re, id_re) = (key.to_string(), item.id.clone());
+        let fold = format!("{key}|{}", item.id);
         let item_id = item.id.clone();
         let focused = self.focused_item.as_deref() == Some(item.id.as_str());
 
@@ -670,10 +732,8 @@ impl Workspace {
                             .when(done, |d| d.line_through())
                             .child(sel(format!("item-title-{}", item.id), item.title.clone())),
                     )
-                    .when(item.status == ItemStatus::Resolved, |d| {
-                        d.child(chip(if is_step { "seen" } else { "resolved" }, p.green))
-                    })
-                    .when(item.status == ItemStatus::Dismissed, |d| d.child(chip("dismissed", p.muted)))
+                    .when(off_diff, |d| d.child(chip("not in the diff", p.yellow)))
+                    .children(status_chip(p, item))
                     .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx)),
             )
             .child(div().child(sel(format!("item-detail-{}", item.id), item.detail.clone())))
@@ -762,6 +822,14 @@ impl Workspace {
                                 this.add_action(&k_re, ActionKind::ReopenItem, String::new(), id_re.clone(), cx)
                             }),
                         ))
+                        .child(
+                            Button::new(sid(format!("fold-{}", item.id))).label("Collapse").xsmall().ghost().on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.expanded_items.remove(&fold);
+                                    cx.notify();
+                                }),
+                            ),
+                        )
                     }),
             )
     }
@@ -982,6 +1050,15 @@ impl Workspace {
             .child(resizable_panel().size(px(self.cfg.files_width)).size_range(px(140.)..px(900.)).fixed().child(list))
             .child(resizable_panel().child(diff_column))
             .into_any_element()
+    }
+}
+
+/// How a handled item was handled; None while it is open.
+fn status_chip(p: &Pal, item: &WalkItem) -> Option<Div> {
+    match item.status {
+        ItemStatus::Open => None,
+        ItemStatus::Resolved => Some(chip(if item.kind.is_finding() { "resolved" } else { "seen" }, p.green)),
+        ItemStatus::Dismissed => Some(chip("dismissed", p.muted)),
     }
 }
 
