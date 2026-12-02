@@ -881,7 +881,7 @@ impl Workspace {
         if let Some(s) = self.snippets.get(&id) {
             return Some((s.clone(), n));
         }
-        let path = d.files.iter().find(|f| f.path == item.file || f.path.ends_with(&item.file))?.path.clone();
+        let path = diff::find_file(&d.files, &item.file)?.path.clone();
         let files = DiffFile::parse(&diff::mini_patch(&path, &lines)).ok()?;
         let state = cx.new(|cx| DiffState::new(files, cx).with_context_lines(None));
         self.snippets.insert(id, state.clone());

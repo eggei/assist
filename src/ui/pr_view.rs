@@ -534,6 +534,10 @@ impl Workspace {
         let done = item.status != ItemStatus::Open;
         let is_step = !item.kind.is_finding();
         let kc = kind_color(p, item.kind);
+        // Lines the diff doesn't show take no comment, here or on GitHub. Findings should
+        // sit where the reviewer would comment, so one that doesn't is marked.
+        let anchor = files.map(|f| crate::diff::anchor(f, &item.file, item.line_start, item.line_end));
+        let off_diff = !is_step && anchor.is_some_and(|a| !a.in_diff());
         let input = self.item_input(key, &item.id, window, cx);
         let ctx = self.item_context(key, &item.id);
         // The latest answer given for a question asked from this item.
@@ -590,7 +594,17 @@ impl Workspace {
                 .border_color(p.border)
                 .text_xs()
                 .text_color(p.muted)
-                .child(if files.is_none() { "Loading diff…" } else { "No diff lines at this location (see Files)." })
+                .child(match anchor {
+                    None => "Loading diff…".to_string(),
+                    Some(crate::diff::Anchor::FileNotInDiff) => format!(
+                        "This PR doesn't change {}, so you can't comment on it here or on GitHub. Comment on the change it relates to in Files.",
+                        item.file
+                    ),
+                    Some(_) => {
+                        "These lines are outside the diff, so you can't comment on them here or on GitHub (see Files)."
+                            .to_string()
+                    }
+                })
                 .into_any_element(),
         };
 
@@ -627,6 +641,7 @@ impl Workspace {
                             .when(done, |d| d.line_through())
                             .child(sel(format!("item-title-{}", item.id), item.title.clone())),
                     )
+                    .when(off_diff, |d| d.child(chip("not in the diff", p.yellow)))
                     .when(item.status == ItemStatus::Resolved, |d| {
                         d.child(chip(if is_step { "seen" } else { "resolved" }, p.green))
                     })

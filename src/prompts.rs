@@ -72,8 +72,8 @@ Return:
    Put each issue, risk or question right after the step it belongs to, where that code runs in the flow. Report only findings the reviewer has to act on or decide: no praise, no FYIs, no style preferences, no \"consider …\" unless the current code is actually wrong. When unsure whether a finding deserves an item, leave it out. Zero findings is a good result for a clean PR. Before you return, reread every item and drop it unless the reviewer would be worse off without it.
    - order_reason: a few words on where the item sits in the flow (\"the request enters here\", \"uses the token from the step before\").
    - title: one line, at most 80 characters. A step says what happens there; a finding states the finding itself (not \"Look at X\").
-   - detail: at most two short sentences for a finding, three for a step. The reviewer can ask follow-up questions.
-   - file: path relative to the repo root as in the diff. line_start/line_end: lines in the NEW version of the file, inside a changed hunk where possible.
+   - detail: at most two short sentences for a finding, three for a step, plus a \"See path:line.\" when it points at other code. The reviewer can ask follow-up questions.
+   - file, line_start, line_end: where the reviewer would comment to the author: the path as in the diff, lines in the NEW version of the file. For a finding that is the lines this PR adds or changes that cause the problem or should fix it, even when the problem shows up in other code; GitHub takes comments only on lines in the diff. Name the other code in detail. Example: a new lint rule misses router/index.tsx, which imports the web app: anchor on the rule's lines and end detail with \"See router/index.tsx:4.\" A step anchors where its part of the flow happens, on changed lines where it can. Anchor outside the diff only when no changed line relates.
 
 4. overall: two or three sentences: what the PR does, how risky it is, and whether you'd merge it as is.
 
