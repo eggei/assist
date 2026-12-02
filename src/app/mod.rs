@@ -10,6 +10,7 @@
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 
 mod composer;
+mod find;
 mod image_view;
 mod own;
 mod prompt_editor;
@@ -19,6 +20,10 @@ mod session;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
+pub use find::{
+    CONTEXT as FIND_CONTEXT, CloseFind, Find, FindNext, FindPrevious, Finder, MdView, Pane,
+    key_bindings as find_key_bindings,
+};
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use session::Asked;
@@ -95,8 +100,6 @@ pub struct Workspace {
     prompt_editors: HashMap<&'static str, Entity<TextareaState>>,
     pub show_briefing: bool,
     pub focused_item: Option<String>,
-    /// The walkthrough's scroll position, so handling an item can bring up the next open one.
-    pub walk_scroll: ScrollHandle,
     /// Handled walkthrough items opened up again, by `<pr>|<item>`. Other handled items
     /// show as one line.
     pub expanded_items: HashSet<String>,
@@ -149,6 +152,8 @@ pub struct Workspace {
     /// PRs whose unsent text changed since it was last written, and whether a write is due.
     pub unsent_dirty: HashSet<String>,
     pub unsent_saving: bool,
+    /// The find bar (Cmd+F).
+    pub finder: Finder,
     subs: Vec<Subscription>,
 }
 
@@ -172,6 +177,11 @@ impl ListMode {
             ListMode::Other => source::Scope::All,
         }
     }
+}
+
+/// The diff lines a walkthrough item's snippet shows.
+pub fn snippet_lines(files: &[FilePatch], item: &WalkItem) -> Vec<diff::DLine> {
+    diff::snippet(files, &item.file, item.line_start, item.line_end, 3, 40)
 }
 
 fn review_tag(key: &str) -> String {
@@ -240,6 +250,9 @@ impl Workspace {
             }
         }));
 
+        let (finder, find_sub) = Self::new_finder(window, cx);
+        subs.push(find_sub);
+
         // Follow the system's light or dark appearance as it changes.
         subs.push(cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
@@ -295,7 +308,6 @@ impl Workspace {
             prompt_editors: HashMap::new(),
             show_briefing: false,
             focused_item: None,
-            walk_scroll: ScrollHandle::new(),
             expanded_items: HashSet::new(),
             handled_now: None,
             collapsed_dirs: HashMap::new(),
@@ -326,6 +338,7 @@ impl Workspace {
             chat_for: None,
             unsent_dirty: HashSet::new(),
             unsent_saving: false,
+            finder,
             subs,
         };
         window.focus(&this.focus, cx);
@@ -890,7 +903,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<(Entity<DiffState>, usize)> {
         let d = self.diffs.get(key)?;
-        let lines = diff::snippet(&d.files, &item.file, item.line_start, item.line_end, 3, 40);
+        let lines = snippet_lines(&d.files, item);
         if lines.is_empty() {
             return None;
         }
