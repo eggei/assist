@@ -8,8 +8,10 @@
 //! - `prompt_editor`: the prompt editor
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
+//! - `feedback`: prompt feedback and guidance (development only)
 
 mod composer;
+mod feedback;
 mod image_view;
 mod own;
 mod prompt_editor;
@@ -19,6 +21,7 @@ mod session;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
+pub use feedback::FeedbackUi;
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use session::Asked;
@@ -137,6 +140,8 @@ pub struct Workspace {
     /// PRs whose unsent text changed since it was last written, and whether a write is due.
     pub unsent_dirty: HashSet<String>,
     pub unsent_saving: bool,
+    /// Prompt feedback and guidance. Development only.
+    pub fb: FeedbackUi,
     subs: Vec<Subscription>,
 }
 
@@ -255,6 +260,9 @@ impl Workspace {
         })
         .detach();
 
+        let fb = FeedbackUi::load();
+        cfg.guidance = fb.store.all_current();
+
         let mut this = Self {
             cfg,
             prs,
@@ -309,6 +317,7 @@ impl Workspace {
             chat_for: None,
             unsent_dirty: HashSet::new(),
             unsent_saving: false,
+            fb,
             subs,
         };
         window.focus(&this.focus, cx);

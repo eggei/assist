@@ -9,6 +9,7 @@ use crate::{agent, source, store};
 pub fn run(args: &[String]) -> Result<()> {
     let want = args.first().ok_or_else(|| anyhow!("usage: assist --check <pr-key-or-number> [assist-model]"))?;
     let mut cfg = Config::load()?;
+    cfg.guidance = crate::feedback::Store::load().all_current();
     if let Some(m) = args.get(1) {
         cfg.assist_model = m.clone();
     }

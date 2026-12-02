@@ -58,6 +58,10 @@ pub struct Config {
     pub extra: toml::Table,
     #[serde(skip)]
     pub read_only: bool,
+    /// Guidance learned from prompt feedback, by prompt key, appended when a prompt is sent.
+    /// Lives in `guidance.json` (see `feedback`), not here. Development only.
+    #[serde(skip)]
+    pub guidance: BTreeMap<String, String>,
 }
 
 /// The window's position and size, in screen points.
@@ -97,6 +101,7 @@ impl Default for Config {
             format: FORMAT,
             extra: toml::Table::new(),
             read_only: false,
+            guidance: BTreeMap::new(),
         }
     }
 }

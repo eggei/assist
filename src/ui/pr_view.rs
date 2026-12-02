@@ -16,6 +16,7 @@ use gpui_kit::*;
 use super::comments;
 use super::theme::*;
 use crate::app::{Asked, ComposerPlace, Tab, Workspace};
+use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
 
@@ -207,7 +208,7 @@ impl Workspace {
     }
 
     /// The author's notes to reviewers, as written. Shown right after the verdict.
-    fn render_author_notes(&self, p: &Pal, notes: &[String]) -> impl IntoElement {
+    fn render_author_notes(&self, p: &Pal, key: &str, notes: &[String], cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = v_flex()
             .gap_2()
             .p_3()
@@ -215,7 +216,18 @@ impl Workspace {
             .border_l_2()
             .border_color(p.yellow)
             .bg(p.yellow.opacity(0.08))
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.yellow).child("FROM THE AUTHOR"));
+            .child(
+                h_flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.yellow)
+                            .child("FROM THE AUTHOR"),
+                    )
+                    .child(self.feedback_button(p, key, Block::AuthorNotes, cx)),
+            );
         for (i, n) in notes.iter().enumerate() {
             col = col
                 .child(TextView::markdown(SharedString::from(format!("author-note-{i}")), n.clone()).selectable(true));
@@ -313,8 +325,19 @@ impl Workspace {
         );
         col = col.child(
             card()
-                .child(section_label(p, "VERDICT"))
-                .child(div().text_base().line_height(relative(1.5)).child(sel("verdict", r.overall.clone())))
+                .child(h_flex().child(div().flex_1().child(section_label(p, "VERDICT"))).child(self.feedback_button(
+                    p,
+                    &key,
+                    Block::Verdict,
+                    cx,
+                )))
+                .child(
+                    div()
+                        .debug_selector(|| "verdict-text".into())
+                        .text_base()
+                        .line_height(relative(1.5))
+                        .child(sel("verdict", r.overall.clone())),
+                )
                 .child(stats)
                 .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -328,14 +351,20 @@ impl Workspace {
                     }),
                 ))),
         );
+        col = col.children(self.feedback_card(p, &key, &Block::Verdict, cx));
         if !r.author_notes.is_empty() {
-            col = col.child(self.render_author_notes(p, &r.author_notes));
+            col = col.child(self.render_author_notes(p, &key, &r.author_notes, cx));
+            col = col.children(self.feedback_card(p, &key, &Block::AuthorNotes, cx));
         }
 
         // What the PR really does.
         col = col.child(
             card()
-                .child(section_label(p, "WHAT THIS PR DOES"))
+                .child(
+                    h_flex()
+                        .child(div().flex_1().child(section_label(p, "WHAT THIS PR DOES")))
+                        .child(self.feedback_button(p, &key, Block::Description, cx)),
+                )
                 .when(r.title.trim() != rec.info.title.trim(), |d| {
                     d.child(
                         div()
@@ -346,6 +375,7 @@ impl Workspace {
                 })
                 .child(TextView::markdown("refined-desc", r.description.clone()).selectable(true)),
         );
+        col = col.children(self.feedback_card(p, &key, &Block::Description, cx));
         col = col.child(self.render_conversation(p, rec, cx));
 
         // Details, folded away.
@@ -370,7 +400,19 @@ impl Workspace {
                         })),
                 )
                 .when(self.show_briefing, |d| {
-                    d.child(TextView::markdown("briefing", r.agent_summary.clone()).selectable(true))
+                    d.child(
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(TextView::markdown("briefing", r.agent_summary.clone()).selectable(true)),
+                            )
+                            .child(self.feedback_button(p, &key, Block::Briefing, cx)),
+                    )
+                    .children(self.feedback_card(p, &key, &Block::Briefing, cx))
                 }),
         );
 
@@ -630,9 +672,11 @@ impl Workspace {
                     .when(item.status == ItemStatus::Resolved, |d| {
                         d.child(chip(if is_step { "seen" } else { "resolved" }, p.green))
                     })
-                    .when(item.status == ItemStatus::Dismissed, |d| d.child(chip("dismissed", p.muted))),
+                    .when(item.status == ItemStatus::Dismissed, |d| d.child(chip("dismissed", p.muted)))
+                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx)),
             )
             .child(div().child(sel(format!("item-detail-{}", item.id), item.detail.clone())))
+            .children(self.feedback_card(p, key, &Block::Item(item.id.clone()), cx))
             .child(
                 h_flex()
                     .gap_2()

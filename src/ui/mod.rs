@@ -3,6 +3,7 @@
 //! the state they draw lives in `app`.
 
 mod comments;
+mod feedback;
 mod images;
 mod own;
 mod pr_view;

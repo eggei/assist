@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::theme::*;
 use crate::app::{Asked, Workspace};
+use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
 
@@ -60,16 +61,26 @@ impl Workspace {
                     ),
                 Role::Assistant => v_flex()
                     .gap_0p5()
-                    .child(div().text_xs().text_color(p.muted).child(self.cfg.fast_label()))
-                    .child(TextView::markdown(sid(format!("m-{i}")), m.text.clone()).selectable(true)),
+                    .child(
+                        h_flex()
+                            .child(div().flex_1().text_xs().text_color(p.muted).child(self.cfg.fast_label()))
+                            .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
+                    )
+                    .child(TextView::markdown(sid(format!("m-{i}")), m.text.clone()).selectable(true))
+                    .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Assist => v_flex()
                     .gap_0p5()
                     .p_2()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(p.yellow.opacity(0.4))
-                    .child(div().text_xs().text_color(p.yellow).child("Review Assist (escalation)"))
-                    .child(TextView::markdown(sid(format!("m-{i}")), m.text.clone()).selectable(true)),
+                    .child(
+                        h_flex()
+                            .child(div().flex_1().text_xs().text_color(p.yellow).child("Review Assist (escalation)"))
+                            .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
+                    )
+                    .child(TextView::markdown(sid(format!("m-{i}")), m.text.clone()).selectable(true))
+                    .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Note => {
                     v_flex().child(div().text_xs().text_color(p.muted).child(sel(format!("m-{i}"), m.text.clone())))
                 }

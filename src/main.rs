@@ -5,6 +5,7 @@ mod check;
 mod cleanup;
 mod config;
 mod diff;
+mod feedback;
 mod images;
 mod instance;
 mod logging;
