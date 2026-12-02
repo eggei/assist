@@ -419,6 +419,8 @@ pub enum ActionKind {
     Approve,
     RequestChanges,
     Comment,
+    /// A comment on lines of the diff, put in your draft review (see [`DraftComment`]).
+    LineComment,
     SetTitle,
     SetDescription,
     ResolveItem,
@@ -449,6 +451,9 @@ pub struct PrAction {
     pub body: String,
     #[serde(default)]
     pub item_id: String,
+    /// The lines a [`ActionKind::LineComment`] goes on, as the session gave them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<LineRef>,
     pub status: ActionStatus,
     #[serde(default)]
     pub error: String,
@@ -462,6 +467,7 @@ impl PrAction {
             kind,
             body,
             item_id,
+            lines: None,
             status: ActionStatus::Pending,
             error: String::new(),
             at: Utc::now(),
@@ -484,6 +490,10 @@ impl PrAction {
             ),
             ActionKind::RequestChanges => format!("Request changes: {}", short(&self.body)),
             ActionKind::Comment => format!("Comment: {}", short(&self.body)),
+            ActionKind::LineComment => match self.lines.as_ref().filter(|l| !l.path.trim().is_empty()) {
+                Some(l) => format!("Line comment on {}: {}", l.place(), short(&self.body)),
+                None => format!("Line comment: {}", short(&self.body)),
+            },
             ActionKind::SetTitle => format!("Set title: {}", short(&self.body)),
             ActionKind::SetDescription => "Replace the PR description".into(),
             ActionKind::ResolveItem => format!("Resolve walkthrough item {}", self.item_id),
@@ -1009,5 +1019,14 @@ mod tests {
         let a: PrAction = serde_json::from_str(old).unwrap();
         assert_eq!(a.kind, ActionKind::SetTitle);
         assert!(a.is_remote());
+        assert_eq!(a.lines, None);
+        assert!(!serde_json::to_string(&a).unwrap().contains("lines"), "only line comments store lines");
+
+        assert_eq!(ActionKind::parse("line_comment"), ActionKind::LineComment);
+        let mut c = PrAction::new(ActionKind::LineComment, "Nit".into(), String::new());
+        c.lines = Some(LineRef { path: "a.rs".into(), start: 3, end: 3, modified: false, code: String::new() });
+        let back: PrAction = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.lines, c.lines);
+        assert_eq!(back.describe(), "Line comment on a.rs:3 (old version): Nit");
     }
 }

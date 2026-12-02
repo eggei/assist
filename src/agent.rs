@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::model::{ActionKind, ItemKind, PendingReview, PrAction, PrInfo, PrRecord, Review, WalkItem};
+use crate::model::{ActionKind, ItemKind, LineRef, PendingReview, PrAction, PrInfo, PrRecord, Review, WalkItem};
 use crate::process;
 use crate::prompts;
 use crate::source::PrComment;
@@ -387,9 +387,13 @@ fn answer_schema() -> Value {
                     "additionalProperties": false,
                     "required": ["kind", "body", "item_id"],
                     "properties": {
-                        "kind": {"type": "string", "enum": ["approve", "request_changes", "comment", "set_title", "set_description", "resolve_item", "dismiss_item", "reopen_item"]},
+                        "kind": {"type": "string", "enum": ["approve", "request_changes", "comment", "line_comment", "set_title", "set_description", "resolve_item", "dismiss_item", "reopen_item"]},
                         "body": {"type": "string"},
-                        "item_id": {"type": "string"}
+                        "item_id": {"type": "string"},
+                        "path": {"type": "string", "description": "line_comment only: the file, relative to the repo root as in the diff."},
+                        "line": {"type": "integer", "description": "line_comment only: the line to comment on, or the last line of a range."},
+                        "start_line": {"type": "integer", "description": "line_comment only, for a range: its first line."},
+                        "side": {"type": "string", "enum": ["new", "old"], "description": "line_comment only: the version of the file the line numbers are in; new unless the lines were removed."}
                     }
                 }
             }
@@ -452,7 +456,11 @@ fn parse_answer(res: RunResult) -> Answer {
         .iter()
         .map(|a| {
             let g = |k: &str| a.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
-            PrAction::new(ActionKind::parse(&g("kind")), g("body"), g("item_id"))
+            let mut act = PrAction::new(ActionKind::parse(&g("kind")), g("body"), g("item_id"));
+            if act.kind == ActionKind::LineComment {
+                act.lines = comment_lines(a);
+            }
+            act
         })
         .collect();
     Answer {
@@ -461,6 +469,21 @@ fn parse_answer(res: RunResult) -> Answer {
         actions,
         cost: res.cost,
     }
+}
+
+/// Where a line comment from the session goes. None when it gave neither file nor line.
+fn comment_lines(a: &Value) -> Option<LineRef> {
+    let n = |k: &str| a.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+    let path = a.get("path").and_then(|x| x.as_str()).unwrap_or_default().trim().to_string();
+    let (line, first) = (n("line"), n("start_line"));
+    if path.is_empty() && line == 0 {
+        return None;
+    }
+    let end = line.max(first);
+    let start = if first == 0 || line == 0 { end } else { first.min(line) };
+    let side = a.get("side").and_then(|x| x.as_str()).unwrap_or_default().trim();
+    let modified = !(side.eq_ignore_ascii_case("old") || side.eq_ignore_ascii_case("left"));
+    Some(LineRef { path, start, end, modified, code: String::new() })
 }
 
 /// Sends one message to the PR's review session (fast model). Starts the session with the briefing if needed.
@@ -540,6 +563,23 @@ mod tests {
         assert_eq!(r.walkthrough.len(), 1);
         assert_eq!((r.walkthrough[0].line_start, r.walkthrough[0].line_end), (3, 3));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_session_puts_line_comments_on_lines_of_either_side() {
+        let structured = json!({"answer": "Added.", "escalate": "", "actions": [
+            {"kind": "line_comment", "body": "Check for None here.", "item_id": "", "path": "src/a.rs", "line": 14, "start_line": 12},
+            {"kind": "line_comment", "body": "Why remove this?", "item_id": "", "path": "src/a.rs", "line": 7, "side": "old"},
+            {"kind": "line_comment", "body": "Here.", "item_id": ""},
+            {"kind": "comment", "body": "Overall fine.", "item_id": "", "path": "src/a.rs", "line": 3}
+        ]});
+        let a = parse_answer(RunResult { structured: Some(structured), text: String::new(), cost: 0.0 });
+        let lines: Vec<Option<LineRef>> = a.actions.iter().map(|a| a.lines.clone()).collect();
+        let at =
+            |start, end, modified| Some(LineRef { path: "src/a.rs".into(), start, end, modified, code: String::new() });
+        assert_eq!(lines, vec![at(12, 14, true), at(7, 7, false), None, None]);
+        assert_eq!(a.actions[0].kind, ActionKind::LineComment);
+        assert_eq!(a.actions[0].body, "Check for None here.");
     }
 
     #[test]
