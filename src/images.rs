@@ -273,10 +273,7 @@ mod tests {
         // A 4-byte look-ahead that ends inside a character used to panic: an emoji after
         // a CRLF, and the narrow no-break space in macOS screenshot names.
         assert!(urls("ok\n\r\n🤖 Generated with Claude Code").is_empty());
-        assert_eq!(
-            urls("Screenshot at 10.48\u{202f}AM <img src=\"https://x.io/a.png\">"),
-            ["https://x.io/a.png"]
-        );
+        assert_eq!(urls("Screenshot at 10.48\u{202f}AM <img src=\"https://x.io/a.png\">"), ["https://x.io/a.png"]);
         assert_eq!(with_zoom_links("ab—<IMG src=x>🤖", |_| None), "ab—<IMG src=x>🤖");
     }
 
