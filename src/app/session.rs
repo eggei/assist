@@ -274,6 +274,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A walkthrough item was just resolved or dismissed: it folds to one line, and if the
+    /// walkthrough is on screen the next render brings up the next open item.
+    fn item_handled(&mut self, key: &str, item: &str) {
+        self.expanded_items.remove(&format!("{key}|{item}"));
+        if self.selected.as_deref() == Some(key) && self.tab == Tab::Walkthrough {
+            self.handled_now = Some((key.to_string(), item.to_string()));
+        }
+    }
+
     /// Applies an action: local ones right away, GitHub ones through gh in the background.
     /// `by_user` means it came from a button, so the session should be told.
     pub fn apply_action(&mut self, key: &str, id: &str, by_user: bool, cx: &mut Context<Self>) {
@@ -283,7 +292,21 @@ impl Workspace {
             return;
         }
         if !act.is_remote() {
+            let item_id = act.item_id.clone();
+            let status = |r: &PrRecord| {
+                let rv = r.review.as_ref()?;
+                rv.walkthrough
+                    .iter()
+                    .find(|i| i.id.eq_ignore_ascii_case(item_id.trim()))
+                    .map(|i| (i.id.clone(), i.status))
+            };
+            let before = status(r);
             actions::apply_local(r, id, by_user);
+            if let (Some((item, ItemStatus::Open)), Some((_, now))) = (before, status(r))
+                && now != ItemStatus::Open
+            {
+                self.item_handled(key, &item);
+            }
             self.save(key);
             cx.notify();
             return;

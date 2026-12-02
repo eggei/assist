@@ -365,6 +365,16 @@ pub struct Review {
     pub worktree: Option<PathBuf>,
 }
 
+impl Review {
+    /// Where the walkthrough goes on after item `id` is handled: the first open item after
+    /// it, or else the first open item before it.
+    pub fn next_open_after(&self, id: &str) -> Option<usize> {
+        let at = self.walkthrough.iter().position(|i| i.id.eq_ignore_ascii_case(id))?;
+        let open = |ix: &usize| self.walkthrough[*ix].status == ItemStatus::Open;
+        (at + 1..self.walkthrough.len()).find(open).or_else(|| (0..at).find(open))
+    }
+}
+
 /// A review that has been started but hasn't come back yet. Saved before the
 /// `claude` process starts, so a review cut off by quitting (or a crash) can be picked up
 /// from its session on the next launch instead of being lost.
@@ -831,6 +841,46 @@ impl PrRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_open_item_follows_the_handled_one_and_wraps_around() {
+        let item = |n: usize, status| WalkItem {
+            id: format!("W{n}"),
+            title: String::new(),
+            detail: String::new(),
+            kind: ItemKind::Issue,
+            file: String::new(),
+            line_start: 1,
+            line_end: 1,
+            order_reason: String::new(),
+            status,
+        };
+        let mut r = Review {
+            head_sha: String::new(),
+            title: String::new(),
+            description: String::new(),
+            author_notes: vec![],
+            walkthrough: vec![
+                item(1, ItemStatus::Open),
+                item(2, ItemStatus::Resolved),
+                item(3, ItemStatus::Dismissed),
+                item(4, ItemStatus::Open),
+            ],
+            agent_summary: String::new(),
+            overall: String::new(),
+            assist_session_id: String::new(),
+            cost_usd: 0.,
+            created_at: Utc::now(),
+            worktree: None,
+        };
+        assert_eq!(r.next_open_after("W2"), Some(3), "skips handled items");
+        assert_eq!(r.next_open_after("w2"), Some(3), "ids as the session writes them");
+        assert_eq!(r.next_open_after("W4"), Some(0), "wraps to the first open item");
+        assert_eq!(r.next_open_after("W9"), None);
+        r.walkthrough[0].status = ItemStatus::Resolved;
+        r.walkthrough[3].status = ItemStatus::Resolved;
+        assert_eq!(r.next_open_after("W4"), None, "nothing left open");
+    }
 
     #[test]
     fn unsent_text_is_saved_with_the_pr_and_forgotten_when_sent() {
