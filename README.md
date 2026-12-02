@@ -1,6 +1,6 @@
 # assist
 
-*It dishes the assist. You make the shot.*
+### *It dishes the assist. You make the shot.*
 
 ![The assist](docs/assist.gif)
 
