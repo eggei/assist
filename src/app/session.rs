@@ -96,6 +96,21 @@ impl Workspace {
         Some(format!("{}: {} ({}:{})", it.id, it.title, it.file, it.line_start))
     }
 
+    /// The lines a question is about, if it's about some: the lines picked, or the
+    /// walkthrough item's (new-file) lines.
+    fn asked_lines(&self, key: &str, asked: &Asked) -> Option<LineRef> {
+        match asked {
+            Asked::Lines(q) => Some(q.clone()),
+            Asked::Item(label) => {
+                let items = &self.rec(key)?.review.as_ref()?.walkthrough;
+                let it = items.iter().find(|i| self.item_context(key, &i.id).as_ref() == Some(label))?;
+                let (start, end) = (it.line_start.min(it.line_end), it.line_start.max(it.line_end));
+                Some(LineRef { path: it.file.clone(), start, end, modified: true, code: String::new() })
+            }
+            Asked::Chat | Asked::Prompt { .. } => None,
+        }
+    }
+
     pub fn send(&mut self, key: &str, text: String, asked: Asked, cx: &mut Context<Self>) {
         let context = asked.context();
         if self.chat_busy.contains_key(key) {
@@ -104,6 +119,7 @@ impl Workspace {
             return;
         }
         let cfg = self.cfg.clone();
+        let anchor = self.asked_lines(key, &asked);
         let Some(rec) = self.rec_mut(key) else { return };
         if rec.review.is_none() {
             rec.chat.push(ChatMsg {
@@ -148,7 +164,7 @@ impl Workspace {
                 if let Some(r) = this.rec_mut(&key) {
                     r.session_started = true;
                 }
-                this.take_answer(&key, answer, context.clone(), cx);
+                this.take_answer(&key, answer, context.clone(), anchor.as_ref(), cx);
                 if !escalate.is_empty() {
                     this.chat_busy.insert(key.clone(), "Asking Review Assist…".into());
                     if let Some(r) = this.rec_mut(&key) {
@@ -208,7 +224,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 this.chat_busy.remove(&key);
                 match second {
-                    Ok(a) => this.take_answer(&key, a, context.clone(), cx),
+                    Ok(a) => this.take_answer(&key, a, context.clone(), anchor.as_ref(), cx),
                     Err(e) => this.chat_error(&key, e, cx),
                 }
                 cx.notify();
@@ -228,14 +244,24 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn take_answer(&mut self, key: &str, a: agent::Answer, context: Option<String>, cx: &mut Context<Self>) {
+    /// Takes the session's answer and its actions. `anchor` is the lines the question was
+    /// asked about: a line comment that doesn't say where it goes goes there.
+    pub(super) fn take_answer(
+        &mut self,
+        key: &str,
+        a: agent::Answer,
+        context: Option<String>,
+        anchor: Option<&LineRef>,
+        cx: &mut Context<Self>,
+    ) {
         self.spent += a.cost;
         let Some(r) = self.rec_mut(key) else { return };
         if !a.answer.trim().is_empty() {
             r.chat.push(ChatMsg { role: Role::Assistant, text: a.answer, context, at: Utc::now() });
         }
         let mut ids = Vec::new();
-        for act in a.actions {
+        for mut act in a.actions {
+            actions::default_anchor(&mut act, anchor);
             ids.push(act.id.clone());
             r.actions.push(act);
         }
@@ -277,13 +303,16 @@ impl Workspace {
     /// Applies an action: local ones right away, GitHub ones through gh in the background.
     /// `by_user` means it came from a button, so the session should be told.
     pub fn apply_action(&mut self, key: &str, id: &str, by_user: bool, cx: &mut Context<Self>) {
-        let Some(r) = self.rec_mut(key) else { return };
+        let own_pr = self.is_own_pr(key);
+        let Some(r) = self.prs.get_mut(key) else { return };
         let Some(act) = r.actions.iter_mut().find(|a| a.id == id) else { return };
         if act.status != ActionStatus::Pending {
             return;
         }
         if !act.is_remote() {
-            actions::apply_local(r, id, by_user);
+            // Line comments are checked against the diff the Files tab shows, where they appear.
+            let files = self.diffs.get(key).filter(|d| d.sha == r.info.head_sha).map(|d| d.files.as_slice());
+            actions::apply_local(r, id, by_user, actions::CommentTarget { files, own_pr });
             self.save(key);
             cx.notify();
             return;

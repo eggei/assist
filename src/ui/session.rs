@@ -75,7 +75,12 @@ impl Workspace {
         for a in rec
             .actions
             .iter()
-            .filter(|a| a.status == ActionStatus::Pending || (a.status == ActionStatus::Failed && a.is_remote()))
+            // A line comment that couldn't go in the draft shows why here, since the
+            // session's answer already said it added it.
+            .filter(|a| {
+                a.status == ActionStatus::Pending
+                    || (a.status == ActionStatus::Failed && (a.is_remote() || a.kind == ActionKind::LineComment))
+            })
             .rev()
             .take(6)
         {
