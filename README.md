@@ -1,6 +1,6 @@
 # assist
 
-### *It dishes the assist. You make the shot.*
+### $\color{red}\textit{It dishes the assist. You make the shot.}$
 
 ![The assist](docs/assist.gif)
 
