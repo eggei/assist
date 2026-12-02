@@ -8,14 +8,13 @@ use gpui_kit::component::diff::{
 };
 use gpui_kit::component::input::Input;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::comments;
 use super::theme::*;
-use crate::app::{Asked, ComposerPlace, Tab, Workspace};
+use crate::app::{Asked, ComposerPlace, Pane, Tab, Workspace};
 use crate::model::Role;
 use crate::model::*;
 
@@ -99,9 +98,11 @@ impl Workspace {
             Tab::Review => self.render_review(p, &rec, window, cx).into_any_element(),
         };
 
+        let find_bar = self.render_find_bar(p, Pane::Main, cx);
         container
             .child(self.render_header(p, &rec, cx))
             .child(tab_bar)
+            .children(find_bar)
             .child(div().flex_1().min_h_0().w_full().child(body))
     }
 
@@ -207,7 +208,7 @@ impl Workspace {
     }
 
     /// The author's notes to reviewers, as written. Shown right after the verdict.
-    fn render_author_notes(&self, p: &Pal, notes: &[String]) -> impl IntoElement {
+    fn render_author_notes(&mut self, p: &Pal, notes: &[String], cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = v_flex()
             .gap_2()
             .p_3()
@@ -216,9 +217,9 @@ impl Workspace {
             .border_color(p.yellow)
             .bg(p.yellow.opacity(0.08))
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.yellow).child("FROM THE AUTHOR"));
+        let scroll = self.finder.overview_scroll.clone();
         for (i, n) in notes.iter().enumerate() {
-            col = col
-                .child(TextView::markdown(SharedString::from(format!("author-note-{i}")), n.clone()).selectable(true));
+            col = col.child(self.md_view(p, Pane::Main, &scroll, sid(format!("author-note-{i}")), n, cx));
         }
         col
     }
@@ -234,7 +235,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = rec.info.key();
-        let mut col = v_flex().id("overview").size_full().overflow_y_scroll().p_4().gap_4();
+        let scroll = self.finder.overview_scroll.clone();
+        let mut col = v_flex().id("overview").track_scroll(&scroll).size_full().overflow_y_scroll().p_4().gap_4();
         let card = || v_flex().gap_2().p_4().rounded(px(6.)).border_1().border_color(p.border);
         // On your own PR: where it stands and what changed since you last looked. On a PR you
         // reviewed: what others said since.
@@ -314,7 +316,13 @@ impl Workspace {
         col = col.child(
             card()
                 .child(section_label(p, "VERDICT"))
-                .child(div().text_base().line_height(relative(1.5)).child(sel("verdict", r.overall.clone())))
+                .child(div().text_base().line_height(relative(1.5)).child(self.find_sel(
+                    p,
+                    Pane::Main,
+                    &scroll,
+                    "verdict".into(),
+                    r.overall.clone(),
+                )))
                 .child(stats)
                 .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -329,7 +337,7 @@ impl Workspace {
                 ))),
         );
         if !r.author_notes.is_empty() {
-            col = col.child(self.render_author_notes(p, &r.author_notes));
+            col = col.child(self.render_author_notes(p, &r.author_notes, cx));
         }
 
         // What the PR really does.
@@ -344,7 +352,7 @@ impl Workspace {
                             .child(sel("authors-title", format!("Author's title: {}", rec.info.title))),
                     )
                 })
-                .child(TextView::markdown("refined-desc", r.description.clone()).selectable(true)),
+                .child(self.md_view(p, Pane::Main, &scroll, "refined-desc".into(), &r.description, cx)),
         );
         col = col.child(self.render_conversation(p, rec, cx));
 
@@ -370,7 +378,7 @@ impl Workspace {
                         })),
                 )
                 .when(self.show_briefing, |d| {
-                    d.child(TextView::markdown("briefing", r.agent_summary.clone()).selectable(true))
+                    d.child(self.md_view(p, Pane::Main, &scroll, "briefing".into(), &r.agent_summary, cx))
                 }),
         );
 
@@ -492,7 +500,8 @@ impl Workspace {
             }));
         };
         let files = self.diffs.get(&key).map(|d| d.files.clone());
-        let mut col = v_flex().id("walk").size_full().overflow_y_scroll().p_4().gap_3();
+        let mut col =
+            v_flex().id("walk").track_scroll(&self.finder.walk_scroll).size_full().overflow_y_scroll().p_4().gap_3();
         let total = review.walkthrough.len();
         let steps = review.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
         let findings = total - steps;
@@ -557,6 +566,13 @@ impl Workspace {
             .map(|r| r.draft.comments.iter().filter(|c| near(&c.lines)).cloned().collect())
             .unwrap_or_default();
 
+        // Its text, with find matches marked, in reading order.
+        let scroll = self.finder.walk_scroll.clone();
+        let title = self.find_sel(p, Pane::Main, &scroll, format!("item-title-{}", item.id), item.title.clone());
+        let detail = self.find_sel(p, Pane::Main, &scroll, format!("item-detail-{}", item.id), item.detail.clone());
+        let why =
+            self.find_sel(p, Pane::Main, &scroll, format!("item-why-{}", item.id), format!("· {}", item.order_reason));
+
         // The lines it points at, drawn by the diff view so they get syntax highlighting.
         let code: AnyElement = match self.snippet_state(key, item, cx) {
             Some((state, lines)) => {
@@ -574,7 +590,9 @@ impl Workspace {
                     .border_1()
                     .border_color(p.border)
                     .overflow_hidden();
+                let found = self.find_in_snippet(p, key, ix, item, &state, cx);
                 let diff = Diff::new(&state)
+                    .span_highlights(found)
                     .header_visible(false)
                     .hunk_separator(DiffHunkSeparator::Simple)
                     .decorations(decorations)
@@ -593,6 +611,8 @@ impl Workspace {
                 .child(if files.is_none() { "Loading diff…" } else { "No diff lines at this location (see Files)." })
                 .into_any_element(),
         };
+
+        let answer = last_answer.map(|a| self.md_view(p, Pane::Main, &scroll, sid(format!("ans-{}", item.id)), &a, cx));
 
         let (k_jump, file, line) = (key.to_string(), item.file.clone(), item.line_start);
         let (k_res, id_res) = (key.to_string(), item.id.clone());
@@ -625,14 +645,14 @@ impl Workspace {
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(done, |d| d.line_through())
-                            .child(sel(format!("item-title-{}", item.id), item.title.clone())),
+                            .child(title),
                     )
                     .when(item.status == ItemStatus::Resolved, |d| {
                         d.child(chip(if is_step { "seen" } else { "resolved" }, p.green))
                     })
                     .when(item.status == ItemStatus::Dismissed, |d| d.child(chip("dismissed", p.muted))),
             )
-            .child(div().child(sel(format!("item-detail-{}", item.id), item.detail.clone())))
+            .child(div().child(detail))
             .child(
                 h_flex()
                     .gap_2()
@@ -651,7 +671,7 @@ impl Workspace {
                             .flex_1()
                             .text_color(p.muted)
                             .truncate()
-                            .child(sel(format!("item-why-{}", item.id), format!("· {}", item.order_reason))),
+                            .child(why),
                     ),
             )
             .child(code)
@@ -662,15 +682,7 @@ impl Workspace {
                     .map(|c| comments::draft_card(p, &ws, key, c, place.clone(), true)),
             )
             .when_some(composer.as_ref(), |d, c| d.child(comments::composer_card(p, &ws, c)))
-            .when_some(last_answer, |d, a| {
-                d.child(
-                    div()
-                        .p_2()
-                        .rounded(px(4.))
-                        .bg(p.elevated)
-                        .child(TextView::markdown(sid(format!("ans-{}", item.id)), a).selectable(true)),
-                )
-            })
+            .when_some(answer, |d, a| d.child(div().p_2().rounded(px(4.)).bg(p.elevated).child(a)))
             .child(
                 h_flex()
                     .gap_2()
@@ -730,6 +742,7 @@ impl Workspace {
                 .child(div().text_color(p.red).child(format!("Couldn't load the diff: {err}")))
                 .into_any_element();
         }
+        let found = self.find_in_diff(p, &key, cx);
         let Some(d) = self.diffs.get(&key) else {
             return h_flex()
                 .size_full()
@@ -816,6 +829,7 @@ impl Workspace {
             })
             .annotations(annotations)
             .decorations(decorations)
+            .span_highlights(found)
             .render_annotation(move |ann: &DiffAnnotation, _, _| {
                 let Some(pos) = ann.position() else { return v_flex() };
                 let (path, line, modified) = (ann.path().as_ref(), pos.line(), pos.side() == DiffSide::Modified);
