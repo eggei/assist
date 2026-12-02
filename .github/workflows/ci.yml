@@ -20,10 +20,17 @@ jobs:
       - name: Validate Dependabot config
         run: pipx run check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yaml
 
+  # Linux rather than macOS: hosted macOS runners are often unavailable, and gpui builds on
+  # Linux too. Only the .app bundle needs macOS; build that locally with script/bundle-mac.sh.
   check:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Install gpui's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -34,5 +41,3 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
-      - name: Bundle
-        run: script/bundle-mac.sh

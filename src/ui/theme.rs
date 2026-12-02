@@ -145,7 +145,8 @@ mod tests {
             let _ = window.draw(cx);
         });
         assert_eq!(drag(cx, 12.), "alpha beta");
-        cx.simulate_keystrokes("cmd-c");
+        // Cmd-C on macOS, Ctrl-C elsewhere.
+        cx.simulate_keystrokes("secondary-c");
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("alpha beta"));
         assert!(drag(cx, 42.).contains("gamma delta"));
     }
