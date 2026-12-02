@@ -222,8 +222,17 @@ impl Workspace {
         col.into_any_element()
     }
 
-    /// "Merge?" with a confirmation that picks how, as GitHub's merge button does.
+    /// "Merge?" with a confirmation that picks how, as GitHub's merge button does. When
+    /// GitHub won't merge it, why not, and no button.
     fn render_merge(&self, p: &Pal, rec: &PrRecord, news: bool, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(block) = rec.info.own.as_ref().and_then(|o| o.merge_block) {
+            let text = if news { "CI passed." } else { "CI is passing." };
+            return v_flex()
+                .gap_1()
+                .child(line(p, p.green, text.to_string()))
+                .child(line(p, p.yellow, block.describe().to_string()))
+                .into_any_element();
+        }
         let key = rec.info.key();
         let merging = self.merging.contains(&key);
         let confirming = self.merge_confirm.as_ref() == Some(&key);

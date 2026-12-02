@@ -59,6 +59,27 @@ pub struct ReviewedStatus {
     pub last_comment_at: Option<DateTime<Utc>>,
 }
 
+/// Why GitHub won't merge your PR as it stands, from its merge state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeBlock {
+    /// The base branch's rules say no: an unresolved conversation, a required review or a
+    /// required check.
+    Blocked,
+    /// It conflicts with the base branch.
+    Conflicts,
+}
+
+impl MergeBlock {
+    pub fn describe(self) -> &'static str {
+        match self {
+            MergeBlock::Blocked => {
+                "GitHub is blocking the merge: look for an unresolved conversation, a required review or a required check."
+            }
+            MergeBlock::Conflicts => "It conflicts with the base branch, so GitHub can't merge it.",
+        }
+    }
+}
+
 /// Where CI stands on the PR's head commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ci {
@@ -93,6 +114,9 @@ pub struct OwnStatus {
     /// When someone other than you last commented or reviewed with a comment.
     #[serde(default)]
     pub last_comment_at: Option<DateTime<Utc>>,
+    /// Why GitHub won't merge it, if it won't. None while GitHub is still working it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_block: Option<MergeBlock>,
 }
 
 /// What you had seen of your own PR when you last looked at it.

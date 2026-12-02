@@ -11,8 +11,8 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::model::{
-    ActionKind, Ci, DraftComment, MyReview, OwnStatus, PrInfo, PrRecord, ReviewEvent, ReviewedStatus, SourceKind,
-    StackPos,
+    ActionKind, Ci, DraftComment, MergeBlock, MyReview, OwnStatus, PrInfo, PrRecord, ReviewEvent, ReviewedStatus,
+    SourceKind, StackPos,
 };
 use crate::{process, store};
 
@@ -78,6 +78,8 @@ struct GhPr {
     comments: Vec<GhNote>,
     #[serde(default)]
     reviews: Vec<GhNote>,
+    #[serde(default)]
+    merge_state_status: Option<String>,
 }
 
 /// One entry of a commit's checks: a check run (Actions and other apps) or a commit status.
@@ -150,6 +152,11 @@ fn own_status(p: &GhPr) -> OwnStatus {
         failed_checks,
         review_requests: p.review_requests.len(),
         last_comment_at: last_said(p, |login| !login.eq_ignore_ascii_case(author)),
+        merge_block: match p.merge_state_status.as_deref() {
+            Some("BLOCKED") => Some(MergeBlock::Blocked),
+            Some("DIRTY") => Some(MergeBlock::Conflicts),
+            _ => None,
+        },
     }
 }
 
@@ -257,10 +264,11 @@ pub fn list(repo: &Path, use_gh: bool, scope: Scope) -> Result<(SourceKind, Vec<
 const GH_FIELDS: &str =
     "number,title,body,author,headRefName,baseRefName,headRefOid,url,isDraft,reviewDecision,latestReviews";
 
-/// Your own PRs also bring CI, pending review requests and everyone's comments, so assist
-/// can tell you when one of them changes.
+/// Your own PRs also bring CI, pending review requests, everyone's comments and whether
+/// GitHub would merge them, so assist can tell you when one of them changes and offer to
+/// merge only when GitHub would.
 const OWN_FIELDS: &str = "number,title,body,author,headRefName,baseRefName,headRefOid,url,isDraft,reviewDecision,\
-                          latestReviews,statusCheckRollup,reviewRequests,comments,reviews";
+                          latestReviews,statusCheckRollup,reviewRequests,comments,reviews,mergeStateStatus";
 
 /// PRs you reviewed also bring everyone's comments, so assist can tell you when someone answers.
 const REVIEWED_FIELDS: &str = "number,title,body,author,headRefName,baseRefName,headRefOid,url,isDraft,\
@@ -1048,6 +1056,24 @@ mod tests {
         let green = r#"[{"name": "lint", "status": "COMPLETED", "conclusion": "SKIPPED"}, {"context": "ci", "state": "SUCCESS"}]"#;
         assert_eq!(own_status(&pr(green)).ci, Some(Ci::Passing));
         assert_eq!(own_status(&pr("[]")).ci, None);
+        assert_eq!(own.merge_block, None);
+    }
+
+    #[test]
+    fn reads_why_github_wont_merge_your_pr() {
+        let block = |state: &str| {
+            let pr: GhPr = serde_json::from_str(&format!(
+                r#"{{"number": 5, "title": "t", "headRefName": "b", "baseRefName": "main", "headRefOid": "abc",
+                    "url": "u", "mergeStateStatus": "{state}"}}"#
+            ))
+            .unwrap();
+            own_status(&pr).merge_block
+        };
+        assert_eq!(block("BLOCKED"), Some(MergeBlock::Blocked));
+        assert_eq!(block("DIRTY"), Some(MergeBlock::Conflicts));
+        for fine in ["CLEAN", "UNSTABLE", "HAS_HOOKS", "BEHIND", "UNKNOWN"] {
+            assert_eq!(block(fine), None, "{fine}");
+        }
     }
 
     #[test]
