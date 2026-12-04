@@ -2,12 +2,14 @@
 //! - has a timeout,
 //! - never waits on a prompt (credentials, confirmations),
 //! - can be canceled with the job it belongs to,
-//! - is stopped when assist quits.
+//! - is stopped when assist quits,
+//! - runs at the job's [`Priority`], so work nobody is waiting on doesn't slow down
+//!   what you're doing in other apps.
 //!
 //! Jobs run on their own threads ([`job`]), not on GPUI's shared executor, because they
 //! block for minutes at a time.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io::{Read as _, Write as _};
@@ -47,8 +49,23 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
     REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How much of the machine a command may take from what you're doing in other apps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Priority {
+    /// Work you're waiting on: a question, an action, opening a PR.
+    #[default]
+    Normal,
+    /// A lower CPU priority and throttled disk use, with the network left alone: Claude's
+    /// review runs, which take minutes and call the API all along.
+    Low,
+    /// macOS's background mode: efficiency cores, throttled disk and network. Polls,
+    /// fetches, checkouts and cleanup, which nobody watches.
+    Background,
+}
+
 thread_local! {
     static TAG: RefCell<Option<String>> = const { RefCell::new(None) };
+    static PRIORITY: Cell<Priority> = const { Cell::new(Priority::Normal) };
 }
 
 fn current_tag() -> Option<String> {
@@ -61,6 +78,15 @@ pub fn job<T: Send + 'static>(
     tag: Option<String>,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> impl Future<Output = T> + 'static {
+    job_at(Priority::Normal, tag, f)
+}
+
+/// Like [`job`], with the job's commands running at `priority`.
+pub fn job_at<T: Send + 'static>(
+    priority: Priority,
+    tag: Option<String>,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> + 'static {
     if let Some(t) = &tag {
         registry().canceled.remove(t);
     }
@@ -69,10 +95,58 @@ pub fn job<T: Send + 'static>(
         .name(tag.clone().unwrap_or_else(|| "assist-job".into()))
         .spawn(move || {
             TAG.with(|t| *t.borrow_mut() = tag);
+            PRIORITY.with(|p| p.set(priority));
             let _ = tx.send(f());
         })
         .expect("starting a job thread");
     async move { rx.await.expect("job thread panicked") }
+}
+
+/// Runs `f` with the commands it starts at `priority`, then goes back to the job's own.
+pub fn with_priority<T>(priority: Priority, f: impl FnOnce() -> T) -> T {
+    let before = PRIORITY.with(|p| p.replace(priority));
+    let out = f();
+    PRIORITY.with(|p| p.set(before));
+    out
+}
+
+/// Lowers the calling process to `priority`. Runs in the child between fork and exec, so it
+/// makes system calls only. What the command starts inherits it.
+fn lower(priority: Priority) {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+        }
+        const IOPOL_TYPE_DISK: libc::c_int = 0;
+        const IOPOL_SCOPE_PROCESS: libc::c_int = 0;
+        const IOPOL_THROTTLE: libc::c_int = 3;
+        // SAFETY: plain system calls on the calling process; failures leave it as it was.
+        unsafe {
+            match priority {
+                Priority::Normal => {}
+                Priority::Low => {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_PROCESS, IOPOL_THROTTLE);
+                }
+                Priority::Background => {
+                    libc::setpriority(libc::PRIO_DARWIN_PROCESS, 0, libc::PRIO_DARWIN_BG);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let nice = match priority {
+            Priority::Normal => return,
+            Priority::Low => 10,
+            Priority::Background => 19,
+        };
+        // SAFETY: a plain system call on the calling process.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, nice);
+        }
+    }
 }
 
 /// Stops every command of `tag` now, and makes the job's later commands fail with [`Canceled`].
@@ -118,6 +192,16 @@ pub fn output(mut cmd: Command, stdin: Option<&[u8]>, timeout: Duration) -> Resu
     cmd.env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1").env("GCM_INTERACTIVE", "never");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    let priority = PRIORITY.with(Cell::get);
+    if priority != Priority::Normal {
+        // SAFETY: `lower` only makes system calls, which is all a child may do before exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                lower(priority);
+                Ok(())
+            });
+        }
     }
     cmd.process_group(0)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -214,6 +298,35 @@ mod tests {
         assert!(out.status.success());
     }
 
+    /// The niceness `ps` reports for a command run at `priority`.
+    fn nice_at(priority: Priority) -> i32 {
+        let out = block_on(job_at(priority, None, || {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "ps -o nice= -p $$"]);
+            output(cmd, None, Duration::from_secs(5)).unwrap()
+        }));
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+
+    #[test]
+    fn low_priority_commands_run_nicer() {
+        // Relative to how nice the tests themselves run.
+        // SAFETY: a plain system call.
+        let base = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        assert_eq!(nice_at(Priority::Normal), base);
+        assert_eq!(nice_at(Priority::Low), base.max(10));
+        // A job can lower one step and come back to its own priority.
+        let (inner, after) = block_on(job(None, || {
+            let nice = || {
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", "ps -o nice= -p $$"]);
+                String::from_utf8_lossy(&output(cmd, None, Duration::from_secs(5)).unwrap().stdout).trim().to_string()
+            };
+            (with_priority(Priority::Low, nice), nice())
+        }));
+        assert_eq!((inner, after), (base.max(10).to_string(), base.to_string()));
+    }
+
     #[test]
     fn stops_a_command_that_runs_too_long() {
         let mut cmd = Command::new("sleep");
@@ -241,5 +354,21 @@ mod tests {
         // A new job with the same tag starts clean.
         let ok = block_on(job(Some(tag), || output(Command::new("true"), None, Duration::from_secs(5))));
         assert!(ok.is_ok());
+    }
+
+    /// macOS puts a background process in the lowest scheduling band, which `ps` shows as 4.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_commands_run_in_macos_background_mode() {
+        let pri = |priority| {
+            let out = block_on(job_at(priority, None, || {
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", "ps -o pri= -p $$"]);
+                output(cmd, None, Duration::from_secs(5)).unwrap()
+            }));
+            String::from_utf8_lossy(&out.stdout).trim().parse::<i32>().unwrap()
+        };
+        assert_eq!(pri(Priority::Background), 4);
+        assert!(pri(Priority::Normal) > 4);
     }
 }

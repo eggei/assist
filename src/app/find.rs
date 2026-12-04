@@ -131,7 +131,7 @@ impl super::Workspace {
             _ => self.finder.last_pane,
         };
         // Nothing to search in the middle without a PR.
-        if pane == Pane::Main && (self.selected.is_none() || self.show_prompts) {
+        if pane == Pane::Main && (self.selected.is_none() || self.show_prompts || self.show_settings) {
             return;
         }
         let picked = self.selected_text_for_find(window, cx);

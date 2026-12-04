@@ -28,6 +28,9 @@ impl Workspace {
         if self.show_prompts {
             return container.child(self.render_prompts(p, window, cx));
         }
+        if self.show_settings {
+            return container.child(self.render_settings(p, cx));
+        }
         let Some(key) = self.selected.clone() else {
             return container.child(
                 v_flex()

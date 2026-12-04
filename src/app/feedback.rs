@@ -224,6 +224,7 @@ impl Workspace {
     /// Opens a prompt's guidance in the prompt editor.
     pub fn open_guidance(&mut self, key: &'static str, cx: &mut Context<Self>) {
         self.show_prompts = true;
+        self.show_settings = false;
         self.prompt_key = key;
         self.fb.show_guidance = true;
         cx.notify();

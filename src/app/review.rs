@@ -7,8 +7,9 @@ use super::*;
 use crate::agent;
 use crate::model::Role;
 use crate::model::*;
+use crate::process::{self, Priority};
 use crate::source;
-use crate::{process, store};
+use crate::store;
 
 impl Workspace {
     // ---------- reviews ----------
@@ -36,6 +37,8 @@ impl Workspace {
             if let Some(r) = self.rec_mut(key) {
                 r.status = if r.review.is_some() { ReviewStatus::Reviewed } else { ReviewStatus::NotReviewed };
                 r.status_note.clear();
+                // A review cut off by quitting waits here too; canceling drops it for good.
+                r.pending_review = None;
             }
             self.save(key);
             cx.notify();
@@ -48,11 +51,41 @@ impl Workspace {
         }
     }
 
+    /// Starts queued reviews while the limit allows (see `Config::review_limit`).
     pub(super) fn pump(&mut self, cx: &mut Context<Self>) {
-        while self.running_reviews.len() < self.cfg.max_parallel_reviews {
-            let Some(key) = self.queue.pop_front() else { break };
-            self.run_review(key, cx);
+        for key in to_start(&mut self.queue, self.running_reviews.len(), self.cfg.review_limit()) {
+            if self.rec(&key).is_some_and(|r| r.pending_review.is_some()) {
+                self.recover_review(key, cx);
+            } else {
+                self.run_review(key, cx);
+            }
         }
+    }
+
+    /// Queues the reviews cut off by quitting, ahead of the rest: they were running.
+    pub(super) fn queue_recoveries(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        for key in keys.into_iter().rev() {
+            if let Some(r) = self.rec_mut(&key) {
+                r.status = ReviewStatus::Queued;
+                r.status_note = "Waiting to pick up the review that was running when assist closed…".into();
+            }
+            self.queue.push_front(key);
+        }
+        self.pump(cx);
+    }
+
+    /// Changes how many reviews run at once (None: no limit) and starts what now fits.
+    pub fn set_review_limit(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
+        match limit {
+            Some(n) => {
+                self.cfg.limit_parallel_reviews = true;
+                self.cfg.max_parallel_reviews = n.max(1);
+            }
+            None => self.cfg.limit_parallel_reviews = false,
+        }
+        self.save_config();
+        self.pump(cx);
+        cx.notify();
     }
 
     pub(super) fn run_review(&mut self, key: String, cx: &mut Context<Self>) {
@@ -74,7 +107,8 @@ impl Workspace {
         let tag = review_tag(&key);
         cx.spawn(async move |this, cx| {
             let k2 = key.clone();
-            let res = process::job(Some(tag), move || {
+            // Fetching and checking out runs in the background; Claude's run a step above it.
+            let res = process::job_at(Priority::Background, Some(tag), move || {
                 let text = source::diff(&info, true)?;
                 let wt = source::worktree(&info, &info.head_sha)?;
                 let path = store::diff_cache(&k2, &info.head_sha);
@@ -83,7 +117,9 @@ impl Workspace {
                     log::warn!("{k2}: couldn't load the author's comments: {e:#}");
                 }
                 let comments = agent::format_author_comments(&comments);
-                agent::review(&cfg, &info, &text, &path, &comments, &wt, &session)
+                process::with_priority(Priority::Low, || {
+                    agent::review(&cfg, &info, &text, &path, &comments, &wt, &session)
+                })
             })
             .await;
             this.update(cx, |this, cx| this.finish_review(&key, res, cx)).ok();
@@ -104,7 +140,7 @@ impl Workspace {
         cx.notify();
         let tag = review_tag(&key);
         cx.spawn(async move |this, cx| {
-            let res = process::job(Some(tag), move || {
+            let res = process::job_at(Priority::Low, Some(tag), move || {
                 let diff_dir = store::diff_cache(&info.key(), &pending.head_sha)
                     .parent()
                     .map(|p| p.to_string_lossy().into_owned());
@@ -186,5 +222,48 @@ impl Workspace {
         self.save(&key);
         self.pump(cx);
         cx.notify();
+    }
+}
+
+/// Takes the reviews to start now off the front of `queue`: as many as fit beside the
+/// `running` ones under `limit`, or all of them without a limit.
+fn to_start(queue: &mut std::collections::VecDeque<String>, running: usize, limit: Option<usize>) -> Vec<String> {
+    let room = limit.map_or(queue.len(), |n| n.saturating_sub(running));
+    queue.drain(..room.min(queue.len())).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::to_start;
+
+    fn queue(n: usize) -> VecDeque<String> {
+        (1..=n).map(|i| format!("pr-{i}")).collect()
+    }
+
+    #[test]
+    fn starts_two_at_once_and_queues_the_rest() {
+        let mut q = queue(5);
+        assert_eq!(to_start(&mut q, 0, Some(2)), ["pr-1", "pr-2"]);
+        assert_eq!(q.len(), 3);
+        // Both still run: nothing more starts.
+        assert!(to_start(&mut q, 2, Some(2)).is_empty());
+        // One finished: the next in line starts.
+        assert_eq!(to_start(&mut q, 1, Some(2)), ["pr-3"]);
+    }
+
+    #[test]
+    fn a_lowered_limit_lets_running_reviews_finish() {
+        let mut q = queue(2);
+        assert!(to_start(&mut q, 4, Some(2)).is_empty());
+        assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn without_a_limit_every_queued_review_starts() {
+        let mut q = queue(7);
+        assert_eq!(to_start(&mut q, 3, None).len(), 7);
+        assert!(q.is_empty());
     }
 }

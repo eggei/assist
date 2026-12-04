@@ -11,6 +11,9 @@ impl Workspace {
 
     pub fn toggle_prompts(&mut self, cx: &mut Context<Self>) {
         self.show_prompts = !self.show_prompts;
+        if self.show_prompts {
+            self.show_settings = false;
+        }
         cx.notify();
     }
 

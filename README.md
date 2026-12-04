@@ -62,9 +62,14 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `claude_bin` | `claude` | path or name of the Claude Code CLI |
 | `terminal_app` | `""` | terminal app for **Open in Claude Code**, e.g. `"Ghostty"` or `"iTerm"`; empty uses the one that's running (Ghostty, then iTerm), else Terminal |
 | `agent_timeout_minutes` | 60 | stop a Claude run after this long |
-| `max_parallel_reviews` | 2 | reviews that run at once |
+| `max_parallel_reviews` | 2 | reviews that run at once; the rest wait in a queue |
+| `limit_parallel_reviews` | `true` | false starts every queued review at once |
 | `max_inline_diff_kb` | 350 | larger diffs are read from the worktree instead of the prompt |
 | `[prompts]` | | edited prompts only |
+
+**Settings** at the top right sets how many reviews run at once, or turns the limit off.
+
+`worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.
 
 assist also saves the active project, the panel widths and the window frame here. The theme follows the macOS light or dark appearance. Records and settings carry a format number: a file written by a newer assist is read but never overwritten, and settings this build doesn't know are kept.
 

@@ -6,6 +6,7 @@
 //! - `composer`: review comments and questions on lines picked in a diff
 //! - `review_draft`: your review in the Review tab, and submitting it to GitHub
 //! - `prompt_editor`: the prompt editor
+//! - `settings`: the settings view
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
@@ -19,6 +20,7 @@ mod prompt_editor;
 mod review;
 mod review_draft;
 mod session;
+mod settings;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
@@ -45,10 +47,11 @@ use crate::cleanup;
 use crate::config::{Config, WindowFrame};
 use crate::diff::{self, FilePatch};
 use crate::model::*;
+use crate::process::{self, Priority};
 use crate::prompts;
 use crate::source;
+use crate::store;
 use crate::sync::{self, Prs};
-use crate::{process, store};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -98,6 +101,8 @@ pub struct Workspace {
     pub item_inputs: HashMap<String, Entity<InputState>>,
     /// The prompt editor is open in place of the PR.
     pub show_prompts: bool,
+    /// The settings are open in place of the PR.
+    pub show_settings: bool,
     pub prompt_key: &'static str,
     /// One editor per prompt, made when first opened.
     prompt_editors: HashMap<&'static str, Entity<TextareaState>>,
@@ -227,7 +232,7 @@ impl Workspace {
         let prs: Prs = records.into_iter().map(|r| (r.info.key(), r)).collect();
         if !stale.is_empty() {
             // Runs on its own thread; nothing waits for it.
-            drop(process::job(None, move || {
+            drop(process::job_at(Priority::Background, None, move || {
                 for rec in stale {
                     cleanup::purge(&rec);
                 }
@@ -312,6 +317,7 @@ impl Workspace {
             chat_input,
             item_inputs: HashMap::new(),
             show_prompts: false,
+            show_settings: false,
             prompt_key: prompts::REVIEW,
             prompt_editors: HashMap::new(),
             show_briefing: false,
@@ -361,9 +367,8 @@ impl Workspace {
                 p.status = if p.review.is_some() { ReviewStatus::Reviewed } else { ReviewStatus::NotReviewed };
             }
         }
-        for key in pending {
-            this.recover_review(key, cx);
-        }
+        this.queue_recoveries(pending, cx);
+        drop(process::job_at(Priority::Background, None, store::exclude_caches_from_backups));
         this.sort();
         if this.cfg.repos.is_empty() && this.status.is_empty() {
             this.status = "Open a project (a local clone) from the top right to start.".into();
@@ -593,7 +598,7 @@ impl Workspace {
         let scope = self.list_mode.scope();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let (gh_ok, results) = process::job(None, move || {
+            let (gh_ok, results) = process::job_at(Priority::Background, None, move || {
                 let use_gh = want_gh && source::gh_available();
                 let res = repos.into_iter().map(|r| (r.clone(), source::list(&r, use_gh, scope))).collect::<Vec<_>>();
                 (use_gh, res)
@@ -645,7 +650,7 @@ impl Workspace {
         self.last_sweep = Some(Instant::now());
         let repos = self.cfg.repos.clone();
         cx.spawn(async move |this, cx| {
-            let removed = process::job(None, move || cleanup::sweep_orphans(&repos)).await;
+            let removed = process::job_at(Priority::Background, None, move || cleanup::sweep_orphans(&repos)).await;
             if removed.is_empty() {
                 return;
             }
@@ -708,7 +713,7 @@ impl Workspace {
             self.gone_checking.insert(r.info.key());
         }
         cx.spawn(async move |this, cx| {
-            let results = process::job(None, move || {
+            let results = process::job_at(Priority::Background, None, move || {
                 gone.into_iter()
                     .map(|rec| {
                         let state = source::gone_state(&rec.info);
@@ -785,6 +790,7 @@ impl Workspace {
 
     pub fn select(&mut self, key: String, cx: &mut Context<Self>) {
         self.show_prompts = false;
+        self.show_settings = false;
         if self.selected.as_ref() != Some(&key) {
             self.leave_selected();
         }
