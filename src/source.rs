@@ -11,8 +11,8 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
 use crate::model::{
-    ActionKind, Ci, DraftComment, MergeBlock, MyReview, OwnStatus, PrInfo, PrRecord, ReviewEvent, ReviewedStatus,
-    SourceKind, StackPos,
+    ActionKind, BlockReason, Ci, DraftComment, MergeBlock, MyReview, OwnStatus, PrInfo, PrRecord, ReviewEvent,
+    ReviewedStatus, SourceKind, StackPos,
 };
 use crate::{process, store};
 
@@ -97,6 +97,9 @@ struct GhCheck {
     context: String,
     #[serde(default, deserialize_with = "lenient")]
     state: String,
+    /// Whether the base branch requires it. Only GraphQL says (see [`blocked_prs`]).
+    #[serde(default, rename = "isRequired")]
+    is_required: bool,
 }
 
 /// A string `gh` may give as null (a check that hasn't finished has no conclusion).
@@ -157,7 +160,86 @@ fn own_status(p: &GhPr) -> OwnStatus {
             Some("DIRTY") => Some(MergeBlock::Conflicts),
             _ => None,
         },
+        block_reasons: Vec::new(),
     }
+}
+
+/// Fills in why GitHub blocks each of your blocked PRs. Leaves the reasons empty when
+/// GitHub won't say, so the card says assist can't tell instead of failing the poll.
+fn add_block_reasons(repo: &Path, prs: &mut [PrInfo]) {
+    let blocked: Vec<u64> = prs
+        .iter()
+        .filter(|p| p.own.as_ref().is_some_and(|o| o.merge_block == Some(MergeBlock::Blocked)))
+        .filter_map(|p| p.number)
+        .collect();
+    if blocked.is_empty() {
+        return;
+    }
+    let found = match blocked_prs(repo, &blocked) {
+        Ok(found) => found,
+        Err(e) => {
+            log::warn!("couldn't ask GitHub why {blocked:?} can't merge: {e:#}");
+            return;
+        }
+    };
+    for p in prs {
+        let decision = p.review_decision.clone();
+        if let (Some(n), Some(own)) = (p.number, p.own.as_mut())
+            && let Some(pr) = found.get(&format!("pr{n}"))
+        {
+            own.block_reasons = block_reasons(decision.as_deref(), pr);
+        }
+    }
+}
+
+/// What a merge rule could be waiting on that `gh pr list` doesn't say: the review threads
+/// and which checks are required. One GraphQL call for all of `numbers`, keyed `pr<number>`.
+fn blocked_prs(repo: &Path, numbers: &[u64]) -> Result<serde_json::Map<String, serde_json::Value>> {
+    let one = |n: u64| {
+        format!(
+            "pr{n}: pullRequest(number: {n}) {{ reviewThreads(first: 100) {{ nodes {{ isResolved }} }} \
+             commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ nodes {{ \
+             ... on CheckRun {{ name status conclusion isRequired(pullRequestNumber: {n}) }} \
+             ... on StatusContext {{ context state isRequired(pullRequestNumber: {n}) }} }} }} }} }} }} }} }}"
+        )
+    };
+    let prs: Vec<String> = numbers.iter().map(|&n| one(n)).collect();
+    let query = format!(
+        "query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {} }} }}",
+        prs.join(" ")
+    );
+    let args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", &format!("query={query}")];
+    let answer: serde_json::Value = serde_json::from_str(&run("gh", &args, repo)?)?;
+    answer
+        .pointer("/data/repository")
+        .and_then(|r| r.as_object())
+        .cloned()
+        .ok_or_else(|| anyhow!("GitHub's answer has no repository"))
+}
+
+/// What one PR from [`blocked_prs`] has that a merge rule could be waiting on.
+fn block_reasons(review_decision: Option<&str>, pr: &serde_json::Value) -> Vec<BlockReason> {
+    let mut out = Vec::new();
+    let threads = pr.pointer("/reviewThreads/nodes").and_then(|n| n.as_array());
+    let unresolved = threads.map_or(0, |t| t.iter().filter(|t| t["isResolved"] == false).count());
+    if unresolved > 0 {
+        out.push(BlockReason::Unresolved(unresolved));
+    }
+    match review_decision {
+        Some("REVIEW_REQUIRED") => out.push(BlockReason::ReviewRequired),
+        Some("CHANGES_REQUESTED") => out.push(BlockReason::ChangesRequested),
+        _ => {}
+    }
+    let checks: Vec<GhCheck> = pr
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
+        .and_then(|c| serde_json::from_value(c.clone()).ok())
+        .unwrap_or_default();
+    let failing: Vec<String> =
+        checks.iter().filter(|c| c.is_required && c.ci() != Ci::Passing).map(|c| c.label().to_string()).collect();
+    if !failing.is_empty() {
+        out.push(BlockReason::Checks(failing));
+    }
+    out
 }
 
 /// When someone `who` accepts last said something on the PR: a comment, or a review that
@@ -340,6 +422,7 @@ fn list_gh(repo: &Path, everything: bool) -> Result<Vec<PrInfo>> {
             out.push(to_info(repo, &name, p, asks, listing));
         }
     }
+    add_block_reasons(repo, &mut out);
     Ok(out)
 }
 
@@ -1074,6 +1157,32 @@ mod tests {
         for fine in ["CLEAN", "UNSTABLE", "HAS_HOOKS", "BEHIND", "UNKNOWN"] {
             assert_eq!(block(fine), None, "{fine}");
         }
+    }
+
+    #[test]
+    fn finds_what_a_blocked_merge_waits_on() {
+        let pr: serde_json::Value = serde_json::from_str(
+            r#"{"reviewThreads": {"nodes": [{"isResolved": false}, {"isResolved": true}, {"isResolved": false}]},
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": [
+                    {"name": "all-tests-pass", "status": "COMPLETED", "conclusion": "FAILURE", "isRequired": true},
+                    {"name": "deploy", "status": "COMPLETED", "conclusion": "SKIPPED", "isRequired": true},
+                    {"name": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "isRequired": false},
+                    {"context": "ci/legacy", "state": "PENDING", "isRequired": true}]}}}}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            block_reasons(Some("CHANGES_REQUESTED"), &pr),
+            [
+                BlockReason::Unresolved(2),
+                BlockReason::ChangesRequested,
+                BlockReason::Checks(vec!["all-tests-pass".into(), "ci/legacy".into()]),
+            ]
+        );
+        // A PR with no checks and nothing open has nothing assist can name.
+        let quiet: serde_json::Value =
+            serde_json::from_str(r#"{"reviewThreads": {"nodes": []}, "commits": {"nodes": []}}"#).unwrap();
+        assert_eq!(block_reasons(Some("APPROVED"), &quiet), []);
+        assert_eq!(block_reasons(Some("REVIEW_REQUIRED"), &quiet), [BlockReason::ReviewRequired]);
     }
 
     #[test]
