@@ -65,6 +65,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `max_parallel_reviews` | 2 | reviews that run at once; the rest wait in a queue |
 | `limit_parallel_reviews` | `true` | false starts every queued review at once |
 | `max_inline_diff_kb` | 350 | larger diffs are read from the worktree instead of the prompt |
+| `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right) |
 | `[prompts]` | | edited prompts only |
 
 **Settings** at the top right sets how many reviews run at once, or turns the limit off.

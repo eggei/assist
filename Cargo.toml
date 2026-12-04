@@ -24,6 +24,21 @@ libc = "0.2"
 indexmap = "2"
 image = { version = "0.25", default-features = false }
 
+# The notch indicator places its window with AppKit. gpui already builds these.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSGraphics",
+    "NSResponder",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry"] }
+raw-window-handle = "0.6"
+
 [profile.dev]
 opt-level = 1
 
