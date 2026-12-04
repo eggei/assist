@@ -11,6 +11,7 @@ mod images;
 mod instance;
 mod logging;
 mod model;
+mod notch;
 mod process;
 mod prompts;
 mod shell_path;
@@ -48,7 +49,6 @@ fn main() {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.bind_keys(app::find_key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.on_app_quit(|_| async { process::kill_all() }).detach();
 
         let bounds = config::Config::load()
@@ -68,8 +68,18 @@ fn main() {
             }),
             ..options
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Workspace::new(window, cx)))
-            .expect("failed to open window");
+        let (main_window, workspace) =
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Workspace::new(window, cx)))
+                .expect("failed to open window");
+        // The notch indicator is a window too: only closing the main one quits.
+        let main_id = main_window.window_id();
+        cx.on_window_closed(move |cx, id| {
+            if id == main_id {
+                cx.quit();
+            }
+        })
+        .detach();
+        notch::open(workspace, cx);
         cx.activate(true);
     });
 }
