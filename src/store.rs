@@ -1,6 +1,8 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::config::home;
 use crate::model::PrRecord;
@@ -71,8 +73,37 @@ pub fn session_dir(rec: &PrRecord) -> Option<PathBuf> {
     Some(review.worktree.clone().unwrap_or_else(|| legacy_worktree_dir(&rec.info.key())))
 }
 
+pub fn diffs_dir() -> PathBuf {
+    home().join("diffs")
+}
+
 pub fn diff_cache(key: &str, sha: &str) -> PathBuf {
-    home().join("diffs").join(format!("{key}__{}.diff", &sha[..sha.len().min(12)]))
+    diffs_dir().join(format!("{key}__{}.diff", &sha[..sha.len().min(12)]))
+}
+
+/// Keeps Time Machine from backing up the checkouts and cached diffs: git makes them again
+/// when needed, and each reviewed commit adds a full checkout. The exclusion sticks to the
+/// folder, so it covers what goes in later. Records and chats are still backed up.
+pub fn exclude_caches_from_backups() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    for dir in [worktrees_dir(), diffs_dir()] {
+        if let Err(e) = exclude_from_backups(&dir) {
+            log::warn!("couldn't exclude {} from Time Machine: {e:#}", dir.display());
+        }
+    }
+}
+
+fn exclude_from_backups(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut cmd = Command::new("tmutil");
+    cmd.arg("addexclusion").arg(dir);
+    let out = crate::process::output(cmd, None, Duration::from_secs(20))?;
+    if !out.status.success() {
+        bail!("tmutil: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

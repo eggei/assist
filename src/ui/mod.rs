@@ -12,6 +12,7 @@ mod pr_view;
 mod prompt_editor;
 mod review_tab;
 mod session;
+mod settings;
 mod sidebar;
 mod theme;
 
@@ -172,6 +173,15 @@ impl Workspace {
                                 .tooltip("See and edit every prompt assist sends to Claude")
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_prompts(cx))),
                         )
+                        .child(
+                            Button::new("settings")
+                                .label("Settings")
+                                .ghost()
+                                .small()
+                                .selected(self.show_settings)
+                                .tooltip("How assist runs reviews")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
+                        )
                         .child(picker),
                 ),
         )
@@ -209,6 +219,7 @@ impl Workspace {
                     .child(self.status.clone()),
             )
             .when(!self.running_reviews.is_empty(), |d| d.child(format!("{} reviewing", self.running_reviews.len())))
+            .when(self.queued_reviews() > 0, |d| d.child(format!("{} waiting", self.queued_reviews())))
             .child(format!("${:.2} spent since launch", self.spent))
             .child(
                 Button::new("open-log")

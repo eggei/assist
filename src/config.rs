@@ -38,8 +38,11 @@ pub struct Config {
     /// The project picked in the top right. None shows every watched repo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_repo: Option<PathBuf>,
-    /// How many reviews run at once. The rest wait in the queue.
+    /// How many reviews run at once while `limit_parallel_reviews` is on. The rest wait in
+    /// the queue. At least 1.
     pub max_parallel_reviews: usize,
+    /// Off starts every queued review right away, however many there are.
+    pub limit_parallel_reviews: bool,
     /// A PR diff up to this size (in KB) goes into the review prompt. A bigger one is left
     /// for Review Assist to read with git in the worktree.
     pub max_inline_diff_kb: usize,
@@ -93,6 +96,7 @@ impl Default for Config {
             prompts: BTreeMap::new(),
             active_repo: None,
             max_parallel_reviews: 2,
+            limit_parallel_reviews: true,
             max_inline_diff_kb: 350,
             sidebar_width: 300.,
             session_width: 400.,
@@ -124,6 +128,11 @@ impl Config {
             "" => self.fast_model.clone(),
             e => format!("{} · {e}", self.fast_model),
         }
+    }
+
+    /// How many reviews may run at once. None starts every queued review right away.
+    pub fn review_limit(&self) -> Option<usize> {
+        self.limit_parallel_reviews.then_some(self.max_parallel_reviews)
     }
 
     /// The session used to run on Haiku. A config saved then still says so: run it on Opus
@@ -182,6 +191,18 @@ mod tests {
         let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
         assert_eq!(back.window, Some(frame));
         assert_eq!(back.max_parallel_reviews, 2);
+    }
+
+    #[test]
+    fn reviews_are_limited_to_two_at_once_unless_turned_off() {
+        // A config from before the switch keeps its number and the limit.
+        let old: Config = toml::from_str("max_parallel_reviews = 3\n").unwrap();
+        assert_eq!(old.review_limit(), Some(3));
+        assert_eq!(Config::default().review_limit(), Some(2));
+        let off = Config { limit_parallel_reviews: false, ..Config::default() };
+        let back: Config = toml::from_str(&toml::to_string_pretty(&off).unwrap()).unwrap();
+        assert_eq!(back.review_limit(), None);
+        assert_eq!(back.max_parallel_reviews, 2, "the number is kept for when the limit is back on");
     }
 
     #[test]
