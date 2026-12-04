@@ -59,6 +59,39 @@ pub struct ReviewedStatus {
     pub last_comment_at: Option<DateTime<Utc>>,
 }
 
+/// Why GitHub won't merge your PR as it stands, from its merge state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeBlock {
+    /// The base branch's rules say no. [`BlockReason`]s say which.
+    Blocked,
+    /// It conflicts with the base branch.
+    Conflicts,
+}
+
+/// Something GitHub is waiting on before it merges a blocked PR. GitHub doesn't say which
+/// rule blocks it, so these are what the PR has that a rule could be waiting on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BlockReason {
+    /// Review threads nobody has resolved.
+    Unresolved(usize),
+    ReviewRequired,
+    ChangesRequested,
+    /// Required checks that haven't passed, by name.
+    Checks(Vec<String>),
+}
+
+impl BlockReason {
+    pub fn describe(&self) -> String {
+        match self {
+            BlockReason::Unresolved(1) => "1 unresolved conversation".into(),
+            BlockReason::Unresolved(n) => format!("{n} unresolved conversations"),
+            BlockReason::ReviewRequired => "it needs an approving review".into(),
+            BlockReason::ChangesRequested => "changes were requested".into(),
+            BlockReason::Checks(names) => format!("required checks haven't passed ({})", names.join(", ")),
+        }
+    }
+}
+
 /// Where CI stands on the PR's head commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ci {
@@ -93,6 +126,28 @@ pub struct OwnStatus {
     /// When someone other than you last commented or reviewed with a comment.
     #[serde(default)]
     pub last_comment_at: Option<DateTime<Utc>>,
+    /// Why GitHub won't merge it, if it won't. None while GitHub is still working it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_block: Option<MergeBlock>,
+    /// What a blocked merge waits on. Empty when assist couldn't find out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub block_reasons: Vec<BlockReason>,
+}
+
+impl OwnStatus {
+    /// Why GitHub won't merge it, in a sentence. None when GitHub would.
+    pub fn merge_block_text(&self) -> Option<String> {
+        Some(match self.merge_block? {
+            MergeBlock::Conflicts => "It conflicts with the base branch, so GitHub can't merge it.".into(),
+            MergeBlock::Blocked if self.block_reasons.is_empty() => {
+                "GitHub is blocking the merge, and assist can't tell why. Check the PR on GitHub.".into()
+            }
+            MergeBlock::Blocked => {
+                let reasons: Vec<String> = self.block_reasons.iter().map(BlockReason::describe).collect();
+                format!("GitHub is blocking the merge: {}.", reasons.join("; "))
+            }
+        })
+    }
 }
 
 /// What you had seen of your own PR when you last looked at it.
@@ -906,6 +961,20 @@ mod tests {
         rec.unsent.set_item("W2", String::new());
         assert!(rec.unsent.items.is_empty());
         assert!(!serde_json::to_string(&rec).unwrap().contains("unsent"));
+    }
+
+    #[test]
+    fn says_why_github_wont_merge() {
+        let own = |merge_block, block_reasons| OwnStatus { merge_block, block_reasons, ..Default::default() };
+        assert_eq!(own(None, vec![]).merge_block_text(), None);
+        assert_eq!(
+            own(Some(MergeBlock::Blocked), vec![BlockReason::Unresolved(1), BlockReason::Checks(vec!["test".into()])])
+                .merge_block_text()
+                .unwrap(),
+            "GitHub is blocking the merge: 1 unresolved conversation; required checks haven't passed (test)."
+        );
+        assert!(own(Some(MergeBlock::Blocked), vec![]).merge_block_text().unwrap().contains("can't tell why"));
+        assert!(own(Some(MergeBlock::Conflicts), vec![]).merge_block_text().unwrap().contains("conflicts"));
     }
 
     #[test]
