@@ -210,7 +210,13 @@ impl Workspace {
     }
 
     /// The author's notes to reviewers, as written. Shown right after the verdict.
-    fn render_author_notes(&mut self, p: &Pal, key: &str, notes: &[String], cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_author_notes(
+        &mut self,
+        p: &Pal,
+        key: &str,
+        notes: &[String],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let mut col = v_flex()
             .gap_2()
             .p_3()
