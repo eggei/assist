@@ -46,6 +46,9 @@ pub struct Config {
     /// A PR diff up to this size (in KB) goes into the review prompt. A bigger one is left
     /// for Review Assist to read with git in the worktree.
     pub max_inline_diff_kb: usize,
+    /// Show around the MacBook notch (or at the top of the menu bar) how many PRs wait for
+    /// your review and how many of yours are open.
+    pub show_notch: bool,
     /// Widths of the PR list, the review session panel and the Files tab's file list,
     /// as last dragged.
     pub sidebar_width: f32,
@@ -98,6 +101,7 @@ impl Default for Config {
             max_parallel_reviews: 2,
             limit_parallel_reviews: true,
             max_inline_diff_kb: 350,
+            show_notch: true,
             sidebar_width: 300.,
             session_width: 400.,
             files_width: 260.,

@@ -82,6 +82,24 @@ impl Workspace {
             })
             .child(div().text_xs().text_color(p.muted).child(now));
 
+        let show_notch = self.cfg.show_notch;
+        let ws = cx.entity().downgrade();
+        let notch = v_flex()
+            .gap_2()
+            .child(section_label(p, "NOTCH"))
+            .child(div().debug_selector(|| "show-notch".into()).child(
+                Switch::new("show-notch").checked(show_notch).label("Show PR counts around the notch").on_click(
+                    move |on: &bool, _, cx| {
+                        let on = *on;
+                        let _ = ws.update(cx, |this, cx| this.set_show_notch(on, cx));
+                    },
+                ),
+            ))
+            .child(div().text_xs().text_color(p.muted).child(
+                "Left of the notch: PRs waiting for your review. Right of it: your open PRs. Click a side \
+                 to open that list. Without a notch, it sits at the top center of the menu bar.",
+            ));
+
         v_flex()
             .size_full()
             .p_4()
@@ -96,5 +114,7 @@ impl Workspace {
                 ),
             )
             .child(reviews)
+            // The notch indicator is macOS only: elsewhere it never opens.
+            .when(cfg!(target_os = "macos"), |d| d.child(notch))
     }
 }

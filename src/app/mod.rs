@@ -178,6 +178,16 @@ pub enum ListMode {
     Other,
 }
 
+/// The two numbers the notch shows.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NotchCounts {
+    /// Other people's PRs that wait for your review, or have news since you reviewed them.
+    pub to_review: usize,
+    /// Your own open PRs.
+    pub mine: usize,
+}
+
 impl ListMode {
     /// What a poll lists in this mode. Each also covers the PRs that ask for your review and
     /// your own PRs, so a change on one of yours reaches you whichever list is shown.
@@ -560,6 +570,28 @@ impl Workspace {
     /// It asks for your review, or you reviewed it: "Asks you" lists it until it's merged.
     pub fn is_asking(rec: &PrRecord) -> bool {
         rec.info.review_requested || rec.info.reviewed.is_some()
+    }
+
+    /// What the notch shows, across every project: PRs waiting for your review (counted the
+    /// way "Asks you" counts them) and your own open PRs.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn notch_counts(&self) -> NotchCounts {
+        let mut counts = NotchCounts::default();
+        for r in self.prs.values().filter(|r| !r.closed) {
+            if Self::is_mine(r) {
+                counts.mine += 1;
+            } else if Self::is_asking(r) && !r.is_quiet_reviewed() {
+                counts.to_review += 1;
+            }
+        }
+        counts
+    }
+
+    /// Turns the notch indicator on or off.
+    pub fn set_show_notch(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.cfg.show_notch = on;
+        self.save_config();
+        cx.notify();
     }
 
     /// Whether the current mode's list holds this PR. Each PR is in one list only.
@@ -1037,6 +1069,9 @@ mod list_tests {
         assert_eq!(shown(&ws, cx, ListMode::Asks), vec![90, 93]);
         assert_eq!(shown(&ws, cx, ListMode::Mine), vec![91]);
         assert_eq!(shown(&ws, cx, ListMode::Other), vec![92]);
+        // The notch counts the request, not the PR you reviewed with nothing new, nor Other.
+        let counts = ws.read_with(cx, |ws, _| ws.notch_counts());
+        assert_eq!(counts, super::NotchCounts { to_review: 1, mine: 1 });
 
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.select(other_key.clone(), cx)));
         assert!(!ws.read_with(cx, |ws, _| ws.rec(&other_key).unwrap().kept), "opening it keeps nothing");
