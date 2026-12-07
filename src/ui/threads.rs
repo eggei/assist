@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::{ReplyBox, Workspace};
+use crate::app::{FIX_EFFORT, ReplyBox, Workspace};
 use crate::model::*;
 use crate::source::{PrComment, Thread};
 
@@ -62,6 +62,26 @@ impl Workspace {
                                 "Reply on the PR's conversation, quoting this comment"
                             })
                             .on_click(cx.listener(move |this, _, window, cx| this.open_reply(&k, &id, window, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        // Your own PR only: hand the thread to Claude Code to fix, as Fix with Opus does for CI.
+        if Workspace::can_fix_thread(rec, t) && !t.root.id.is_empty() {
+            let (k, id, name) = (key.clone(), t.root.id.clone(), format!("fix-thread-{root}"));
+            actions.push(
+                div()
+                    .debug_selector(move || name)
+                    .child(
+                        Button::new(sid(format!("fix-thread-{root}")))
+                            .label("Fix in Claude Code")
+                            .xsmall()
+                            .ghost()
+                            .tooltip(format!(
+                                "Opens this PR's session in Claude Code on Opus ({FIX_EFFORT} effort) with this \
+                                 thread. It makes the fix, commits and pushes it, and drafts a reply for you."
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| this.fix_thread(&k, &id, cx))),
                     )
                     .into_any_element(),
             );
@@ -384,5 +404,16 @@ mod tests {
         cx.simulate_click(fold.center(), Modifiers::default());
         draw(&mut cx);
         assert!(y_of(&texts(&mut cx), "Typo here").is_some());
+
+        // Fix in Claude Code shows on your own PR only, on each thread.
+        assert!(top(&mut cx, "fix-thread-1").is_none(), "not on someone else's PR");
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| ws.prs.get_mut(&key).unwrap().info.own = Some(OwnStatus::default()));
+        });
+        draw(&mut cx);
+        for root in ["fix-thread-1", "fix-thread-5", "fix-thread-IC_1"] {
+            assert!(top(&mut cx, root).is_some(), "{root} on your own PR");
+        }
+        assert!(top(&mut cx, "fix-thread-2").is_none(), "a reply is fixed with its thread");
     }
 }

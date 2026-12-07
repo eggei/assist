@@ -31,6 +31,7 @@ pub const ESCALATION: &str = "escalation";
 pub const RELAY: &str = "relay";
 pub const FIX_CI: &str = "fix_ci";
 pub const ADVISE: &str = "advise_comments";
+pub const FIX_COMMENT: &str = "fix_comment";
 
 const PR_VAR: (&str, &str) =
     ("pr", "Repository, PR number and URL, branches, author, head commit, title and the author's description");
@@ -199,6 +200,31 @@ Fix it and see it through until CI is green:
 5. Wait for CI on the new commit (`gh pr checks {{number}} --watch`, in the background if it takes long). If anything fails again, go back to step 2.
 
 Stop when every check passes, and tell me what was wrong and what you changed. Stop and ask me instead if the fix needs a decision from me: a change in behavior, skipping or loosening a test, or a failure that has nothing to do with this PR.",
+    },
+    PromptDef {
+        key: FIX_COMMENT,
+        name: "Fix a comment",
+        parent: None,
+        about: "Sent when you press Fix in Claude Code on a comment or thread in the Conversation of your own PR. It opens the PR's review session in Claude Code in your terminal, on Opus at high effort, with this as the first message; the session then makes the fix, commits and pushes it, and drafts a reply for you. A PR that hasn't been reviewed has no session yet, so a new one starts in a checkout of the PR head.",
+        vars: &[
+            ("branch", "The PR's branch"),
+            ("number", "The PR's number on GitHub"),
+            ("thread", "The comment or thread: where it is (file and lines, and the code it was written on), and every message in it with its author and time"),
+        ],
+        required: &["thread"],
+        default: "Someone commented on my PR #{{number}} (branch `{{branch}}`). Here is the comment, with any replies:
+
+{{thread}}
+
+Address it on the PR:
+
+1. Work on the PR's latest commit, not the one this folder was checked out at: `git fetch origin {{branch}}` and `git checkout --detach origin/{{branch}}`.
+2. Read the code it's about and work out what it asks for. If it's outdated, check whether the latest code still has the problem.
+3. Make the fix. Run the tests or checks that cover it locally when you can.
+4. Commit with a message that says what changed, then push with `git push origin HEAD:refs/heads/{{branch}}`. You have my go-ahead to push this fix to the branch without asking.
+5. Draft a short reply to the comment in my voice: what you changed, and the commit. Show it to me; don't post it.
+
+Stop and ask me instead if the comment is unclear, if you think it's wrong, or if the fix needs a decision from me: a change in behavior, or work beyond what the comment asks for.",
     },
 ];
 
