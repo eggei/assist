@@ -222,6 +222,13 @@ pub fn decision_words(d: Option<&str>) -> &'static str {
     }
 }
 
+/// Numbers walkthrough items `W<first>`, `W<first + 1>`, … in their order.
+fn renumber(items: &mut [WalkItem], first: usize) {
+    for (n, it) in items.iter_mut().enumerate() {
+        it.id = format!("W{}", first + n);
+    }
+}
+
 /// A PR's place in a stack: GitHub's stacked PRs (`gh stack`), or PRs (or branches) that
 /// build on each other's branches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,13 +427,113 @@ pub struct Review {
     pub worktree: Option<PathBuf>,
 }
 
-impl Review {
-    /// Where the walkthrough goes on after item `id` is handled: the first open item after
-    /// it, or else the first open item before it.
-    pub fn next_open_after(&self, id: &str) -> Option<usize> {
-        let at = self.walkthrough.iter().position(|i| i.id.eq_ignore_ascii_case(id))?;
-        let open = |ix: &usize| self.walkthrough[*ix].status == ItemStatus::Open;
-        (at + 1..self.walkthrough.len()).find(open).or_else(|| (0..at).find(open))
+/// Where a walkthrough goes on after item `id` is handled: the first open item after it,
+/// or else the first open item before it.
+pub fn next_open_after(items: &[WalkItem], id: &str) -> Option<usize> {
+    let at = items.iter().position(|i| i.id.eq_ignore_ascii_case(id))?;
+    let open = |ix: &usize| items[*ix].status == ItemStatus::Open;
+    (at + 1..items.len()).find(open).or_else(|| (0..at).find(open))
+}
+
+/// What a [`Round`] walks through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundKind {
+    /// The commits pushed since the walkthrough before it.
+    #[default]
+    NewCommits,
+    /// A whole review that a later full review replaced, kept so its walkthrough isn't lost.
+    EarlierReview,
+}
+
+/// A walkthrough besides the review's own: most often of the commits pushed after the last
+/// walkthrough, so you see what changed without losing the walkthrough you read.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Round {
+    #[serde(default)]
+    pub kind: RoundKind,
+    /// The head the walkthrough before this one was made for.
+    #[serde(default)]
+    pub since_sha: String,
+    /// Where the changes this round read start: `since_sha`, or the PR's new merge base
+    /// when the branch was rebased or force-pushed.
+    #[serde(default)]
+    pub base_sha: String,
+    pub head_sha: String,
+    /// Commits in `base_sha..head_sha`.
+    #[serde(default)]
+    pub commits: usize,
+    /// `since_sha` isn't an ancestor of `head_sha`: the branch was rebased or force-pushed,
+    /// so the round compared the PR's commits before and after instead of diffing the heads.
+    #[serde(default)]
+    pub rewritten: bool,
+    pub walkthrough: Vec<WalkItem>,
+    /// Two or three sentences on what the new commits do.
+    pub overall: String,
+    /// Briefing on the new commits for the review session.
+    #[serde(default)]
+    pub agent_summary: String,
+    /// The Review Assist session that made it: the review's own, resumed, or a new one.
+    #[serde(default)]
+    pub assist_session_id: String,
+    #[serde(default)]
+    pub cost_usd: f64,
+    pub created_at: DateTime<Utc>,
+    /// The checkout its session ran in (see [`Review::worktree`]).
+    #[serde(default)]
+    pub worktree: Option<PathBuf>,
+}
+
+impl Round {
+    /// A full review, kept as a round once a new full review replaces it.
+    fn earlier_review(r: Review) -> Self {
+        Self {
+            kind: RoundKind::EarlierReview,
+            since_sha: String::new(),
+            base_sha: String::new(),
+            head_sha: r.head_sha,
+            commits: 0,
+            rewritten: false,
+            walkthrough: r.walkthrough,
+            overall: r.overall,
+            agent_summary: r.agent_summary,
+            assist_session_id: r.assist_session_id,
+            cost_usd: r.cost_usd,
+            created_at: r.created_at,
+            worktree: r.worktree,
+        }
+    }
+
+    /// What the round covers, e.g. "3 commits since abc1234", or "rebased since abc1234".
+    pub fn describe(&self) -> String {
+        let since = short_sha(&self.since_sha);
+        match (self.rewritten, self.commits) {
+            (true, _) => format!("rebased since {since}"),
+            (false, 1) => format!("1 commit since {since}"),
+            (false, n) => format!("{n} commits since {since}"),
+        }
+    }
+}
+
+/// The first seven characters of a commit id, as git shows them.
+pub fn short_sha(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
+/// One of a PR's walkthroughs: the review's own, or a round (by index in `PrRecord::rounds`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Walk {
+    Review,
+    Round(usize),
+}
+
+/// "today", "yesterday", or the date, for when a walkthrough was made.
+pub fn day_label(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let (day, today) = (at.with_timezone(&chrono::Local).date_naive(), now.with_timezone(&chrono::Local).date_naive());
+    match (today - day).num_days() {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        _ => day.format("%b %-d").to_string(),
     }
 }
 
@@ -715,6 +822,10 @@ pub struct PrRecord {
     #[serde(default)]
     pub status_note: String,
     pub review: Option<Review>,
+    /// Walkthroughs besides the review's own, oldest first: of commits pushed after it, and
+    /// earlier full reviews it replaced. Item ids are unique across the review and every round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<Round>,
     /// The single review session (fast model) for this PR. All questions go here.
     pub session_id: Option<String>,
     #[serde(default)]
@@ -766,6 +877,7 @@ impl PrRecord {
             status: ReviewStatus::NotReviewed,
             status_note: String::new(),
             review: None,
+            rounds: Vec::new(),
             session_id: None,
             session_started: false,
             chat: Vec::new(),
@@ -793,16 +905,147 @@ impl PrRecord {
             || !self.unsent.is_empty()
     }
 
-    /// Open findings: what's still "to look at". Steps of the walkthrough don't count.
+    /// Open findings: what's still "to look at", in the review and the rounds after it.
+    /// Steps of the walkthrough don't count.
     pub fn open_items(&self) -> usize {
-        self.review
-            .as_ref()
-            .map(|r| r.walkthrough.iter().filter(|i| i.kind.is_finding() && i.status == ItemStatus::Open).count())
-            .unwrap_or(0)
+        self.current_items().filter(|i| i.kind.is_finding() && i.status == ItemStatus::Open).count()
     }
 
+    /// The latest head has no walkthrough yet: new commits came in after the last one.
     pub fn is_stale(&self) -> bool {
-        self.review.as_ref().is_some_and(|r| r.head_sha != self.info.head_sha)
+        self.reviewed_head().is_some_and(|h| h != self.info.head_sha)
+    }
+
+    /// The head of the latest walkthrough: the review's, or the newest round's after it.
+    pub fn reviewed_head(&self) -> Option<&str> {
+        Some(self.walk_head(self.latest_walk()?))
+    }
+
+    /// Rounds made after the current review, oldest first. Rounds before it belong to
+    /// reviews it replaced.
+    pub fn follow_ups(&self) -> impl Iterator<Item = (usize, &Round)> {
+        let since = self.review.as_ref().map(|r| r.created_at);
+        self.rounds.iter().enumerate().filter(move |(_, r)| since.is_some_and(|s| r.created_at > s))
+    }
+
+    /// Every walkthrough, newest first. Empty before the first review.
+    pub fn walks(&self) -> Vec<Walk> {
+        if self.review.is_none() {
+            return Vec::new();
+        }
+        let mut out: Vec<Walk> = (0..self.rounds.len()).map(Walk::Round).collect();
+        out.push(Walk::Review);
+        out.sort_by_key(|w| std::cmp::Reverse(self.walk_created(*w)));
+        out
+    }
+
+    /// The review and the rounds after it, newest first.
+    pub fn current_walks(&self) -> Vec<Walk> {
+        let mut out: Vec<Walk> = self.follow_ups().map(|(i, _)| Walk::Round(i)).collect();
+        out.reverse();
+        out.extend(self.review.as_ref().map(|_| Walk::Review));
+        out
+    }
+
+    /// The walkthrough the Walkthrough tab opens on: the newest of the review and its follow-ups.
+    pub fn latest_walk(&self) -> Option<Walk> {
+        self.review.as_ref()?;
+        Some(self.follow_ups().last().map_or(Walk::Review, |(i, _)| Walk::Round(i)))
+    }
+
+    pub fn walk_items(&self, w: Walk) -> &[WalkItem] {
+        match w {
+            Walk::Review => self.review.as_ref().map(|r| r.walkthrough.as_slice()).unwrap_or_default(),
+            Walk::Round(i) => self.rounds.get(i).map(|r| r.walkthrough.as_slice()).unwrap_or_default(),
+        }
+    }
+
+    fn walk_head(&self, w: Walk) -> &str {
+        match w {
+            Walk::Review => self.review.as_ref().map(|r| r.head_sha.as_str()).unwrap_or_default(),
+            Walk::Round(i) => self.rounds.get(i).map(|r| r.head_sha.as_str()).unwrap_or_default(),
+        }
+    }
+
+    fn walk_created(&self, w: Walk) -> Option<DateTime<Utc>> {
+        match w {
+            Walk::Review => self.review.as_ref().map(|r| r.created_at),
+            Walk::Round(i) => self.rounds.get(i).map(|r| r.created_at),
+        }
+    }
+
+    /// How the walkthrough picker names `w`, e.g. "New commits · 3 commits since abc1234 · today".
+    pub fn walk_label(&self, w: Walk, now: DateTime<Utc>) -> String {
+        let day = self.walk_created(w).map(|t| day_label(t, now)).unwrap_or_default();
+        match w {
+            Walk::Review if self.rounds.iter().any(|r| r.kind == RoundKind::EarlierReview) => format!("Review · {day}"),
+            Walk::Review => format!("Original review · {day}"),
+            Walk::Round(i) => match self.rounds.get(i) {
+                Some(r) if r.kind == RoundKind::NewCommits => format!("New commits · {} · {day}", r.describe()),
+                _ => format!("Earlier review · {day}"),
+            },
+        }
+    }
+
+    /// Items of the review and the rounds after it: the walkthroughs that are current.
+    pub fn current_items(&self) -> impl Iterator<Item = &WalkItem> {
+        let review = self.review.iter().flat_map(|r| r.walkthrough.iter());
+        review.chain(self.follow_ups().flat_map(|(_, r)| r.walkthrough.iter()))
+    }
+
+    /// The walkthrough item with this id (as the session writes it, any case), in any walkthrough.
+    pub fn item(&self, id: &str) -> Option<&WalkItem> {
+        let id = id.trim();
+        let review = self.review.iter().flat_map(|r| r.walkthrough.iter());
+        review.chain(self.rounds.iter().flat_map(|r| r.walkthrough.iter())).find(|i| i.id.eq_ignore_ascii_case(id))
+    }
+
+    pub fn item_mut(&mut self, id: &str) -> Option<&mut WalkItem> {
+        let id = id.trim();
+        let review = self.review.iter_mut().flat_map(|r| r.walkthrough.iter_mut());
+        review
+            .chain(self.rounds.iter_mut().flat_map(|r| r.walkthrough.iter_mut()))
+            .find(|i| i.id.eq_ignore_ascii_case(id))
+    }
+
+    /// The number the next new item gets, so ids stay unique across walkthroughs (`W<n>`).
+    fn next_item_number(&self) -> usize {
+        let review = self.review.iter().flat_map(|r| r.walkthrough.iter());
+        review
+            .chain(self.rounds.iter().flat_map(|r| r.walkthrough.iter()))
+            .filter_map(|i| i.id.trim_start_matches(['W', 'w']).parse::<usize>().ok())
+            .max()
+            .map_or(1, |n| n + 1)
+    }
+
+    /// Takes a new full review. The one it replaces, if any, is kept as an earlier
+    /// walkthrough, and the new items are numbered after every item so far.
+    pub fn set_review(&mut self, mut review: Review) {
+        renumber(&mut review.walkthrough, self.next_item_number());
+        if let Some(old) = self.review.take() {
+            self.rounds.push(Round::earlier_review(old));
+            self.rounds.sort_by_key(|r| r.created_at);
+        }
+        self.review = Some(review);
+    }
+
+    /// Adds a walkthrough of new commits, its items numbered after every item so far.
+    pub fn add_round(&mut self, mut round: Round) {
+        renumber(&mut round.walkthrough, self.next_item_number());
+        self.rounds.push(round);
+    }
+
+    /// The Review Assist sessions a walkthrough of new commits can resume, newest first,
+    /// with the checkout each ran in (None: the legacy folder). The caller takes the first
+    /// that Claude Code still has.
+    pub fn assist_sessions(&self) -> Vec<(String, Option<PathBuf>)> {
+        let mut out: Vec<(String, Option<PathBuf>)> =
+            self.review.iter().map(|r| (r.assist_session_id.clone(), r.worktree.clone())).collect();
+        out.extend(self.follow_ups().map(|(_, r)| (r.assist_session_id.clone(), r.worktree.clone())));
+        out.reverse();
+        out.dedup_by(|a, b| a.0 == b.0);
+        out.retain(|(s, _)| !s.is_empty());
+        out
     }
 
     /// The PR as it is now, to compare with later. Only your own PRs and those you
@@ -938,13 +1181,161 @@ mod tests {
             created_at: Utc::now(),
             worktree: None,
         };
-        assert_eq!(r.next_open_after("W2"), Some(3), "skips handled items");
-        assert_eq!(r.next_open_after("w2"), Some(3), "ids as the session writes them");
-        assert_eq!(r.next_open_after("W4"), Some(0), "wraps to the first open item");
-        assert_eq!(r.next_open_after("W9"), None);
+        assert_eq!(next_open_after(&r.walkthrough, "W2"), Some(3), "skips handled items");
+        assert_eq!(next_open_after(&r.walkthrough, "w2"), Some(3), "ids as the session writes them");
+        assert_eq!(next_open_after(&r.walkthrough, "W4"), Some(0), "wraps to the first open item");
+        assert_eq!(next_open_after(&r.walkthrough, "W9"), None);
         r.walkthrough[0].status = ItemStatus::Resolved;
         r.walkthrough[3].status = ItemStatus::Resolved;
-        assert_eq!(r.next_open_after("W4"), None, "nothing left open");
+        assert_eq!(next_open_after(&r.walkthrough, "W4"), None, "nothing left open");
+    }
+
+    fn walk_item(n: usize, kind: ItemKind) -> WalkItem {
+        WalkItem {
+            id: format!("W{n}"),
+            title: format!("item {n}"),
+            detail: String::new(),
+            kind,
+            file: "a.rs".into(),
+            line_start: 1,
+            line_end: 1,
+            order_reason: String::new(),
+            status: ItemStatus::Open,
+        }
+    }
+
+    fn at(day: u32) -> DateTime<Utc> {
+        use chrono::TimeZone as _;
+        Utc.with_ymd_and_hms(2026, 12, day, 12, 0, 0).unwrap()
+    }
+
+    fn review_at(head: &str, day: u32, items: usize) -> Review {
+        Review {
+            head_sha: head.into(),
+            title: String::new(),
+            description: String::new(),
+            author_notes: vec![],
+            walkthrough: (1..=items).map(|n| walk_item(n, ItemKind::Issue)).collect(),
+            agent_summary: String::new(),
+            overall: format!("review of {head}"),
+            assist_session_id: format!("s-{head}"),
+            cost_usd: 0.,
+            created_at: at(day),
+            worktree: Some(PathBuf::from(format!("/wt/{head}"))),
+        }
+    }
+
+    fn round_at(since: &str, head: &str, day: u32, items: usize) -> Round {
+        Round {
+            kind: RoundKind::NewCommits,
+            since_sha: since.into(),
+            base_sha: since.into(),
+            head_sha: head.into(),
+            commits: 3,
+            rewritten: false,
+            // The agent numbers every walkthrough from W1; the record renumbers them.
+            walkthrough: (1..=items).map(|n| walk_item(n, ItemKind::Risk)).collect(),
+            overall: format!("new commits up to {head}"),
+            agent_summary: String::new(),
+            assist_session_id: format!("s-{head}"),
+            cost_usd: 0.,
+            created_at: at(day),
+            worktree: Some(PathBuf::from(format!("/wt/{head}"))),
+        }
+    }
+
+    #[test]
+    fn records_from_before_rounds_load_and_save_unchanged() {
+        let old = serde_json::json!({
+            "info": {"source": "Gh", "repo_path": "/r", "repo_name": "o/r", "number": 1, "branch": "b",
+                     "base": "main", "head_sha": "bbb", "title": "t", "body": "", "author": "a",
+                     "url": null, "is_draft": false},
+            "first_seen": "2026-11-30T00:00:00Z", "session_id": null,
+            "review": {"head_sha": "aaa", "title": "T", "description": "D", "walkthrough": [
+                {"id": "W1", "title": "t", "detail": "d", "kind": "issue", "file": "a.rs",
+                 "line_start": 1, "line_end": 1, "order_reason": "r", "status": "Resolved"}],
+                "agent_summary": "", "overall": "o", "assist_session_id": "s", "cost_usd": 0.0,
+                "created_at": "2026-12-01T00:00:00Z"}
+        });
+        let rec: PrRecord = serde_json::from_value(old).unwrap();
+        assert!(rec.rounds.is_empty() && rec.extra.is_empty());
+        assert_eq!(rec.latest_walk(), Some(Walk::Review));
+        assert_eq!(rec.reviewed_head(), Some("aaa"));
+        assert!(rec.is_stale(), "the head moved past the review");
+        assert_eq!(rec.item("w1").map(|i| i.status), Some(ItemStatus::Resolved));
+        assert!(!serde_json::to_string(&rec).unwrap().contains("rounds"), "nothing new is written");
+
+        // A round that a newer build saved reads back as it was written.
+        let mut rec = rec;
+        rec.add_round(round_at("aaa", "bbb", 2, 1));
+        let back: PrRecord = serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
+        assert_eq!(back.rounds.len(), 1);
+        assert_eq!(back.rounds[0].walkthrough[0].id, "W2");
+        assert!(!back.is_stale());
+    }
+
+    #[test]
+    fn the_walkthrough_opens_on_the_latest_round_and_keeps_the_rest() {
+        let mut rec = PrRecord::new(crate::actions::tests::info(6));
+        assert_eq!((rec.latest_walk(), rec.walks()), (None, vec![]));
+        rec.info.head_sha = "aaa".into();
+        rec.set_review(review_at("aaa", 1, 2));
+        assert_eq!(rec.walks(), vec![Walk::Review]);
+        assert!(!rec.is_stale());
+
+        // New commits: stale until a round covers the new head.
+        rec.info.head_sha = "bbb".into();
+        assert!(rec.is_stale());
+        rec.add_round(round_at("aaa", "bbb", 2, 2));
+        assert!(!rec.is_stale());
+        assert_eq!(rec.latest_walk(), Some(Walk::Round(0)));
+        let ids: Vec<&str> = rec.walk_items(Walk::Round(0)).iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["W3", "W4"], "ids stay unique across walkthroughs");
+
+        // Statuses are kept per item, whichever walkthrough holds it.
+        rec.item_mut("w4").unwrap().status = ItemStatus::Dismissed;
+        rec.item_mut("W1").unwrap().status = ItemStatus::Resolved;
+        assert_eq!(rec.open_items(), 2, "W2 and W3: open findings in the review and its rounds");
+
+        rec.info.head_sha = "ccc".into();
+        rec.add_round(round_at("bbb", "ccc", 3, 1));
+        assert_eq!(rec.walks(), vec![Walk::Round(1), Walk::Round(0), Walk::Review]);
+        assert_eq!(rec.current_walks(), rec.walks());
+        assert_eq!(rec.reviewed_head(), Some("ccc"));
+        let sessions: Vec<String> = rec.assist_sessions().into_iter().map(|(s, _)| s).collect();
+        assert_eq!(sessions, ["s-ccc", "s-bbb", "s-aaa"], "the newest session first");
+
+        // A full re-review replaces the review, but its walkthroughs stay reachable.
+        rec.set_review(review_at("ccc", 4, 1));
+        assert_eq!(rec.latest_walk(), Some(Walk::Review));
+        assert_eq!(rec.review.as_ref().unwrap().walkthrough[0].id, "W6");
+        assert_eq!(rec.walks().len(), 4);
+        assert_eq!(rec.walks().last(), Some(&Walk::Round(0)), "the old review is the oldest");
+        assert_eq!(rec.rounds[0].kind, RoundKind::EarlierReview);
+        assert_eq!(rec.open_items(), 1, "earlier walkthroughs aren't current");
+        assert_eq!(rec.follow_ups().count(), 0);
+        assert_eq!(rec.current_walks(), vec![Walk::Review]);
+        assert_eq!(rec.item("W1").map(|i| i.status), Some(ItemStatus::Resolved));
+        assert_eq!(rec.assist_sessions()[0].0, "s-ccc");
+    }
+
+    #[test]
+    fn walkthroughs_are_named_by_what_they_cover() {
+        let mut rec = PrRecord::new(crate::actions::tests::info(7));
+        rec.set_review(review_at("aaa", 1, 1));
+        let now = at(3);
+        assert_eq!(rec.walk_label(Walk::Review, now), format!("Original review · {}", day_label(at(1), now)));
+        rec.add_round(round_at("aaaaaaaaaa", "bbb", 3, 0));
+        assert_eq!(rec.walk_label(Walk::Round(0), now), "New commits · 3 commits since aaaaaaa · today");
+        rec.rounds[0].rewritten = true;
+        assert!(rec.walk_label(Walk::Round(0), now).contains("rebased since aaaaaaa"));
+        rec.rounds[0].commits = 1;
+        rec.rounds[0].rewritten = false;
+        assert_eq!(rec.rounds[0].describe(), "1 commit since aaaaaaa");
+        assert_eq!(day_label(at(2), now), "yesterday");
+        rec.set_review(review_at("bbb", 4, 0));
+        assert!(rec.walk_label(Walk::Review, at(4)).starts_with("Review · "));
+        assert!(rec.walk_label(Walk::Round(0), at(4)).starts_with("Earlier review · "));
     }
 
     #[test]

@@ -92,7 +92,7 @@ impl Workspace {
     }
 
     pub fn item_context(&self, key: &str, item_id: &str) -> Option<String> {
-        let it = self.rec(key)?.review.as_ref()?.walkthrough.iter().find(|i| i.id == item_id)?;
+        let it = self.rec(key)?.item(item_id)?;
         Some(format!("{}: {} ({}:{})", it.id, it.title, it.file, it.line_start))
     }
 
@@ -102,8 +102,13 @@ impl Workspace {
         match asked {
             Asked::Lines(q) => Some(q.clone()),
             Asked::Item(label) => {
-                let items = &self.rec(key)?.review.as_ref()?.walkthrough;
-                let it = items.iter().find(|i| self.item_context(key, &i.id).as_ref() == Some(label))?;
+                let rec = self.rec(key)?;
+                let mut items = rec
+                    .review
+                    .iter()
+                    .flat_map(|r| &r.walkthrough)
+                    .chain(rec.rounds.iter().flat_map(|r| &r.walkthrough));
+                let it = items.find(|i| self.item_context(key, &i.id).as_ref() == Some(label))?;
                 let (start, end) = (it.line_start.min(it.line_end), it.line_start.max(it.line_end));
                 Some(LineRef { path: it.file.clone(), start, end, modified: true, code: String::new() })
             }
@@ -320,13 +325,7 @@ impl Workspace {
         }
         if !act.is_remote() {
             let item_id = act.item_id.clone();
-            let status = |r: &PrRecord| {
-                let rv = r.review.as_ref()?;
-                rv.walkthrough
-                    .iter()
-                    .find(|i| i.id.eq_ignore_ascii_case(item_id.trim()))
-                    .map(|i| (i.id.clone(), i.status))
-            };
+            let status = |r: &PrRecord| r.item(&item_id).map(|i| (i.id.clone(), i.status));
             let before = status(r);
             // Line comments are checked against the diff the Files tab shows, where they appear.
             let files = self.diffs.get(key).filter(|d| d.sha == r.info.head_sha).map(|d| d.files.as_slice());

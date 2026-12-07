@@ -527,7 +527,7 @@ impl Workspace {
         // Child 0 is the summary line, so item `ix` is child `ix + 1`.
         if let Some((k, handled)) = self.handled_now.take()
             && k == key
-            && let Some(ix) = review.next_open_after(&handled)
+            && let Some(ix) = next_open_after(&review.walkthrough, &handled)
         {
             self.finder.walk_scroll.scroll_to_top_of_item(ix + 1);
             self.focused_item = Some(review.walkthrough[ix].id.clone());

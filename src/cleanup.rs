@@ -148,13 +148,18 @@ fn worktree_key(name: &str) -> &str {
 }
 
 /// Whether a PR still needs one of its worktrees: the one its review sessions run in,
-/// or the one for the current head (a review of it may be running or about to start).
+/// the one the latest Review Assist session ran in (a walkthrough of new commits resumes
+/// it), or the one for the current head (a review of it may be running or about to start).
 /// Worktrees of older heads go, with their sessions.
 fn still_needed(rec: &PrRecord, name: &str) -> bool {
     let dir = store::worktrees_dir().join(name);
     let head = store::worktree_dir(&rec.info.key(), &rec.info.head_sha);
     let pending = rec.pending_review.as_ref().map(|p| store::worktree_dir(&rec.info.key(), &p.head_sha));
-    store::session_dir(rec).as_ref() == Some(&dir) || dir == head || pending.as_ref() == Some(&dir)
+    let assist = rec.assist_sessions().into_iter().next().and_then(|(_, wt)| wt);
+    store::session_dir(rec).as_ref() == Some(&dir)
+        || dir == head
+        || pending.as_ref() == Some(&dir)
+        || assist.as_ref() == Some(&dir)
 }
 
 /// Claude names a session's folder after its working directory (as given, and resolved).
