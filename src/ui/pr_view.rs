@@ -716,8 +716,23 @@ impl Workspace {
             .border_color(if focused { p.fg } else { gpui_kit::transparent_black() })
             .when(done, |d| d.opacity(0.55))
             .child(
+                // A handled item folds back to one line on a click on its header. The
+                // feedback link stops its own click, so it doesn't fold the item too.
                 h_flex()
+                    .id(sid(format!("item-head-{}", item.id)))
+                    .debug_selector({
+                        let id = item.id.clone();
+                        move || format!("item-head-{id}")
+                    })
                     .gap_2()
+                    .when(done, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            if is_plain_click(e) {
+                                this.expanded_items.remove(&fold);
+                                cx.notify();
+                            }
+                        }))
+                    })
                     .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
                     .child(state(kind_word(item.kind), kc))
                     .child(
@@ -730,7 +745,8 @@ impl Workspace {
                     )
                     .when(off_diff, |d| d.child(state("not in the diff", p.yellow)))
                     .children(status_word(p, item))
-                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx)),
+                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx))
+                    .when(done, |d| d.child(div().text_xs().text_color(p.muted).child("▾"))),
             )
             .child(div().max_w(px(720.)).child(detail))
             .children(self.feedback_card(p, key, &Block::Item(item.id.clone()), cx))
@@ -806,14 +822,6 @@ impl Workspace {
                                 this.add_action(&k_re, ActionKind::ReopenItem, String::new(), id_re.clone(), cx)
                             }),
                         ))
-                        .child(
-                            Button::new(sid(format!("fold-{}", item.id))).label("Collapse").xsmall().ghost().on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.expanded_items.remove(&fold);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
                     }),
             );
 
@@ -1068,6 +1076,18 @@ fn item_frame(p: &Pal, ix: usize) -> Div {
     v_flex().when(ix > 0, |d| d.pt_4().border_t_1().border_color(p.border))
 }
 
+/// A single left click that didn't move: not a drag that selected text in the title, and
+/// not the double or triple click that selects a word or the line.
+fn is_plain_click(e: &ClickEvent) -> bool {
+    match e {
+        ClickEvent::Mouse(m) => {
+            let moved = m.up.position - m.down.position;
+            e.standard_click() && e.click_count() == 1 && moved.x.abs() < px(4.) && moved.y.abs() < px(4.)
+        }
+        _ => e.standard_click(),
+    }
+}
+
 /// The PR header's meta line: who wants to merge what, then the stack and where the
 /// review stands. Only states that aren't the default get color.
 fn header_meta(p: &Pal, rec: &PrRecord) -> Vec<Part> {
@@ -1112,4 +1132,74 @@ fn tree_row(p: &Pal, id: SharedString, depth: usize) -> Stateful<Div> {
 /// The chevron's place in a tree row, left empty on files so names line up as in Zed.
 fn tree_slot() -> Div {
     h_flex().w(px(TREE_INDENT)).flex_none().justify_center()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
+    };
+
+    use crate::app::{Tab, Workspace};
+    use crate::model::ItemStatus;
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+        }
+    }
+
+    /// A handled item opened up folds back on a click on its header, but not on a drag that
+    /// selects its title.
+    #[gpui::test]
+    fn a_click_on_a_handled_items_header_folds_it(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(size(px(1400.), px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().walkthrough[0].status = ItemStatus::Resolved;
+        let key = rec.info.key();
+        let open = format!("{key}|W1");
+        let o = open.clone();
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
+                ws.prs.insert(key.clone(), rec);
+                ws.selected = Some(key);
+                ws.tab = Tab::Walkthrough;
+                ws.expanded_items.insert(o);
+            })
+        });
+        draw(cx);
+        let is_open = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.expanded_items.contains(&open));
+
+        let head = cx.debug_bounds("item-head-W1").expect("the open item's header is drawn");
+        let (left, y, m) = (head.origin.x + px(2.), head.center().y, Modifiers::default());
+        cx.simulate_mouse_down(point(left, y), MouseButton::Left, m);
+        cx.simulate_mouse_move(point(head.center().x, y), Some(MouseButton::Left), m);
+        cx.simulate_mouse_up(point(head.center().x, y), MouseButton::Left, m);
+        draw(cx);
+        assert!(is_open(cx), "selecting the title doesn't fold the item");
+
+        cx.simulate_click(point(left, y), m);
+        draw(cx);
+        assert!(!is_open(cx), "a click on the header folds it");
+        assert!(cx.debug_bounds("item-head-W1").is_none(), "folded to one line");
+    }
 }

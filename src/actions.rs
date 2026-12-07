@@ -206,7 +206,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn reviewed() -> PrRecord {
+    pub fn reviewed() -> PrRecord {
         let mut rec = PrRecord::new(info(1));
         rec.review = Some(Review {
             head_sha: "a".repeat(40),
