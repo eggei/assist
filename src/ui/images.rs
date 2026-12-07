@@ -265,7 +265,7 @@ mod tests {
                     place: "commented".into(),
                     body,
                     at: chrono::DateTime::from_timestamp(at, 0),
-                    reply_to: None,
+                    ..Default::default()
                 };
                 ws.conversations.insert(
                     key.clone(),

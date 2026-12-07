@@ -164,6 +164,16 @@ pub fn snippet(files: &[FilePatch], path: &str, start: usize, end: usize, ctx: u
     out
 }
 
+/// The last `n` lines of one hunk as GitHub gives it with a review comment (its
+/// `diff_hunk`: the `@@` header, then the lines up to the commented one). These are the
+/// lines GitHub shows above the comment.
+pub fn hunk_tail(hunk: &str, n: usize) -> Vec<DLine> {
+    let patch = format!("diff --git a/f b/f\n{hunk}");
+    let mut lines: Vec<DLine> = parse(&patch).into_iter().flat_map(|f| f.hunks).flat_map(|h| h.lines).collect();
+    lines.drain(..lines.len().saturating_sub(n));
+    lines
+}
+
 /// A one-file, one-hunk patch holding `lines`, so a snippet can be drawn by the diff view
 /// (with syntax highlighting) like any other diff.
 pub fn mini_patch(path: &str, lines: &[DLine]) -> String {
@@ -299,6 +309,16 @@ mod tests {
         assert_eq!(again[0].hunks[0].lines.len(), lines.len());
         assert_eq!((again[0].additions, again[0].deletions), (2, 1));
         assert_eq!(again[0].hunks[0].lines[0].new, Some(10));
+    }
+
+    #[test]
+    fn a_review_comments_hunk_ends_at_the_commented_line() {
+        let hunk = "@@ -10,3 +10,4 @@ fn a() {\n fn a() {\n-    old();\n+    new();\n+    more();";
+        let tail = hunk_tail(hunk, 2);
+        assert_eq!(tail.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["    new();", "    more();"]);
+        assert_eq!((tail[1].kind, tail[1].new), (LineKind::Added, Some(12)));
+        assert_eq!(hunk_tail(hunk, 10).len(), 4, "the whole hunk when it is short");
+        assert!(hunk_tail("", 4).is_empty());
     }
 
     #[test]

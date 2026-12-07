@@ -223,7 +223,7 @@ impl Workspace {
         &mut self,
         p: &Pal,
         rec: &PrRecord,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = rec.info.key();
@@ -259,7 +259,7 @@ impl Workspace {
             } else {
                 self.markdown_body(p, "pr-body".into(), body, cx)
             }));
-            return pane(col.child(self.render_conversation(p, rec, cx)));
+            return pane(col.child(self.render_conversation(p, rec, window, cx)));
         };
 
         // Verdict, numbers, and the way in.
@@ -357,7 +357,7 @@ impl Workspace {
                 .child(self.md_view(p, Pane::Main, &scroll, "refined-desc".into(), &r.description, cx)),
         );
         col = col.children(self.feedback_card(p, &key, &Block::Description, cx));
-        col = col.child(self.render_conversation(p, rec, cx));
+        col = col.child(self.render_conversation(p, rec, window, cx));
 
         // Details, folded away.
         col = col.child(
@@ -438,7 +438,13 @@ impl Workspace {
     }
 
     /// Everyone's comments on the PR, newest first: the conversation, reviews and inline comments.
-    fn render_conversation(&mut self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> AnyElement {
+    fn render_conversation(
+        &mut self,
+        p: &Pal,
+        rec: &PrRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if rec.info.source != SourceKind::Gh {
             return div().into_any_element();
         }
@@ -469,37 +475,10 @@ impl Workspace {
                 col = col.child(div().text_xs().text_color(p.muted).child("No comments yet."))
             }
             Some(Ok(c)) => {
+                // No cards (a comment's code has its own border): a divider between comments.
                 for (i, cm) in c.comments.iter().enumerate().rev() {
-                    let body =
-                        (!cm.body.is_empty()).then(|| self.markdown_body(p, sid(format!("comment-{i}")), &cm.body, cx));
-                    let when = cm
-                        .at
-                        .map(|t| t.with_timezone(&chrono::Local).format(" · %b %d %H:%M").to_string())
-                        .unwrap_or_default();
-                    // Color means state, so the PR's author is marked with a word instead.
-                    let by_author = cm.author.eq_ignore_ascii_case(&rec.info.author);
-                    col = col.child(
-                        v_flex()
-                            .gap_1()
-                            .p_3()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(p.border)
-                            .child(
-                                h_flex()
-                                    .gap_1()
-                                    .text_xs()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.fg)
-                                            .child(cm.author.clone()),
-                                    )
-                                    .when(by_author, |d| d.child(div().text_color(p.faint).child("(author)")))
-                                    .child(div().text_color(p.muted).child(format!("{}{when}", cm.place))),
-                            )
-                            .when_some(body, |d, b| d.child(b)),
-                    );
+                    let comment = self.render_comment(p, rec, cm, i, window, cx);
+                    col = col.child(div().pt_3().border_t_1().border_color(p.border).child(comment));
                 }
             }
         }

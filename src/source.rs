@@ -819,8 +819,10 @@ pub fn session_worktree(rec: &PrRecord) -> Result<PathBuf> {
 }
 
 /// A comment on the PR: in its conversation, as a review, or on a line of code.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrComment {
+    /// GitHub's id: the number of a comment on code, the node id of the others.
+    pub id: String,
     pub author: String,
     /// "commented", "approved", "requested changes", "reviewed", or "on path:line".
     pub place: String,
@@ -828,7 +830,47 @@ pub struct PrComment {
     pub at: Option<DateTime<Utc>>,
     /// A reply in a line thread: who wrote the comment it answers, and what they said.
     pub reply_to: Option<(String, String)>,
+    /// A comment on code: where, and the lines it was written on.
+    pub code: Option<CodeRef>,
 }
+
+/// The code a review comment is attached to, as GitHub keeps it with the comment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodeRef {
+    pub path: String,
+    /// The lines it's on, first and last (the same for one line); 0 for a comment on the
+    /// whole file. The current lines, or the ones it was written on when it's outdated.
+    pub start: usize,
+    pub end: usize,
+    /// The code has changed since, so the comment no longer sits on the PR's diff.
+    pub outdated: bool,
+    /// GitHub's `diff_hunk`: the hunk up to and including the commented line.
+    pub hunk: String,
+}
+
+impl CodeRef {
+    /// "path:12", "path:3-5", or the path alone for a comment on the whole file.
+    pub fn place(&self) -> String {
+        match (self.start, self.end) {
+            (0, _) => self.path.clone(),
+            (s, e) if s == e => format!("{}:{s}", self.path),
+            (s, e) => format!("{}:{s}-{e}", self.path),
+        }
+    }
+
+    /// The diff lines to show above the comment, as GitHub does: the commented lines, and
+    /// for one line the three before it too.
+    pub fn snippet(&self) -> Vec<crate::diff::DLine> {
+        if self.start == 0 {
+            return Vec::new();
+        }
+        let span = self.end.saturating_sub(self.start) + 1;
+        crate::diff::hunk_tail(&self.hunk, span.clamp(4, SNIPPET_MAX))
+    }
+}
+
+/// The most code lines shown above one comment.
+const SNIPPET_MAX: usize = 20;
 
 /// What GitHub says about a PR beyond the list: everyone's comments, oldest first, and
 /// where reviews stand.
@@ -855,6 +897,8 @@ struct GhThread {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GhNote {
+    #[serde(default, deserialize_with = "lenient")]
+    id: String,
     author: Option<GhAuthor>,
     #[serde(default, deserialize_with = "lenient")]
     body: String,
@@ -878,7 +922,34 @@ struct GhInline {
     path: String,
     line: Option<u64>,
     original_line: Option<u64>,
+    #[serde(default)]
+    start_line: Option<u64>,
+    #[serde(default)]
+    original_start_line: Option<u64>,
+    /// "line", or "file" for a comment on the whole file.
+    #[serde(default, deserialize_with = "lenient")]
+    subject_type: String,
+    #[serde(default, deserialize_with = "lenient")]
+    diff_hunk: String,
     created_at: Option<DateTime<Utc>>,
+}
+
+impl GhInline {
+    /// Where it sits. GitHub drops `line` once the code it was on has changed (outdated);
+    /// the lines it was written on stay in `original_line`.
+    fn code(&self) -> CodeRef {
+        let outdated = self.subject_type != "file" && self.line.is_none();
+        let (start, end) = if self.subject_type == "file" {
+            (None, None)
+        } else if outdated {
+            (self.original_start_line, self.original_line)
+        } else {
+            (self.start_line, self.line)
+        };
+        let end = end.unwrap_or(0) as usize;
+        let start = start.map_or(end, |s| s as usize).min(end);
+        CodeRef { path: self.path.clone(), start, end, outdated, hunk: self.diff_hunk.clone() }
+    }
 }
 
 /// The PR's comments, reviews and inline comments, and your review. Empty for branch-based PRs.
@@ -907,11 +978,12 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
     for c in thread.comments {
         if !c.body.trim().is_empty() {
             out.push(PrComment {
+                id: c.id,
                 author: login(&c.author),
                 place: "commented".into(),
                 body: c.body.trim().into(),
                 at: c.created_at,
-                reply_to: None,
+                ..Default::default()
             });
         }
     }
@@ -925,11 +997,12 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
         // A review without text says something only when it approves or asks for changes.
         if !r.body.trim().is_empty() || matches!(r.state.as_str(), "APPROVED" | "CHANGES_REQUESTED") {
             out.push(PrComment {
+                id: r.id,
                 author: login(&r.author),
                 place: place.into(),
                 body: r.body.trim().into(),
                 at: r.created_at,
-                reply_to: None,
+                ..Default::default()
             });
         }
     }
@@ -937,13 +1010,15 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
         inline.iter().map(|c| (c.id, (login(&c.user), c.body.trim().to_string()))).collect();
     for c in &inline {
         if !c.body.trim().is_empty() {
-            let line = c.line.or(c.original_line).map(|l| format!(":{l}")).unwrap_or_default();
+            let code = c.code();
             out.push(PrComment {
+                id: c.id.to_string(),
                 author: login(&c.user),
-                place: format!("on {}{line}", c.path),
+                place: format!("on {}", code.place()),
                 body: c.body.trim().into(),
                 at: c.created_at,
                 reply_to: c.in_reply_to_id.and_then(|id| by_id.get(&id).cloned()),
+                code: Some(code),
             });
         }
     }
@@ -1224,6 +1299,29 @@ mod tests {
         let all = merge_comments(thread, inline);
         assert_eq!(all[0].reply_to, None);
         assert_eq!(all[1].reply_to, Some(("me".to_string(), "Why a lock here?".to_string())));
+    }
+
+    #[test]
+    fn a_comment_on_code_keeps_its_lines_and_code() {
+        let inline: Vec<GhInline> = serde_json::from_str(
+            r#"[{"id": 1, "path": "a.rs", "line": 12, "original_line": 9, "start_line": 10, "original_start_line": 7,
+                 "subject_type": "line", "diff_hunk": "@@ -1,2 +1,12 @@\n a\n+b\n+c\n+d\n+e\n+f"},
+                {"id": 2, "path": "a.rs", "line": null, "original_line": 9, "start_line": null,
+                 "subject_type": "line", "diff_hunk": "@@ -9,1 +9,1 @@\n-x\n+y"},
+                {"id": 3, "path": "b.rs", "line": null, "original_line": null, "subject_type": "file", "diff_hunk": ""}]"#,
+        )
+        .unwrap();
+        let codes: Vec<CodeRef> = inline.iter().map(GhInline::code).collect();
+        assert_eq!((codes[0].place(), codes[0].outdated), ("a.rs:10-12".to_string(), false));
+        assert_eq!(codes[0].snippet().len(), 4, "the three commented lines, and at least four");
+        assert_eq!(
+            (codes[1].place(), codes[1].outdated),
+            ("a.rs:9".to_string(), true),
+            "outdated: the lines it was on"
+        );
+        assert_eq!(codes[1].snippet().len(), 2, "the whole hunk when it's short");
+        assert_eq!((codes[2].place(), codes[2].outdated), ("b.rs".to_string(), false), "on the whole file");
+        assert!(codes[2].snippet().is_empty());
     }
 
     #[test]

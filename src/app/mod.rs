@@ -10,6 +10,7 @@
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
+//! - `threads`: the comment threads in the Overview's Conversation
 
 mod composer;
 mod feedback;
@@ -21,6 +22,7 @@ mod review;
 mod review_draft;
 mod session;
 mod settings;
+mod threads;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
@@ -32,6 +34,7 @@ pub use find::{
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use session::Asked;
+pub use threads::ThreadsUi;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -164,6 +167,8 @@ pub struct Workspace {
     pub fb: FeedbackUi,
     /// The find bar (Cmd+F).
     pub finder: Finder,
+    /// The Conversation's comment threads.
+    pub threads: ThreadsUi,
     subs: Vec<Subscription>,
 }
 
@@ -364,6 +369,7 @@ impl Workspace {
             unsent_saving: false,
             fb,
             finder,
+            threads: ThreadsUi::default(),
             subs,
         };
         window.focus(&this.focus, cx);
@@ -803,6 +809,7 @@ impl Workspace {
         self.diffs.remove(key);
         self.diff_errors.remove(key);
         self.conversations.remove(key);
+        self.forget_threads(key);
         let prefix = format!("{key}|");
         self.item_inputs.retain(|k, _| !k.starts_with(&prefix));
         self.snippets.retain(|k, _| !k.starts_with(&prefix));
