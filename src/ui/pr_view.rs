@@ -627,10 +627,7 @@ impl Workspace {
         let off_diff = !is_step && anchor.is_some_and(|a| !a.in_diff());
         let input = self.item_input(key, &item.id, window, cx);
         let ctx = self.item_context(key, &item.id);
-        // The latest answer given for a question asked from this item.
-        let last_answer = self.rec(key).and_then(|r| {
-            r.chat.iter().rev().find(|m| matches!(m.role, Role::Assistant) && m.context == ctx).map(|m| m.text.clone())
-        });
+        // Questions asked here are answered in the review session's chat, not under the item.
         let busy_here = self.chat_busy.contains_key(key)
             && self
                 .rec(key)
@@ -701,8 +698,6 @@ impl Workspace {
                 .into_any_element(),
         };
 
-        let answer = last_answer.map(|a| self.md_view(p, Pane::Main, &scroll, sid(format!("ans-{}", item.id)), &a, cx));
-
         let (k_jump, file, line) = (key.to_string(), item.file.clone(), item.line_start);
         let (k_res, id_res) = (key.to_string(), item.id.clone());
         let (k_dis, id_dis) = (key.to_string(), item.id.clone());
@@ -765,7 +760,6 @@ impl Workspace {
                     .map(|c| comments::draft_card(p, &ws, key, c, place.clone(), true)),
             )
             .when_some(composer.as_ref(), |d, c| d.child(comments::composer_card(p, &ws, c)))
-            .when_some(answer, |d, a| d.child(div().p_2().rounded(px(4.)).bg(p.elevated).child(a)))
             .child(
                 h_flex()
                     .gap_2()
