@@ -321,6 +321,10 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .children(place.map(|n| div().flex_none().w(px(16.)).text_xs().text_color(p.faint).child(n)))
+                    // The PR's number, quiet, so you can match it with GitHub and the terminal.
+                    .children(
+                        rec.info.number.map(|n| div().flex_none().text_xs().text_color(p.faint).child(format!("#{n}"))),
+                    )
                     .child(
                         div()
                             .flex_1()
