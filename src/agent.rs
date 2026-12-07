@@ -19,6 +19,7 @@ use crate::model::{ActionKind, ItemKind, LineRef, PendingReview, PrAction, PrInf
 use crate::process;
 use crate::prompts;
 use crate::source::PrComment;
+use crate::stream;
 
 pub struct RunResult {
     pub structured: Option<Value>,
@@ -63,11 +64,54 @@ pub struct Run<'a> {
 
 impl Run<'_> {
     pub fn exec(&self, prompt: &str) -> Result<RunResult> {
+        let mut cmd = self.command();
+        cmd.args(["--output-format", "json"]);
+        let out = process::output(cmd, Some(prompt.as_bytes()), self.timeout())?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parsed: CliOut = serde_json::from_str(stdout.trim()).map_err(|e| {
+            anyhow!(
+                "claude exited with {} and no JSON ({e}): {}{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim(),
+                stdout.chars().take(400).collect::<String>()
+            )
+        })?;
+        parsed.into_result()
+    }
+
+    /// Like [`Run::exec`], handing the answer so far to `on_text` while it's written: the
+    /// structured output's `answer` with a schema, else the text.
+    pub fn exec_streaming(&self, prompt: &str, on_text: &mut dyn FnMut(&str)) -> Result<RunResult> {
+        let mut cmd = self.command();
+        cmd.args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+        let mut reader = stream::Reader::new(self.schema.as_ref().map(|_| "answer"));
+        let mut last = String::new();
+        let (status, stderr) = process::lines(cmd, Some(prompt.as_bytes()), self.timeout(), |line| {
+            if let Some(text) = reader.line(line) {
+                on_text(text);
+            }
+            if !line.trim().is_empty() {
+                last = line.chars().take(400).collect();
+            }
+        })?;
+        let result = reader.result().ok_or_else(|| {
+            anyhow!("claude exited with {status} and no result: {}{last}", String::from_utf8_lossy(&stderr).trim())
+        })?;
+        let parsed: CliOut =
+            serde_json::from_value(result).map_err(|e| anyhow!("claude's result didn't parse ({e}): {last}"))?;
+        parsed.into_result()
+    }
+
+    fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.cfg.agent_timeout_minutes.max(1) * 60)
+    }
+
+    /// `claude -p` with this run's settings, but no output format.
+    fn command(&self) -> Command {
         let mut cmd = Command::new(&self.cfg.claude_bin);
         cmd.current_dir(self.cwd)
             .arg("-p")
             .args(["--model", self.model])
-            .args(["--output-format", "json"])
             // Keep the user's own skills, MCP servers and hooks out of these runs:
             // cheaper and predictable. The repo is read through the tools below.
             .arg("--safe-mode")
@@ -98,24 +142,19 @@ impl Run<'_> {
         for d in &self.extra_dirs {
             cmd.args(["--add-dir", d]);
         }
-        let timeout = std::time::Duration::from_secs(self.cfg.agent_timeout_minutes.max(1) * 60);
-        let out = process::output(cmd, Some(prompt.as_bytes()), timeout)?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let parsed: CliOut = serde_json::from_str(stdout.trim()).map_err(|e| {
-            anyhow!(
-                "claude exited with {} and no JSON ({e}): {}{}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim(),
-                stdout.chars().take(400).collect::<String>()
-            )
-        })?;
-        if parsed.is_error {
-            bail!("claude: {} {}", parsed.subtype, parsed.result);
+        cmd
+    }
+}
+
+impl CliOut {
+    fn into_result(self) -> Result<RunResult> {
+        if self.is_error {
+            bail!("claude: {} {}", self.subtype, self.result);
         }
-        let structured = parsed
+        let structured = self
             .structured_output
-            .or_else(|| serde_json::from_str::<Value>(parsed.result.trim()).ok().filter(|v| v.is_object()));
-        Ok(RunResult { structured, text: parsed.result, cost: parsed.total_cost_usd })
+            .or_else(|| serde_json::from_str::<Value>(self.result.trim()).ok().filter(|v| v.is_object()));
+        Ok(RunResult { structured, text: self.result, cost: self.total_cost_usd })
     }
 }
 
@@ -487,6 +526,7 @@ fn comment_lines(a: &Value) -> Option<LineRef> {
 }
 
 /// Sends one message to the PR's review session (fast model). Starts the session with the briefing if needed.
+/// `on_text` gets the answer so far while it's written.
 pub fn ask_session(
     cfg: &Config,
     rec: &PrRecord,
@@ -494,6 +534,7 @@ pub fn ask_session(
     started: bool,
     cwd: &Path,
     message: &str,
+    on_text: &mut dyn FnMut(&str),
 ) -> Result<Answer> {
     let prompt = if started { message.to_string() } else { format!("{}\n\n---\n\n{message}", briefing(cfg, rec)) };
     let system = cfg.render_prompt(prompts::SESSION_SYSTEM, &[]);
@@ -509,12 +550,19 @@ pub fn ask_session(
         extra_dirs: vec![],
         name: if started { None } else { Some(session_name(rec)) },
     }
-    .exec(&prompt)?;
+    .exec_streaming(&prompt, on_text)?;
     Ok(parse_answer(res))
 }
 
 /// Review Assist answers an escalated question, in the session that reviewed the PR.
-pub fn ask_assist(cfg: &Config, assist_session: &str, cwd: &Path, question: &str) -> Result<(String, f64)> {
+/// `on_text` gets the answer so far while it's written.
+pub fn ask_assist(
+    cfg: &Config,
+    assist_session: &str,
+    cwd: &Path,
+    question: &str,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<(String, f64)> {
     let prompt = cfg.render_prompt(prompts::ESCALATION, &[("question", question)]);
     let res = Run {
         cfg,
@@ -528,7 +576,7 @@ pub fn ask_assist(cfg: &Config, assist_session: &str, cwd: &Path, question: &str
         extra_dirs: vec![],
         name: None,
     }
-    .exec(&prompt)?;
+    .exec_streaming(&prompt, on_text)?;
     Ok((res.text, res.cost))
 }
 
@@ -580,6 +628,87 @@ mod tests {
         assert_eq!(lines, vec![at(12, 14, true), at(7, 7, false), None, None]);
         assert_eq!(a.actions[0].kind, ActionKind::LineComment);
         assert_eq!(a.actions[0].body, "Check for None here.");
+    }
+
+    /// A stand-in for `claude` that reads the prompt and prints `out`.
+    fn fake_claude(dir: &Path, out: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = dir.join("out.jsonl");
+        std::fs::write(&data, out).unwrap();
+        let bin = dir.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\necho done >&2\n", data.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_streamed_answer_shows_as_it_comes_and_ends_as_the_result() {
+        let dir = std::env::temp_dir().join(format!("assist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            claude_bin: fake_claude(&dir, include_str!("fixtures/stream-structured.jsonl")),
+            ..Config::default()
+        };
+        let run = Run {
+            cfg: &cfg,
+            model: "haiku",
+            effort: "",
+            cwd: &dir,
+            session: Session::New("s"),
+            system: None,
+            schema: Some(answer_schema()),
+            tools: "Read,Grep,Glob",
+            extra_dirs: vec![],
+            name: None,
+        };
+        let mut shown = Vec::new();
+        let res = run.exec_streaming("hi", &mut |t| shown.push(t.to_string())).unwrap();
+        let a = parse_answer(res);
+        assert!(shown.len() > 3, "{shown:?}");
+        assert_eq!(shown.last(), Some(&a.answer));
+        assert!(a.answer.ends_with("celebrate 🎉."), "{}", a.answer);
+        assert!(a.escalate.is_empty() && a.actions.is_empty());
+        assert!(a.cost > 0.0);
+
+        // A run that ends without a result says what it printed.
+        let cfg = Config { claude_bin: fake_claude(&dir, "{\"type\":\"system\"}\n"), ..cfg.clone() };
+        let err = Run { cfg: &cfg, ..run }.exec_streaming("hi", &mut |_| {}).err().unwrap();
+        assert!(err.to_string().contains("no result: done"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Streams one real answer on Haiku (costs a little): `cargo test live_stream -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_stream_shows_the_answer_as_it_comes() {
+        let cfg = Config::default();
+        let dir = std::env::temp_dir();
+        let run = |schema: Option<Value>, prompt: &str| {
+            let mut shown = Vec::new();
+            let res = Run {
+                cfg: &cfg,
+                model: "haiku",
+                effort: "low",
+                cwd: &dir,
+                session: Session::New(&uuid::Uuid::new_v4().to_string()),
+                system: None,
+                schema,
+                tools: "Read,Grep,Glob",
+                extra_dirs: vec![],
+                name: None,
+            }
+            .exec_streaming(prompt, &mut |t| shown.push(t.to_string()))
+            .unwrap();
+            (shown, res)
+        };
+        let (shown, res) =
+            run(Some(answer_schema()), "Answer in three sentences: why do tests matter? No actions, empty escalate.");
+        let a = parse_answer(res);
+        assert!(shown.len() > 2, "{shown:?}");
+        assert_eq!(shown.last(), Some(&a.answer));
+        let (shown, res) = run(None, "Answer in three sentences: why do tests matter?");
+        assert!(shown.len() > 2, "{shown:?}");
+        assert_eq!(shown.last(), Some(&res.text));
     }
 
     #[test]

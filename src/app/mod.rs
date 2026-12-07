@@ -31,7 +31,7 @@ pub use find::{
 };
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
-pub use session::Asked;
+pub use session::{Asked, Streaming};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -80,6 +80,8 @@ pub struct Workspace {
     conv_loading: HashSet<String>,
     /// PR key -> what the review session is doing right now.
     pub chat_busy: HashMap<String, String>,
+    /// PR key -> the answer being written, shown below the chat until it's done.
+    pub chat_stream: HashMap<String, Streaming>,
     pub running_reviews: HashSet<String>,
     queue: VecDeque<String>,
     /// Repos that have had at least one listing of each scope this run.
@@ -314,6 +316,7 @@ impl Workspace {
             conversations: HashMap::new(),
             conv_loading: HashSet::new(),
             chat_busy: HashMap::new(),
+            chat_stream: HashMap::new(),
             running_reviews: HashSet::new(),
             queue: VecDeque::new(),
             known_repos: HashSet::new(),

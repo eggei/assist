@@ -50,6 +50,8 @@ pub fn run(args: &[String]) -> Result<()> {
     rec.review = Some(review);
 
     let sid = uuid::Uuid::new_v4().to_string();
+    // How many times the answer so far changed while it was written.
+    let mut streamed = 0;
     let a = agent::ask_session(
         &cfg,
         &rec,
@@ -57,9 +59,10 @@ pub fn run(args: &[String]) -> Result<()> {
         false,
         &wt,
         "What is the riskiest part of this PR? Also resolve W1, I've checked it.",
+        &mut |_| streamed += 1,
     )?;
     println!(
-        "\n== session turn 1 (${:.3}) ==\n{}\nescalate: {:?}\nactions: {:?}",
+        "\n== session turn 1 (${:.3}, streamed in {streamed} steps) ==\n{}\nescalate: {:?}\nactions: {:?}",
         a.cost,
         a.answer,
         a.escalate,
@@ -73,10 +76,11 @@ pub fn run(args: &[String]) -> Result<()> {
         true,
         &wt,
         "Escalate this one to Review Assist, do not answer it yourself: which callers of the changed code did the review check?",
+        &mut |_| {},
     )?;
     println!("\n== session turn 2 (${:.3}) ==\n{}\nescalate: {:?}", a.cost, a.answer, a.escalate);
     if !a.escalate.is_empty() {
-        let (text, cost) = agent::ask_assist(&cfg, &assist_sid, &wt, &a.escalate)?;
+        let (text, cost) = agent::ask_assist(&cfg, &assist_sid, &wt, &a.escalate, &mut |_| {})?;
         println!("\n== Review Assist answer (${cost:.3}) ==\n{text}");
     }
     println!("\nResume the session: cd {} && claude --resume {sid}", wt.display());
