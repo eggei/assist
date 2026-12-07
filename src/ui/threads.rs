@@ -1,5 +1,6 @@
-//! The comments in the Overview's Conversation. A review comment on code shows the file,
-//! the lines and the code above its text, as GitHub does.
+//! The comment threads in the Overview's Conversation. A review comment on code shows the
+//! file, the lines and the code above its text, as GitHub does, with its replies under it.
+//! A resolved thread is folded to one line.
 
 use gpui_kit::component::diff::{Diff, DiffHunkSeparator};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -9,24 +10,87 @@ use gpui_kit::*;
 use super::theme::*;
 use crate::app::Workspace;
 use crate::model::*;
-use crate::source::PrComment;
+use crate::source::{PrComment, Thread};
+
+/// A name for a comment's elements: its GitHub id, or its place in the list without one.
+fn tag(cm: &PrComment, ix: usize) -> String {
+    if cm.id.is_empty() { format!("n{ix}") } else { cm.id.clone() }
+}
 
 impl Workspace {
-    /// One comment: the code it's on (if it's on code), who wrote it and when, and its text.
-    pub(super) fn render_comment(
+    /// One thread: its first comment with the code it's on, then the replies, indented.
+    /// `ix` is its place in the list.
+    pub(super) fn render_thread(
         &mut self,
         p: &Pal,
         rec: &PrRecord,
-        cm: &PrComment,
+        t: &Thread,
         ix: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        v_flex()
+        let key = rec.info.key();
+        let root = tag(&t.root, ix);
+        let folded = t.resolved && !self.thread_unfolded(&key, &t.root.id);
+        if folded {
+            return self.render_folded_thread(p, &key, t, &root, cx);
+        }
+        let mut col = v_flex().gap_2();
+        if t.resolved {
+            col = col.child(self.fold_toggle(p, &key, t, &root, "▾", None, cx));
+        }
+        col = col
+            .children(self.render_comment_code(p, rec, &t.root, &root, window, cx))
+            .child(self.render_comment_text(p, rec, &t.root, &root, cx));
+        if !t.replies.is_empty() {
+            let mut replies = v_flex().gap_3().pl_3().border_l_2().border_color(p.border);
+            // A reply always has an id: it's how it names the comment it answers.
+            for r in &t.replies {
+                replies = replies.child(self.render_comment_text(p, rec, r, &tag(r, ix), cx));
+            }
+            col = col.child(replies);
+        }
+        col.into_any_element()
+    }
+
+    /// A resolved thread as one line: where it is, who started it and how it begins.
+    fn render_folded_thread(&self, p: &Pal, key: &str, t: &Thread, root: &str, cx: &mut Context<Self>) -> AnyElement {
+        let place = t.root.code.as_ref().map(|c| c.place()).unwrap_or_else(|| t.root.place.clone());
+        let first = t.root.body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+        let replies = match t.replies.len() {
+            0 => String::new(),
+            1 => " · 1 reply".to_string(),
+            n => format!(" · {n} replies"),
+        };
+        let summary = format!("{place} · {}: {}{replies}", t.root.author, short(first, 120));
+        self.fold_toggle(p, key, t, root, "▸", Some(summary), cx).into_any_element()
+    }
+
+    /// The line that folds or unfolds a resolved thread.
+    #[allow(clippy::too_many_arguments)]
+    fn fold_toggle(
+        &self,
+        p: &Pal,
+        key: &str,
+        t: &Thread,
+        root: &str,
+        arrow: &'static str,
+        summary: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (k, id) = (key.to_string(), t.root.id.clone());
+        h_flex()
+            .id(sid(format!("thread-fold-{root}")))
             .gap_2()
-            .children(self.render_comment_code(p, rec, cm, ix, window, cx))
-            .child(self.render_comment_text(p, rec, cm, ix, cx))
-            .into_any_element()
+            .px_1()
+            .rounded(px(4.))
+            .text_xs()
+            .cursor_pointer()
+            .hover(|s| s.bg(p.hover))
+            .child(div().text_color(p.muted).child(arrow))
+            .child(state("resolved", p.muted))
+            .when_some(summary, |d, s| d.child(div().flex_1().min_w_0().truncate().text_color(p.faint).child(s)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_thread(&k, &id, cx)))
     }
 
     /// Who wrote a comment, where and when, and what it says.
@@ -35,10 +99,10 @@ impl Workspace {
         p: &Pal,
         rec: &PrRecord,
         cm: &PrComment,
-        ix: usize,
+        tag: &str,
         cx: &mut Context<Self>,
     ) -> Div {
-        let body = (!cm.body.is_empty()).then(|| self.markdown_body(p, sid(format!("comment-{ix}")), &cm.body, cx));
+        let body = (!cm.body.is_empty()).then(|| self.markdown_body(p, sid(format!("comment-{tag}")), &cm.body, cx));
         let when = cm.at.map(|t| t.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string());
         // A comment on code says where above its code, so only the others say it here.
         let place = cm.code.is_none().then(|| cm.place.clone());
@@ -65,7 +129,7 @@ impl Workspace {
         p: &Pal,
         rec: &PrRecord,
         cm: &PrComment,
-        ix: usize,
+        tag: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -75,7 +139,7 @@ impl Workspace {
         let (k_jump, path, line) = (key.clone(), code.path.clone(), code.start.max(1));
         // An outdated comment's lines are gone from the diff, so there's nowhere to jump to.
         let place = div()
-            .id(sid(format!("comment-place-{ix}")))
+            .id(sid(format!("comment-place-{tag}")))
             .min_w_0()
             .truncate()
             .font_family(mono)
@@ -92,7 +156,7 @@ impl Workspace {
             let rem = window.rem_size();
             let row = rem * (f32::from(cx.theme().mono_font_size) / 16.) * 1.6;
             div()
-                .id(sid(format!("comment-code-{ix}")))
+                .id(sid(format!("comment-code-{tag}")))
                 .w_full()
                 .h(row * (lines + 1) as f32 + px(2.))
                 .rounded(px(4.))

@@ -1,6 +1,6 @@
 //! Where PRs come from. `gh` when it works, plain git otherwise.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -830,8 +830,78 @@ pub struct PrComment {
     pub at: Option<DateTime<Utc>>,
     /// A reply in a line thread: who wrote the comment it answers, and what they said.
     pub reply_to: Option<(String, String)>,
+    /// A reply in a line thread: the id of the comment it answers.
+    pub in_reply_to: Option<String>,
     /// A comment on code: where, and the lines it was written on.
     pub code: Option<CodeRef>,
+}
+
+/// A comment and the replies to it, oldest first. Only comments on code have replies:
+/// GitHub's conversation comments and reviews stand alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub root: PrComment,
+    pub replies: Vec<PrComment>,
+    /// Someone marked the thread resolved on GitHub.
+    pub resolved: bool,
+}
+
+impl Thread {
+    /// Every comment in it, oldest first.
+    pub fn comments(&self) -> impl Iterator<Item = &PrComment> {
+        std::iter::once(&self.root).chain(&self.replies)
+    }
+
+    /// When someone last wrote in it.
+    pub fn last_at(&self) -> Option<DateTime<Utc>> {
+        self.comments().filter_map(|c| c.at).max()
+    }
+}
+
+/// The comments grouped into threads: each reply under the comment that started its
+/// thread, in time order. Threads come newest activity first, so a new reply brings its
+/// thread to the top. `resolved` holds the ids of the comments that start resolved threads.
+pub fn threads(comments: &[PrComment], resolved: &HashSet<String>) -> Vec<Thread> {
+    let parent: HashMap<&str, &str> = comments
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .filter_map(|c| c.in_reply_to.as_deref().map(|p| (c.id.as_str(), p)))
+        .collect();
+    let known: HashSet<&str> = comments.iter().map(|c| c.id.as_str()).filter(|id| !id.is_empty()).collect();
+    // GitHub points every reply at the thread's first comment, but follow a chain anyway.
+    // A reply whose comment is gone (deleted, or empty) starts a thread of its own.
+    let root_of = |c: &PrComment| -> String {
+        let mut id = c.id.as_str();
+        for _ in 0..comments.len() {
+            match parent.get(id) {
+                Some(p) if known.contains(p) && *p != id => id = p,
+                _ => break,
+            }
+        }
+        id.to_string()
+    };
+    let mut out: Vec<Thread> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let roots = comments.iter().filter(|c| c.id.is_empty() || root_of(c) == c.id);
+    for c in roots {
+        if !c.id.is_empty() {
+            at.insert(c.id.clone(), out.len());
+        }
+        out.push(Thread { root: c.clone(), replies: Vec::new(), resolved: resolved.contains(&c.id) });
+    }
+    for c in comments.iter().filter(|c| !c.id.is_empty()) {
+        let root = root_of(c);
+        if root != c.id
+            && let Some(&i) = at.get(&root)
+        {
+            out[i].replies.push(c.clone());
+        }
+    }
+    for t in &mut out {
+        t.replies.sort_by_key(|c| c.at);
+    }
+    out.sort_by_key(|t| std::cmp::Reverse(t.last_at()));
+    out
 }
 
 /// The code a review comment is attached to, as GitHub keeps it with the comment.
@@ -879,6 +949,15 @@ pub struct Conversation {
     pub comments: Vec<PrComment>,
     pub my_review: Option<MyReview>,
     pub review_decision: Option<String>,
+    /// The ids of the comments that start resolved threads.
+    pub resolved: HashSet<String>,
+}
+
+impl Conversation {
+    /// The comments as threads, newest activity first (see [`threads`]).
+    pub fn threads(&self) -> Vec<Thread> {
+        threads(&self.comments, &self.resolved)
+    }
 }
 
 #[derive(Deserialize)]
@@ -952,8 +1031,14 @@ impl GhInline {
     }
 }
 
-/// The PR's comments, reviews and inline comments, and your review. Empty for branch-based PRs.
+/// The PR's comments, reviews and inline comments, which threads are resolved, and your
+/// review. Empty for branch-based PRs.
 pub fn conversation(pr: &PrInfo) -> Result<Conversation> {
+    load_conversation(pr, true)
+}
+
+/// `with_resolved`: also ask which threads are resolved (one more call).
+fn load_conversation(pr: &PrInfo, with_resolved: bool) -> Result<Conversation> {
     let Some(n) = pr.number.filter(|_| pr.source == SourceKind::Gh) else { return Ok(Conversation::default()) };
     let n = n.to_string();
     let fields = "comments,reviews,latestReviews,reviewDecision";
@@ -965,11 +1050,45 @@ pub fn conversation(pr: &PrInfo) -> Result<Conversation> {
     )?;
     let inline: Vec<Vec<GhInline>> = serde_json::from_str(&inline_json)?;
     let me = viewer();
+    // Which threads are resolved is nice to have: without it, every thread shows open.
+    let resolved = match with_resolved.then(|| resolved_threads(pr, &n)) {
+        Some(Ok(ids)) => ids,
+        Some(Err(e)) => {
+            log::warn!("reading which threads of {} are resolved: {e:#}", pr.label());
+            HashSet::new()
+        }
+        None => HashSet::new(),
+    };
     Ok(Conversation {
         my_review: my_review(&thread.latest_reviews, me.as_deref()),
         review_decision: thread.review_decision.clone().filter(|s| !s.is_empty()),
         comments: merge_comments(thread, inline.into_iter().flatten().collect()),
+        resolved,
     })
+}
+
+/// The ids of the comments that start the PR's resolved review threads. The REST API
+/// doesn't say, so this is one GraphQL call for the first 100 threads.
+fn resolved_threads(pr: &PrInfo, number: &str) -> Result<HashSet<String>> {
+    let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { \
+                 pullRequest(number: $n) { reviewThreads(first: 100) { nodes { isResolved \
+                 comments(first: 1) { nodes { databaseId } } } } } } }";
+    let n = format!("n={number}");
+    let q = format!("query={query}");
+    let args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", &n, "-f", &q];
+    let answer: serde_json::Value = serde_json::from_str(&run("gh", &args, &pr.repo_path)?)?;
+    Ok(resolved_ids(&answer))
+}
+
+fn resolved_ids(answer: &serde_json::Value) -> HashSet<String> {
+    let nodes = answer.pointer("/data/repository/pullRequest/reviewThreads/nodes").and_then(|n| n.as_array());
+    nodes
+        .into_iter()
+        .flatten()
+        .filter(|t| t["isResolved"] == true)
+        .filter_map(|t| t.pointer("/comments/nodes/0/databaseId").and_then(|id| id.as_u64()))
+        .map(|id| id.to_string())
+        .collect()
 }
 
 fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
@@ -1018,6 +1137,7 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
                 body: c.body.trim().into(),
                 at: c.created_at,
                 reply_to: c.in_reply_to_id.and_then(|id| by_id.get(&id).cloned()),
+                in_reply_to: c.in_reply_to_id.map(|id| id.to_string()),
                 code: Some(code),
             });
         }
@@ -1028,7 +1148,7 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
 
 /// What the PR's author wrote besides the description, for Review Assist.
 pub fn author_comments(pr: &PrInfo) -> Result<Vec<PrComment>> {
-    Ok(by_author(&pr.author, conversation(pr)?.comments))
+    Ok(by_author(&pr.author, load_conversation(pr, false)?.comments))
 }
 
 fn by_author(author: &str, comments: Vec<PrComment>) -> Vec<PrComment> {
@@ -1322,6 +1442,51 @@ mod tests {
         assert_eq!(codes[1].snippet().len(), 2, "the whole hunk when it's short");
         assert_eq!((codes[2].place(), codes[2].outdated), ("b.rs".to_string(), false), "on the whole file");
         assert!(codes[2].snippet().is_empty());
+    }
+
+    #[test]
+    fn replies_group_under_the_comment_that_started_their_thread() {
+        let thread: GhThread = serde_json::from_str(
+            r#"{"comments": [{"id": "IC_1", "author": {"login": "bob"}, "body": "LGTM overall", "createdAt": "2026-12-01T09:00:00Z"}],
+                "reviews": []}"#,
+        )
+        .unwrap();
+        let inline: Vec<GhInline> = serde_json::from_str(
+            r#"[{"id": 1, "user": {"login": "me"}, "body": "Why a lock here?", "path": "a.rs", "line": 3, "created_at": "2026-12-01T10:00:00Z"},
+                {"id": 5, "user": {"login": "ann"}, "body": "Typo", "path": "b.rs", "line": 9, "created_at": "2026-12-01T10:30:00Z"},
+                {"id": 2, "in_reply_to_id": 1, "user": {"login": "ann"}, "body": "Two writers.", "path": "a.rs", "line": 3, "created_at": "2026-12-01T11:00:00Z"},
+                {"id": 4, "in_reply_to_id": 2, "user": {"login": "ann"}, "body": "Also the cache.", "path": "a.rs", "line": 3, "created_at": "2026-12-01T13:00:00Z"},
+                {"id": 3, "in_reply_to_id": 1, "user": {"login": "me"}, "body": "Got it.", "path": "a.rs", "line": 3, "created_at": "2026-12-01T12:00:00Z"},
+                {"id": 7, "in_reply_to_id": 6, "user": {"login": "cy"}, "body": "Answering a deleted comment", "path": "c.rs", "line": 1, "created_at": "2026-12-01T08:00:00Z"}]"#,
+        )
+        .unwrap();
+        let all = merge_comments(thread, inline);
+        let resolved = HashSet::from(["5".to_string()]);
+        let threads = threads(&all, &resolved);
+        let shape: Vec<(&str, Vec<&str>, bool)> = threads
+            .iter()
+            .map(|t| (t.root.id.as_str(), t.replies.iter().map(|r| r.id.as_str()).collect(), t.resolved))
+            .collect();
+        // Newest activity first; replies oldest first, a reply to a reply under the same root.
+        assert_eq!(
+            shape,
+            vec![("1", vec!["2", "3", "4"], false), ("5", vec![], true), ("IC_1", vec![], false), ("7", vec![], false),]
+        );
+        assert_eq!(threads[0].last_at().unwrap().to_rfc3339(), "2026-12-01T13:00:00+00:00");
+        assert_eq!(threads[0].comments().count(), 4);
+    }
+
+    #[test]
+    fn reads_which_threads_are_resolved() {
+        let answer: serde_json::Value = serde_json::from_str(
+            r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+                {"isResolved": true, "comments": {"nodes": [{"databaseId": 11}]}},
+                {"isResolved": false, "comments": {"nodes": [{"databaseId": 12}]}},
+                {"isResolved": true, "comments": {"nodes": []}}]}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(resolved_ids(&answer), HashSet::from(["11".to_string()]));
+        assert!(resolved_ids(&serde_json::json!({"data": null})).is_empty());
     }
 
     #[test]

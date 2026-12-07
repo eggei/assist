@@ -437,7 +437,8 @@ impl Workspace {
         )
     }
 
-    /// Everyone's comments on the PR, newest first: the conversation, reviews and inline comments.
+    /// Everyone's comments on the PR, newest first: the conversation, reviews and inline
+    /// comments, with replies under the comment they answer.
     fn render_conversation(
         &mut self,
         p: &Pal,
@@ -475,10 +476,10 @@ impl Workspace {
                 col = col.child(div().text_xs().text_color(p.muted).child("No comments yet."))
             }
             Some(Ok(c)) => {
-                // No cards (a comment's code has its own border): a divider between comments.
-                for (i, cm) in c.comments.iter().enumerate().rev() {
-                    let comment = self.render_comment(p, rec, cm, i, window, cx);
-                    col = col.child(div().pt_3().border_t_1().border_color(p.border).child(comment));
+                // No cards (a comment's code has its own border): a divider between threads.
+                for (i, t) in c.threads().iter().enumerate() {
+                    let thread = self.render_thread(p, rec, t, i, window, cx);
+                    col = col.child(div().pt_3().border_t_1().border_color(p.border).child(thread));
                 }
             }
         }
