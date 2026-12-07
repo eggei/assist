@@ -18,6 +18,9 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = v_flex().id("pr-list").flex_1().min_h_0().overflow_y_scroll().py_1();
+        if self.loading_other() {
+            list = list.child(self.render_loading_other(p, cx));
+        }
         let groups = crate::sync::stack_groups(self.visible().cloned().collect());
         // Your own PRs and those you reviewed: the ones where something changed since you
         // last looked go on top.
@@ -128,6 +131,40 @@ impl Workspace {
                     ),
             )
             .child(list)
+    }
+
+    /// Other's PRs are being fetched: says so, how far along it is with several projects,
+    /// and offers to stop. What already loaded stays.
+    fn render_loading_other(&self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {
+        let (done, total) = self.poll_progress;
+        let progress = (self.poll_scope == Some(crate::source::Scope::All) && total > 1)
+            .then(|| format!("{done} of {total} projects"));
+        h_flex()
+            .debug_selector(|| "loading-other".into())
+            .mx_1()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .text_xs()
+            // The words give way to Cancel when the list is narrow.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().min_w_0().truncate().text_color(p.muted).child("Loading other PRs…"))
+                    .children(progress.map(|t| div().flex_none().text_color(p.faint).child(t))),
+            )
+            .child(
+                div().flex_none().debug_selector(|| "cancel-other".into()).child(
+                    Button::new("cancel-other")
+                        .label("Cancel")
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Stop loading. The PRs that already loaded stay.")
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_loading_other(cx))),
+                ),
+            )
     }
 
     /// What a folding section shows: everything when open. Folded, it still shows the PR

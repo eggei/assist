@@ -98,6 +98,11 @@ pub struct Workspace {
     pub gh_ok: bool,
     /// A poll was asked for while one was running.
     repoll: bool,
+    /// What the running poll lists, and how many of the repos it has done, of how many.
+    pub poll_scope: Option<source::Scope>,
+    pub poll_progress: (usize, usize),
+    /// The running poll was told to stop; it ends after the repo it's on.
+    pub poll_canceled: bool,
     last_sweep: Option<Instant>,
     pub chat_input: Entity<InputState>,
     pub item_inputs: HashMap<String, Entity<InputState>>,
@@ -205,6 +210,9 @@ impl ListMode {
 pub fn snippet_lines(files: &[FilePatch], item: &WalkItem) -> Vec<diff::DLine> {
     diff::snippet(files, &item.file, item.line_start, item.line_end, 3, 40)
 }
+
+/// The job tag of the PR list's polls, so a cancel stops their gh and git commands.
+const POLL_TAG: &str = "poll";
 
 fn review_tag(key: &str) -> String {
     format!("review:{key}")
@@ -326,6 +334,9 @@ impl Workspace {
             show_hidden: false,
             gh_ok: true,
             repoll: false,
+            poll_scope: None,
+            poll_progress: (0, 0),
+            poll_canceled: false,
             last_sweep: None,
             chat_input,
             item_inputs: HashMap::new(),
@@ -536,6 +547,13 @@ impl Workspace {
         if self.list_mode == mode {
             return;
         }
+        // Leaving Other: nobody is waiting for every open PR anymore.
+        if self.list_mode == ListMode::Other {
+            self.repoll = false;
+            if self.poll_scope == Some(source::Scope::All) {
+                self.cancel_poll();
+            }
+        }
         self.list_mode = mode;
         // The PR you were looking at belongs to the list you left; it doesn't follow you.
         if let Some(key) = self.selected.clone()
@@ -561,6 +579,31 @@ impl Workspace {
             }
         } else {
             self.poll(cx);
+        }
+        cx.notify();
+    }
+
+    /// The Other list is shown while a poll runs (or waits to run) that hasn't been told to stop.
+    pub fn loading_other(&self) -> bool {
+        self.list_mode == ListMode::Other && self.polling && !self.poll_canceled
+    }
+
+    /// Stops the running poll: its gh and git commands are killed, and what it already
+    /// listed stays. Nothing polls again until the next round, unless asked.
+    pub fn cancel_poll(&mut self) {
+        if !self.polling {
+            return;
+        }
+        self.poll_canceled = true;
+        self.repoll = false;
+        process::cancel(POLL_TAG);
+    }
+
+    /// The Cancel button while Other loads.
+    pub fn stop_loading_other(&mut self, cx: &mut Context<Self>) {
+        if self.loading_other() {
+            self.cancel_poll();
+            self.status = "Stopped loading other PRs. The list shows what had loaded.".into();
         }
         cx.notify();
     }
@@ -656,34 +699,59 @@ impl Workspace {
             return;
         }
         self.polling = true;
+        self.poll_canceled = false;
         let repos = self.cfg.repos.clone();
         let want_gh = self.cfg.use_gh;
         let scope = self.list_mode.scope();
+        self.poll_scope = Some(scope);
+        self.poll_progress = (0, repos.len());
         cx.notify();
+        // One repo at a time, each folded in as it arrives, so the list fills as it goes and
+        // a cancel keeps what already came in.
         cx.spawn(async move |this, cx| {
-            let (gh_ok, results) = process::job_at(Priority::Background, None, move || {
-                let use_gh = want_gh && source::gh_available();
-                let res = repos.into_iter().map(|r| (r.clone(), source::list(&r, use_gh, scope))).collect::<Vec<_>>();
-                (use_gh, res)
-            })
-            .await;
-            this.update(cx, |this, cx| {
-                this.polling = false;
-                this.gh_ok = gh_ok;
-                this.last_poll = Some(Utc::now());
-                let mut errors = Vec::new();
-                let mut gone = Vec::new();
-                for (repo, res) in results {
+            let tag = Some(POLL_TAG.to_string());
+            let gh_ok =
+                process::job_at(Priority::Background, tag.clone(), move || want_gh && source::gh_available()).await;
+            let mut errors = Vec::new();
+            let mut gone = Vec::new();
+            for (i, repo) in repos.into_iter().enumerate() {
+                if this.update(cx, |this, _| this.poll_canceled).unwrap_or(true) {
+                    break;
+                }
+                let r = repo.clone();
+                let res =
+                    process::job_at(Priority::Background, tag.clone(), move || source::list(&r, gh_ok, scope)).await;
+                let went_on = this.update(cx, |this, cx| {
                     match res {
                         Ok((kind, list)) => gone.extend(this.merge(&repo, kind, scope, list)),
+                        Err(e) if process::is_canceled(&e) || this.poll_canceled => {}
                         Err(e) => errors.push(format!("{}: {e}", repo.display())),
                     }
+                    this.poll_progress.0 = i + 1;
+                    this.sort();
+                    cx.notify();
+                });
+                if went_on.is_err() {
+                    return;
+                }
+            }
+            this.update(cx, |this, cx| {
+                this.polling = false;
+                this.poll_scope = None;
+                let canceled = std::mem::take(&mut this.poll_canceled);
+                // A canceled check of gh says nothing about whether gh works.
+                if !canceled {
+                    this.gh_ok = gh_ok;
+                    this.last_poll = Some(Utc::now());
                 }
                 for e in &errors {
                     log::warn!("poll: {e}");
                 }
-                this.status = if errors.is_empty() { String::new() } else { errors.join("  |  ") };
-                this.sort();
+                if !errors.is_empty() {
+                    this.status = errors.join("  |  ");
+                } else if !canceled {
+                    this.status.clear();
+                }
                 // A new comment on the PR you're looking at shows without reopening it.
                 if let Some(key) = this.selected.clone() {
                     this.ensure_conversation(&key, false, cx);
@@ -1196,6 +1264,62 @@ mod list_tests {
         assert_eq!(lists(&ws, cx), (vec![80], vec![81], 1));
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&kb, false, cx)));
         assert!(ws.read_with(cx, |ws, _| ws.cfg.hidden_prs.is_empty()));
+    }
+
+    /// While Other loads, the list says so and offers Cancel, which stops the poll and
+    /// keeps what's listed. Leaving Other stops it too.
+    #[gpui::test]
+    fn loading_other_prs_shows_and_can_be_canceled(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        crate::source::set_viewer("me");
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let other = pr(70, "bob", false);
+        // A poll of every open PR, part way through (no real poll runs in this test).
+        let start = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                ws.update(cx, |ws, _| {
+                    ws.list_mode = ListMode::Other;
+                    ws.polling = true;
+                    ws.poll_canceled = false;
+                    ws.poll_scope = Some(crate::source::Scope::All);
+                    ws.poll_progress = (1, 3);
+                })
+            })
+        };
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.prs.insert(other.info.key(), other.clone())));
+        start(&ws, cx);
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            })
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("loading-other").is_some(), "the list says it's loading");
+        let cancel = cx.debug_bounds("cancel-other").expect("with a Cancel button");
+        cx.simulate_click(cancel.center(), gpui_kit::Modifiers::default());
+        draw(cx);
+        assert!(ws.read_with(cx, |ws, _| ws.poll_canceled), "Cancel tells the poll to stop");
+        assert!(cx.debug_bounds("loading-other").is_none());
+        let shown = ws.read_with(cx, |ws, _| ws.visible().map(|r| r.info.number.unwrap()).collect::<Vec<_>>());
+        assert_eq!(shown, vec![70], "what loaded stays");
+
+        // Switching to another list stops it as well.
+        start(&ws, cx);
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_list_mode(ListMode::Asks, cx)));
+        assert!(ws.read_with(cx, |ws, _| ws.poll_canceled));
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.polling = false));
     }
 
     /// Your own PR with news opens on the Overview (it has no Review tab), and what changed
