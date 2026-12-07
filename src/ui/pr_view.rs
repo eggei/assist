@@ -637,16 +637,13 @@ impl Workspace {
                 .and_then(|r| r.chat.iter().rev().find(|m| m.role == Role::User))
                 .is_some_and(|m| m.context == ctx);
 
-        // Your draft comments on these lines, and the composer if it was opened here.
+        // The draft comments written from this item, and the composer if it was opened here.
+        // Other comments on these lines show in Files and Review, not here.
         let place = ComposerPlace::Item(item.id.clone());
         let ws = cx.entity().downgrade();
         let composer = self.composer.clone().filter(|c| c.is_at(key, &place));
-        let (lo, hi) = (item.line_start.saturating_sub(3), item.line_end + 3);
-        let near = |l: &LineRef| (l.path == item.file || l.path.ends_with(&item.file)) && l.start <= hi && lo <= l.end;
-        let drafts: Vec<DraftComment> = self
-            .rec(key)
-            .map(|r| r.draft.comments.iter().filter(|c| near(&c.lines)).cloned().collect())
-            .unwrap_or_default();
+        let drafts: Vec<DraftComment> =
+            self.rec(key).map(|r| r.draft.written_from(&item.id).cloned().collect()).unwrap_or_default();
 
         // Its text, with find matches marked, in reading order.
         let scroll = self.finder.walk_scroll.clone();
