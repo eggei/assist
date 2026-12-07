@@ -128,9 +128,10 @@ pub fn sort(prs: &mut Prs) {
     });
 }
 
-/// Splits the list into groups: each stack is one group, bottom to top, placed where its
-/// first PR is; every other PR is a group of its own. The list's order is kept otherwise.
-/// PRs whose place in their stack isn't known go to the top of it, in list order.
+/// Splits the list into groups: each stack is one group, top to bottom (the PR furthest from
+/// the base branch first, the one on the base branch last), placed where its first PR is;
+/// every other PR is a group of its own. The list's order is kept otherwise. PRs whose place
+/// in their stack isn't known go to the top of it, in list order.
 pub fn stack_groups(rows: Vec<PrRecord>) -> Vec<Vec<PrRecord>> {
     let same_stack = |a: &PrRecord, b: &PrRecord| {
         a.info.repo_path == b.info.repo_path
@@ -147,8 +148,14 @@ pub fn stack_groups(rows: Vec<PrRecord>) -> Vec<Vec<PrRecord>> {
         } else {
             vec![i]
         };
-        // Stable, so unknown places (0) keep list order after the known ones.
-        group.sort_by_key(|&j| rows[j].info.stack.as_ref().map_or(usize::MAX, |s| s.position.wrapping_sub(1)));
+        // Highest place first. A PR whose place isn't known (0) counts as above every known
+        // one; the sort is stable, so those keep list order.
+        group.sort_by_key(|&j| {
+            std::cmp::Reverse(rows[j].info.stack.as_ref().map_or(0, |s| match s.position {
+                0 => usize::MAX,
+                n => n,
+            }))
+        });
         for &j in &group {
             taken[j] = true;
         }
@@ -297,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stack_is_listed_together_bottom_to_top() {
+    fn a_stack_is_listed_together_top_to_bottom() {
         use crate::model::StackPos;
         let in_stack = |n: u64, id: &str, position: usize| {
             let stack = Some(StackPos { id: id.into(), position, size: 3, below: None });
@@ -317,7 +324,22 @@ mod tests {
         ];
         let groups: Vec<Vec<u64>> =
             stack_groups(rows).iter().map(|g| g.iter().map(|r| r.info.number.unwrap()).collect()).collect();
-        assert_eq!(groups, vec![vec![5, 7, 9], vec![8], vec![4, 6], vec![1, 3], vec![2]]);
+        // The top of each stack first, the PR on the base branch last; a place that isn't
+        // known (#3) goes on top.
+        assert_eq!(groups, vec![vec![9, 7, 5], vec![8], vec![6, 4], vec![3, 1], vec![2]]);
+    }
+
+    #[test]
+    fn a_stack_reads_top_first_whatever_order_the_list_has() {
+        use crate::model::StackPos;
+        let in_stack = |n: u64, position: usize| {
+            let stack = Some(StackPos { id: "gh-1".into(), position, size: 4, below: None });
+            PrRecord::new(PrInfo { stack, ..info(n) })
+        };
+        // Oldest first, and a PR whose place isn't known yet.
+        let rows = vec![in_stack(1, 1), in_stack(2, 0), in_stack(4, 3), in_stack(3, 2), in_stack(5, 0)];
+        let order: Vec<u64> = stack_groups(rows)[0].iter().map(|r| r.info.number.unwrap()).collect();
+        assert_eq!(order, vec![2, 5, 4, 3, 1]);
     }
 
     #[test]

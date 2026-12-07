@@ -83,13 +83,13 @@ only `Pal` fields and theme tokens, never hex colors, and check both appearances
   "Needs attention" with the count in `faint`. Same for "Waiting for your review" and
   "Nothing new". The fold toggle reads "▸ Reviewed 4" / "▸ Approved 2" in sentence case.
 - Stacks (`render_group`): remove the accent frame, the accent background and the "STACK"
-  label. Draw a quiet header line instead, `text_xs` `muted`: "Stack · 3 PRs · on main ·
-  bottom first". Indent the stack's rows by 12 px and give the group a 1 px left rule in
-  `p.border`. The position numbers become plain `faint` text in a 16 px column, without the
-  accent circle.
+  label. Draw a quiet header line instead, `text_xs` `muted`: "Stack · 3 PRs · on main".
+  Indent the stack's rows by 12 px and give the group a 1 px left rule in `p.border`. The
+  rows go from the top of the stack down to the PR on the base branch, without position
+  numbers.
 - Rows (`render_pr_row`):
-  - Remove the glyph column. The title starts at the row's left padding (or after the
-    position number in a stack).
+  - Remove the glyph column. The title starts at the row's left padding, after the PR
+    number in `faint`.
   - Keep the bold title for unseen PRs.
   - The meta line stays `text_xs` `muted`, one line, joined with " · ". Color only the
     exceptional parts, as separate spans: changes requested, review failed, CI failing in

@@ -194,8 +194,8 @@ impl Workspace {
         seg
     }
 
-    /// A PR on its own, or a stack: a quiet header line, then its PRs numbered bottom
-    /// (closest to the base branch) to top, indented behind a thin rule.
+    /// A PR on its own, or a stack: a quiet header line, then its PRs from the top of the
+    /// stack down to the one on the base branch, indented behind a thin rule.
     fn render_group(&self, p: &Pal, group: &[PrRecord], cx: &mut Context<Self>) -> AnyElement {
         if group.len() == 1 && group[0].info.stack.is_none() {
             return self.render_pr_row(p, &group[0], false, cx).into_any_element();
@@ -204,8 +204,12 @@ impl Workspace {
             group.iter().filter_map(|r| r.info.stack.as_ref()).map(|s| s.size).max().unwrap_or(0).max(group.len());
         let count =
             if group.len() < size { format!("{} of {size} PRs here", group.len()) } else { format!("{size} PRs") };
-        // What the bottom PR sits on, when that's a branch rather than another PR of the stack.
-        let base = group[0].info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#'));
+        // What the bottom PR (listed last) sits on, when that's a branch rather than another
+        // PR of the stack.
+        let base = group
+            .iter()
+            .rev()
+            .find_map(|r| r.info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#')));
         // flex_none keeps the scrolling list from squeezing the block and clipping rows.
         let mut rows = v_flex().ml(px(12.)).border_l_1().border_color(p.border);
         for rec in group {
@@ -216,8 +220,8 @@ impl Workspace {
             .mx_1()
             .my_1()
             .child(div().px_2().py_0p5().text_xs().text_color(p.muted).truncate().child(match base {
-                Some(b) => format!("Stack · {count} · on {b} · bottom first"),
-                None => format!("Stack · {count} · bottom first"),
+                Some(b) => format!("Stack · {count} · on {b}"),
+                None => format!("Stack · {count}"),
             }))
             .child(rows)
             .into_any_element()
@@ -253,13 +257,10 @@ impl Workspace {
         if own_state.is_none() {
             meta.push(Part::Plain(rec.info.author.clone()));
         }
-        // In a stack the header and the numbers say it; outside one, the line does.
+        // In a stack the header and the order say it; outside one, the line does.
         if let Some(s) = rec.info.stack.as_ref().filter(|_| !in_stack) {
             meta.push(Part::Plain(s.describe()));
         }
-        let place = rec.info.stack.as_ref().filter(|s| in_stack && s.position > 0).map(|s| s.position.to_string());
-        // Lines under the title start where the title does: after the number in a stack.
-        let indent = if place.is_some() { 24. } else { 0. };
         meta.push(state_part);
         if let Some(ci) = rec.info.own.as_ref().and_then(|o| o.ci) {
             let text = ci.describe().to_string();
@@ -287,7 +288,6 @@ impl Workspace {
         let news_color = if attention.first() == Some(&Attention::CiFailed) { p.red } else { p.fg };
         let news = (!attention.is_empty()).then(|| {
             div()
-                .pl(px(indent))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(news_color)
@@ -320,7 +320,6 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .children(place.map(|n| div().flex_none().w(px(16.)).text_xs().text_color(p.faint).child(n)))
                     // The PR's number, quiet, so you can match it with GitHub and the terminal.
                     .children(
                         rec.info.number.map(|n| div().flex_none().text_xs().text_color(p.faint).child(format!("#{n}"))),
@@ -335,8 +334,8 @@ impl Workspace {
                     ),
             )
             .children(news)
-            .children(review_button.map(|b| h_flex().pl(px(indent)).child(b)))
-            .child(div().pl(px(indent)).text_xs().text_color(p.muted).truncate().child(meta_line(p, meta)))
+            .children(review_button.map(|b| h_flex().child(b)))
+            .child(div().text_xs().text_color(p.muted).truncate().child(meta_line(p, meta)))
     }
 }
 
