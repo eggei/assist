@@ -59,7 +59,7 @@ impl Workspace {
 
         let reviews = v_flex()
             .gap_2()
-            .child(section_label(p, "REVIEWS"))
+            .child(heading(p, "Reviews"))
             .child(div().debug_selector(|| "limit-reviews".into()).child(
                 Switch::new("limit-reviews").checked(limited).label("Limit how many reviews run at once").on_click(
                     move |on: &bool, _, cx| {
@@ -74,29 +74,18 @@ impl Workspace {
             ))
             .child(stepper)
             .when(!limited, |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "reviews-warning".into())
-                        .p_2()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(p.yellow.opacity(0.5))
-                        .bg(p.yellow.opacity(0.08))
-                        .text_xs()
-                        .text_color(p.yellow)
-                        .child(
-                            "Every queued review starts right away. Each one runs Claude and searches a \
+                d.child(div().debug_selector(|| "reviews-warning".into()).text_xs().text_color(p.yellow).child(
+                    "Every queued review starts right away. Each one runs Claude and searches a \
                              full checkout of the repo, so many at once can slow your Mac down and spend \
                              more at the same time.",
-                        ),
-                )
+                ))
             })
             .child(div().text_xs().text_color(p.muted).child(now));
 
         v_flex()
             .size_full()
             .p_4()
-            .gap_4()
+            .gap_6()
             .max_w(px(640.))
             .child(
                 v_flex().gap_1().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Settings")).child(

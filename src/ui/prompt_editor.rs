@@ -2,7 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -32,9 +32,9 @@ impl Workspace {
         // Left: the prompts as a tree, one group per Claude session.
         let mut list = v_flex().w(px(250.)).flex_none().h_full().py_2().gap_0p5().border_r_1().border_color(p.border);
         let groups = [
-            (prompts::REVIEW, "REVIEW", self.cfg.assist_model.clone()),
-            (prompts::SESSION_SYSTEM, "QUESTIONS", self.cfg.fast_label()),
-            (prompts::FIX_CI, "YOUR PRS", format!("{} · {}", crate::app::FIX_MODEL, crate::app::FIX_EFFORT)),
+            (prompts::REVIEW, "Review", self.cfg.assist_model.clone()),
+            (prompts::SESSION_SYSTEM, "Questions", self.cfg.fast_label()),
+            (prompts::FIX_CI, "Your PRs", format!("{} · {}", crate::app::FIX_MODEL, crate::app::FIX_EFFORT)),
         ];
         for (n, (root, label, model)) in groups.into_iter().enumerate() {
             list = list.child(
@@ -73,7 +73,8 @@ impl Workspace {
                                 .when(!child, |e| e.font_weight(FontWeight::SEMIBOLD))
                                 .child(d.name),
                         )
-                        .when(self.cfg.is_prompt_edited(d.key), |e| e.child(chip("edited", p.yellow)))
+                        .when(self.cfg.is_prompt_edited(d.key), |e| e.child(state("edited", p.yellow)))
+                        // Development-only prompt feedback: left as it is, it goes before release.
                         .when(self.cfg.guidance.contains_key(d.key), |e| e.child(chip("guided", p.accent)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.prompt_key = k;
@@ -83,13 +84,16 @@ impl Workspace {
             }
         }
 
+        let mono = cx.theme().mono_font_family.clone();
         let mut vars = v_flex().gap_1();
         for (name, what) in def.vars {
             vars = vars.child(
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(div().flex_none().text_color(p.accent).child(format!("{{{{{name}}}}}")))
+                    .child(
+                        div().flex_none().font_family(mono.clone()).text_color(p.fg).child(format!("{{{{{name}}}}}")),
+                    )
                     .child(div().text_color(p.muted).child(*what)),
             );
         }
@@ -104,8 +108,8 @@ impl Workspace {
                 h_flex()
                     .gap_2()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(def.name))
-                    .when(self.cfg.is_prompt_edited(key), |d| d.child(chip("edited", p.yellow)))
-                    .when(unsaved, |d| d.child(chip("unsaved", p.accent)))
+                    .when(self.cfg.is_prompt_edited(key), |d| d.child(state("edited", p.yellow)))
+                    .when(unsaved, |d| d.child(state("unsaved", p.fg)))
                     .child(div().flex_1())
                     .children(self.guidance_switch(p, key, cx)),
             )
@@ -119,7 +123,7 @@ impl Workspace {
                 )
             })
             .when(guidance, |d| d.child(self.render_guidance(p, key, window, cx)))
-            .when(!guidance && !def.vars.is_empty(), |d| d.child(section_label(p, "VALUES")).child(vars))
+            .when(!guidance && !def.vars.is_empty(), |d| d.child(heading(p, "Values")).child(vars))
             .when(!guidance, |d| d.child(div().flex_1().min_h_0().child(Textarea::new(&editor).h_full())))
             .when(!guidance && !missing.is_empty(), |d| {
                 let names = missing.iter().map(|m| format!("{{{{{m}}}}}")).collect::<Vec<_>>().join(", ");
@@ -203,7 +207,7 @@ impl Workspace {
                             .rounded(px(4.))
                             .border_1()
                             .cursor_pointer()
-                            .border_color(if selected { p.accent } else { p.border })
+                            .border_color(if selected { p.fg } else { p.border })
                             .when(selected, |d| d.bg(p.selected))
                             .hover(|s| s.bg(p.hover))
                             .child(prompts::def(k).name)

@@ -69,7 +69,7 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
         .gap_2()
         .rounded(px(6.))
         .border_1()
-        .border_color(p.accent.opacity(0.6))
+        .border_color(p.border)
         .bg(p.elevated)
         .child(
             h_flex()
@@ -154,7 +154,7 @@ pub(super) fn draft_card(
             h_flex()
                 .gap_2()
                 .text_xs()
-                .child(chip("pending", p.yellow))
+                .child(state("pending", p.yellow))
                 .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(if show_place {
                     format!("Your comment on {}", d.lines.place())
                 } else {
