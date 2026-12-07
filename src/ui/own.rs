@@ -15,12 +15,12 @@ use crate::source::MergeMethod;
 impl Workspace {
     /// None unless the PR is yours, or you reviewed it and someone has commented since.
     pub(super) fn render_own_status(&mut self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(state) = rec.own_state() else { return self.render_reviewed_news(p, rec, cx) };
+        let Some(own_state) = rec.own_state() else { return self.render_reviewed_news(p, rec, cx) };
         let own = rec.info.own.clone()?;
         let key = rec.info.key();
         let attention = rec.attention();
         let news = !attention.is_empty();
-        let state_color = match state {
+        let state_color = match own_state {
             OwnState::Idle => p.muted,
             OwnState::WaitingForReview => p.yellow,
             OwnState::NewComments => p.blue,
@@ -28,31 +28,25 @@ impl Workspace {
             OwnState::Approved => p.green,
         };
         let k_seen = key.clone();
-        let mut card = v_flex()
-            .gap_3()
-            .p_4()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if news { p.accent.opacity(0.6) } else { p.border })
-            .when(news, |d| d.bg(p.accent.opacity(0.05)))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(section_label(p, if news { "WHAT'S NEW" } else { "YOUR PR" }))
-                    .child(chip(state.describe(), state_color))
-                    .when_some(own.ci, |d, ci| d.child(chip(ci.describe(), ci_color(p, ci))))
-                    .child(div().flex_1())
-                    .when(news, |d| {
-                        d.child(
-                            Button::new("own-seen")
-                                .label("Got it")
-                                .xsmall()
-                                .ghost()
-                                .tooltip("Mark what changed as seen. Opening another PR does this too.")
-                                .on_click(cx.listener(move |this, _, _, cx| this.mark_seen(&k_seen, cx))),
-                        )
-                    }),
-            );
+        // A section like any other: a heading with the state words next to it, then what changed.
+        let mut card = v_flex().gap_3().child(
+            h_flex()
+                .gap_2()
+                .child(heading(p, if news { "What's new" } else { "Your PR" }))
+                .child(state(own_state.describe(), state_color))
+                .when_some(own.ci, |d, ci| d.child(state(ci.describe(), ci_color(p, ci))))
+                .child(div().flex_1())
+                .when(news, |d| {
+                    d.child(
+                        Button::new("own-seen")
+                            .label("Got it")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Mark what changed as seen. Opening another PR does this too.")
+                            .on_click(cx.listener(move |this, _, _, cx| this.mark_seen(&k_seen, cx))),
+                    )
+                }),
+        );
 
         for a in &attention {
             card = card.child(match a {
@@ -81,6 +75,18 @@ impl Workspace {
         Some(card.into_any_element())
     }
 
+    /// Whether the block above the Overview shows a primary button. It does only for news
+    /// on your own PR (CI failed, or CI passed and it can be merged) before any review:
+    /// once there is a review, the Overview's walkthrough button is the primary one.
+    pub(super) fn own_status_has_primary(rec: &PrRecord) -> bool {
+        let Some(own) = rec.info.own.as_ref().filter(|_| rec.own_state().is_some() && rec.review.is_none()) else {
+            return false;
+        };
+        let attention = rec.attention();
+        attention.contains(&Attention::CiFailed)
+            || (attention.contains(&Attention::CiPassed) && own.merge_block_text().is_none())
+    }
+
     fn render_fix_ci(
         &self,
         p: &Pal,
@@ -100,8 +106,7 @@ impl Workspace {
                 Button::new("fix-ci")
                     .label("Fix with Opus")
                     .small()
-                    .when(news, |b| b.primary())
-                    .when(!news, |b| b.ghost())
+                    .map(|b| action_variant(b, news, rec))
                     .tooltip(format!(
                         "Opens this PR's session in Claude Code on Opus ({FIX_EFFORT} effort). It finds why CI \
                          fails, fixes it, pushes to the branch and watches CI until it's green."
@@ -120,16 +125,11 @@ impl Workspace {
         Some(
             v_flex()
                 .gap_3()
-                .p_4()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(p.accent.opacity(0.6))
-                .bg(p.accent.opacity(0.05))
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(section_label(p, "WHAT'S NEW"))
-                        .when_some(rec.info.my_review, |d, r| d.child(chip(r.describe(), p.muted)))
+                        .child(heading(p, "What's new"))
+                        .when_some(rec.info.my_review, |d, r| d.child(state(r.describe(), p.muted)))
                         .child(div().flex_1())
                         .child(
                             Button::new("reviewed-seen")
@@ -162,7 +162,9 @@ impl Workspace {
                         Button::new("ask-advice")
                             .label("Ask for advice")
                             .small()
-                            .primary()
+                            // Not primary: with a review, the walkthrough button is; without
+                            // one, there is no session to ask.
+                            .outline()
                             .disabled(!reviewed || busy)
                             .tooltip(if reviewed {
                                 "Ask the review session what to make of these comments and what to reply. \
@@ -247,8 +249,7 @@ impl Workspace {
                         Button::new("merge")
                             .label(if merging { "Merging…" } else { "Merge…" })
                             .small()
-                            .when(news, |b| b.primary())
-                            .when(!news, |b| b.ghost())
+                            .map(|b| action_variant(b, news, rec))
                             .disabled(merging || rec.info.number.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| this.ask_merge(Some(k_ask.clone()), cx))),
                     )
@@ -261,7 +262,7 @@ impl Workspace {
                 .p_2()
                 .rounded(px(6.))
                 .border_1()
-                .border_color(p.green.opacity(0.5))
+                .border_color(p.border)
                 .child(div().text_xs().pr_2().child(format!("Merge {} into {}?", rec.info.label(), rec.info.base)));
             if !rec.info.is_approved() {
                 row = row.child(div().text_xs().pr_2().text_color(p.yellow).child("It isn't approved yet."));
@@ -292,6 +293,16 @@ impl Workspace {
             );
         }
         col.into_any_element()
+    }
+}
+
+/// The variant of the one action that matters on news: primary before a review, outline
+/// once the Overview's walkthrough button is the primary one, ghost when nothing is new.
+fn action_variant(b: Button, news: bool, rec: &PrRecord) -> Button {
+    match (news, rec.review.is_some()) {
+        (true, false) => b.primary(),
+        (true, true) => b.outline(),
+        (false, _) => b.ghost(),
     }
 }
 
