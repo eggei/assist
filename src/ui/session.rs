@@ -7,10 +7,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::{Asked, Pane, Workspace};
+use crate::app::{Pane, Workspace, shortcuts};
 use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
+use crate::shortcuts::Shortcut;
 
 impl Workspace {
     // ---------------- right: the review session ----------------
@@ -199,25 +200,24 @@ impl Workspace {
                         )
                     })
                     .child(
-                        h_flex().gap_1().child(div().flex_1().child(Textarea::new(&self.chat_input))).when(
-                            rec.review.is_some(),
-                            |d| {
-                                let k = key.clone();
+                        h_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .key_context(shortcuts::SESSION_INPUT)
+                                    .child(Textarea::new(&self.chat_input)),
+                            )
+                            .when(rec.review.is_some(), |d| {
                                 d.child(
                                     Button::new("chat-claude-code")
                                         .label("Claude Code")
                                         .xsmall()
                                         .ghost()
-                                        .tooltip("Asks this in Claude Code in your terminal: the same session, with your skills and tools. Empty opens the session.")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let input = this.chat_input.clone();
-                                            let text = input.read(cx).value().to_string();
-                                            input.update(cx, |s, cx| s.clean(window, cx));
-                                            this.ask_in_claude_code(&k, text, Asked::Chat, cx);
-                                        })),
+                                        .tooltip(format!("Asks this in Claude Code in your terminal: the same session, with your skills and tools. Empty opens the session.{}", self.shortcut_hint(Shortcut::AskInClaudeCode)))
+                                        .on_click(cx.listener(|this, _, window, cx| this.chat_ask_in_claude_code(window, cx))),
                                 )
-                            },
-                        ),
+                            }),
                     ),
             )
     }

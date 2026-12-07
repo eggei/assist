@@ -13,6 +13,7 @@ mod prompt_editor;
 mod review_tab;
 mod session;
 mod settings;
+mod shortcuts;
 mod sidebar;
 mod theme;
 
@@ -26,7 +27,10 @@ use gpui_kit::component::{Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::{CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, Pane, Workspace};
+use crate::app::{
+    ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, Pane,
+    Workspace,
+};
 use theme::*;
 
 impl Render for Workspace {
@@ -78,6 +82,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.find_step(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &ApproveReview, _, cx| this.approve_by_shortcut(cx)))
+            .on_action(
+                cx.listener(|this, _: &AskReviewSession, window, cx| this.ask_session_with_selection(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &AskInClaudeCode, window, cx| this.chat_ask_in_claude_code(window, cx)))
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
                 // Esc closes the image zoom first.
                 if this.zoom.is_some() || !this.close_find(window, cx) {

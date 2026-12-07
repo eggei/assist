@@ -7,6 +7,7 @@
 //! - `review_draft`: your review in the Review tab, and submitting it to GitHub
 //! - `prompt_editor`: the prompt editor
 //! - `settings`: the settings view
+//! - `shortcuts`: keyboard shortcuts: their keys in the keymap, what they do, recording them
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
@@ -21,6 +22,7 @@ mod review;
 mod review_draft;
 mod session;
 mod settings;
+pub mod shortcuts;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
@@ -32,6 +34,7 @@ pub use find::{
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use session::Asked;
+pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -164,6 +167,10 @@ pub struct Workspace {
     pub fb: FeedbackUi,
     /// The find bar (Cmd+F).
     pub finder: Finder,
+    /// The keyboard shortcut waiting in Settings for its new keys, and why the last key
+    /// pressed for it wasn't taken.
+    pub recording: Option<crate::shortcuts::Shortcut>,
+    pub record_note: Option<String>,
     subs: Vec<Subscription>,
 }
 
@@ -283,6 +290,17 @@ impl Workspace {
         let (finder, find_sub) = Self::new_finder(window, cx);
         subs.push(find_sub);
 
+        // Keyboard shortcuts, with the keys config.toml gives them. Recording new keys in
+        // Settings sees each key before the keymap does.
+        shortcuts::bind(&cfg.shortcuts, cx);
+        let ws = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, _, cx| {
+            let taken = ws.update(cx, |this, cx| this.intercept_key(&ev.keystroke, cx)).unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        }));
+
         // Follow the system's light or dark appearance as it changes.
         subs.push(cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
@@ -374,6 +392,8 @@ impl Workspace {
             unsent_saving: false,
             fb,
             finder,
+            recording: None,
+            record_note: None,
             subs,
         };
         window.focus(&this.focus, cx);

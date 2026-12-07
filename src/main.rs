@@ -15,6 +15,7 @@ mod notch;
 mod process;
 mod prompts;
 mod shell_path;
+mod shortcuts;
 mod source;
 mod store;
 mod sync;
