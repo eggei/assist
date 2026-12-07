@@ -784,6 +784,90 @@ pub fn diff(pr: &PrInfo, keep: bool) -> Result<String> {
     Ok(text)
 }
 
+/// What changed on a PR since a head assist walked through, for a walkthrough of the new commits.
+#[derive(Debug)]
+pub struct Delta {
+    pub since: String,
+    pub head: String,
+    /// Where the changes start: `since`, or the PR's new merge base after a rebase or force-push.
+    pub base: String,
+    /// `since` isn't an ancestor of `head`: the branch was rebased or force-pushed.
+    pub rewritten: bool,
+    /// Commits in `base..head`.
+    pub commits: usize,
+    /// Those commits' subjects and messages, oldest first.
+    pub log: String,
+    /// `git diff since head`; after a rebase, `git range-diff` of the PR's commits before
+    /// and after, which leaves out what the rebase brought in from the base branch.
+    pub diff: String,
+}
+
+/// What changed on the PR between `since` (a head assist walked through) and its head now.
+pub fn delta(pr: &PrInfo, since: &str) -> Result<Delta> {
+    let repo = &pr.repo_path;
+    let have = |sha: &str| {
+        status("git", &["cat-file", "-e", &format!("{sha}^{{commit}}")], repo).is_ok_and(|o| o.status.success())
+    };
+    // The base branch is fetched too: a rebase is told apart from the base's own commits by it.
+    {
+        let lock = repo_lock(repo);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        fetch_refs(pr)?;
+    }
+    if !have(since) {
+        bail!(
+            "the commit the last walkthrough was made for ({}) is gone from the repo, so assist can't tell what changed. Review the PR again instead.",
+            crate::model::short_sha(since)
+        );
+    }
+    delta_in(repo, &format!("origin/{}", pr.base), since, &pr.head_sha)
+}
+
+/// [`delta`] on commits the repo already has, with the base branch at `base_ref`.
+fn delta_in(repo: &Path, base_ref: &str, since: &str, head: &str) -> Result<Delta> {
+    let log = |range: &str| git(repo, &["log", "--reverse", "--no-color", "--format=--- %h %s%n%b", range]);
+    let count = |range: &str| -> Result<usize> {
+        let n = git(repo, &["rev-list", "--count", range])?;
+        n.trim().parse().map_err(|e| anyhow!("git rev-list --count said {n:?}: {e}"))
+    };
+    let diff = |from: &str| git(repo, &["diff", "--no-color", "--no-ext-diff", "-M", from, head]);
+    let delta = |base: String, rewritten, diff: String| -> Result<Delta> {
+        let range = format!("{base}..{head}");
+        Ok(Delta {
+            since: since.to_string(),
+            head: head.to_string(),
+            commits: count(&range)?,
+            log: log(&range)?,
+            base,
+            rewritten,
+            diff,
+        })
+    };
+    if status("git", &["merge-base", "--is-ancestor", since, head], repo)?.status.success() {
+        return delta(since.to_string(), false, diff(since)?);
+    }
+    // Rebased or force-pushed: compare the PR's own commits before and after, so changes
+    // that came in from the base branch don't show up as the author's.
+    let merge_base = |sha: &str| git(repo, &["merge-base", base_ref, sha]).map(|s| s.trim().to_string());
+    match (merge_base(since), merge_base(head)) {
+        (Ok(old_base), Ok(new_base)) => {
+            let old = format!("{old_base}..{since}");
+            let new = format!("{new_base}..{head}");
+            match git(repo, &["range-diff", "--no-color", &old, &new]) {
+                Ok(text) => delta(new_base, true, text),
+                Err(e) => {
+                    log::warn!("git range-diff {old} {new} failed, diffing the heads instead: {e:#}");
+                    delta(new_base, true, diff(since)?)
+                }
+            }
+        }
+        _ => {
+            let common = git(repo, &["merge-base", since, head]).map(|s| s.trim().to_string())?;
+            delta(common, true, diff(since)?)
+        }
+    }
+}
+
 /// A detached worktree at commit `sha` of the PR, for Claude to read. Made once per commit
 /// and never checked out again, so a session reading it never sees files move.
 pub fn worktree(pr: &PrInfo, sha: &str) -> Result<PathBuf> {
@@ -1038,6 +1122,66 @@ pub fn submit_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repo in a temp folder, and a way to commit a file change to it.
+    fn scratch_repo() -> (PathBuf, impl Fn(&str, &str) -> String) {
+        let dir = std::env::temp_dir().join(format!("assist-delta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        let repo = dir.clone();
+        let commit = move |file: &str, msg: &str| {
+            std::fs::write(repo.join(file), format!("{msg}\n")).unwrap();
+            git(&repo, &["add", "."]).unwrap();
+            let id = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            git(&repo, &[&id[..], &["commit", "-qm", msg]].concat()).unwrap();
+            git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+        };
+        (dir, commit)
+    }
+
+    #[test]
+    fn new_commits_on_top_of_the_reviewed_head_are_diffed_from_it() {
+        let (dir, commit) = scratch_repo();
+        commit("base.txt", "base");
+        git(&dir, &["checkout", "-qb", "feature"]).unwrap();
+        commit("a.txt", "first change");
+        let reviewed = commit("b.txt", "second change");
+        commit("c.txt", "fix the review comments");
+        let head = commit("d.txt", "and one more");
+
+        let d = delta_in(&dir, "main", &reviewed, &head).unwrap();
+        assert!(!d.rewritten);
+        assert_eq!((d.base.as_str(), d.commits), (reviewed.as_str(), 2));
+        assert!(d.log.contains("fix the review comments") && d.log.contains("and one more"));
+        assert!(d.log.find("fix the review").unwrap() < d.log.find("one more").unwrap(), "oldest first");
+        assert!(d.diff.contains("c.txt") && d.diff.contains("d.txt"));
+        assert!(!d.diff.contains("b.txt"), "only what changed since the reviewed head");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rebase_compares_the_prs_commits_before_and_after() {
+        let (dir, commit) = scratch_repo();
+        commit("base.txt", "base");
+        git(&dir, &["checkout", "-qb", "feature"]).unwrap();
+        commit("a.txt", "first change");
+        let reviewed = commit("b.txt", "second change");
+        // The base branch moves on, and the PR is rebased onto it with one more commit.
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let main = commit("upstream.txt", "someone else's work");
+        git(&dir, &["checkout", "-q", "-B", "feature", &main]).unwrap();
+        commit("a.txt", "first change");
+        commit("b.txt", "second change");
+        let head = commit("c.txt", "new after the rebase");
+
+        let d = delta_in(&dir, "main", &reviewed, &head).unwrap();
+        assert!(d.rewritten);
+        assert_eq!((d.base.as_str(), d.commits), (main.as_str(), 3));
+        assert!(d.diff.contains("new after the rebase"), "range-diff names the new commit: {}", d.diff);
+        assert!(!d.diff.contains("upstream.txt"), "the base branch's changes aren't the author's");
+        assert!(!d.log.contains("someone else's work"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn githubs_stacks_place_their_open_prs_bottom_to_top() {
