@@ -6,7 +6,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffDecoration, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffSide,
 };
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -772,7 +772,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&input).small()))
+                    .child(div().flex_1().child(Textarea::new(&input).small()))
                     .child({
                         let (k, ctx, input) = (key.to_string(), ctx.clone(), input.clone());
                         Button::new(sid(format!("cc-{}", item.id)))

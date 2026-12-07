@@ -1,7 +1,7 @@
 //! The review session chat on the right.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -199,7 +199,7 @@ impl Workspace {
                         )
                     })
                     .child(
-                        h_flex().gap_1().child(div().flex_1().child(Input::new(&self.chat_input))).when(
+                        h_flex().gap_1().child(div().flex_1().child(Textarea::new(&self.chat_input))).when(
                             rec.review.is_some(),
                             |d| {
                                 let k = key.clone();

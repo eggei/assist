@@ -1,7 +1,7 @@
 //! The review session: questions, escalations to Review Assist, and proposed actions.
 
 use chrono::Utc;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use super::*;
@@ -62,20 +62,26 @@ impl Workspace {
         item_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
+    ) -> Entity<TextareaState> {
         let ik = format!("{key}|{item_id}");
         if let Some(i) = self.item_inputs.get(&ik) {
             return i.clone();
         }
         let unsent = self.rec(key).and_then(|r| r.unsent.items.get(item_id).cloned()).unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this…").default_value(unsent));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("Ask about this…")
+                .default_value(unsent)
+        });
         let (k, id) = (key.to_string(), item_id.to_string());
         let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| {
             if let InputEvent::Change = ev {
                 let text = input.read(cx).value().to_string();
                 this.note_unsent(&k, |u| u.set_item(&id, text), cx);
             }
-            if let InputEvent::PressEnter { .. } = ev {
+            if sends(ev) {
                 let text = input.read(cx).value().to_string();
                 if text.trim().is_empty() {
                     return;

@@ -216,13 +216,20 @@ impl Workspace {
             "Leave a review comment, or ask the review session about these lines…"
         };
         let input = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(2, 12).placeholder(placeholder).default_value(body.clone())
+            TextareaState::new(window, cx)
+                .auto_grow(2, 12)
+                .submit_on_enter(true)
+                .placeholder(placeholder)
+                .default_value(body.clone())
         });
         if focus {
             input.update(cx, |s, cx| s.focus(window, cx));
         }
         let k = key.to_string();
-        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| {
+            if sends(ev) {
+                this.composer_enter(window, cx);
+            }
             if let InputEvent::Change = ev {
                 let text = input.read(cx).value().to_string();
                 this.note_unsent(
@@ -281,6 +288,17 @@ impl Workspace {
         let prefix = format!("{key}|");
         for (_, s) in self.snippets.iter().filter(|(k, _)| k.starts_with(&prefix)) {
             s.update(cx, |s, cx| s.set_selected_lines(None, cx));
+        }
+    }
+
+    /// Enter in the composer does what its first button does: adds (or updates) the review
+    /// comment, or asks the session when these lines can't take a comment.
+    fn composer_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(c) = self.composer.as_ref() else { return };
+        if c.editing.is_some() || (c.blocked.is_none() && !c.own) {
+            self.composer_add_comment(window, cx);
+        } else {
+            self.composer_ask(window, cx);
         }
     }
 
@@ -374,7 +392,7 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::component::diff::{DiffFile, DiffLineRange, DiffSide, DiffState};
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 
     use crate::app::{ComposerPlace, LinePick, LoadedDiff, Tab, Workspace};
     use crate::diff;
@@ -503,6 +521,69 @@ mod tests {
         draw(cx);
         assert!(ws.read_with(cx, |ws, _| ws.rec(&key).unwrap().draft.comments.is_empty()));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// In the chat box and the composer, Shift+Enter starts a new line and Enter sends.
+    #[gpui::test]
+    fn enter_sends_and_shift_enter_starts_a_new_line(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let key = crate::actions::tests::info(17).key();
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.insert(key.clone(), PrRecord::new(crate::actions::tests::info(17)));
+                let state = cx.new(|cx| DiffState::new(DiffFile::parse(PATCH).unwrap(), cx));
+                ws.diffs.insert(key.clone(), LoadedDiff { sha: "a".repeat(40), files: diff::parse(PATCH), state });
+                ws.selected = Some(key.clone());
+                ws.tab = Tab::Files;
+                let focus = ws.chat_input.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            })
+        });
+        draw(cx);
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("second");
+        let typed = ws.read_with(cx, |ws, cx| ws.chat_input.read(cx).value().to_string());
+        assert_eq!(typed, "first\nsecond");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        let (left, chat) =
+            ws.read_with(cx, |ws, cx| (ws.chat_input.read(cx).value().to_string(), ws.rec(&key).unwrap().chat.len()));
+        assert_eq!(left, "", "Enter sent it");
+        // Not reviewed, so the session answers with a note instead of running.
+        assert_eq!(chat, 1);
+
+        // The composer: Enter adds the review comment.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let state = ws.diffs[&key].state.clone();
+                let range = DiffLineRange::new("src/a.rs", DiffSide::Modified, 12, 12);
+                ws.open_composer(&key, ComposerPlace::Files, &state, &range, window, cx);
+            })
+        });
+        draw(cx);
+        cx.simulate_input("Why?");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("Really.");
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        let comments = ws.read_with(cx, |ws, _| ws.rec(&key).unwrap().draft.comments.clone());
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].body, "Why?\nReally.");
+        assert!(ws.read_with(cx, |ws, _| ws.composer.is_none()));
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.remove_draft_comment(&key, &comments[0].id, window, cx)));
     }
 }
 
