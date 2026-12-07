@@ -40,7 +40,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | Path | Contents |
 |---|---|
 | `config.toml` | settings (below) |
-| `prs/<key>.json` | one record per kept PR: review, walkthrough state, chat, actions, draft review |
+| `prs/<key>.json` | one record per kept PR: review, walkthroughs of later commits, walkthrough state, chat, actions, draft review |
 | `worktrees/<key>@<sha>` | detached worktree at the PR head, where the agents read code |
 | `diffs/` | cached diffs |
 | `images/` | downloaded images from descriptions and comments |
@@ -57,7 +57,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `assist_model` | `opus` | Review Assist and escalations |
 | `fast_model` | `opus` | the review session (a config that says `haiku` runs on Opus instead) |
 | `fast_effort` | `low` | the review session's effort: `low` to `max`, empty for the CLI's default |
-| `auto_review_requested` | `true` | review PRs that ask for you automatically |
+| `auto_review_requested` | `true` | review PRs that ask for you automatically, and walk through new commits on ones already reviewed |
 | `use_gh` | `true` | list PRs with gh; false uses remote branches |
 | `claude_bin` | `claude` | path or name of the Claude Code CLI |
 | `terminal_app` | `""` | terminal app for **Open in Claude Code**, e.g. `"Ghostty"` or `"iTerm"`; empty uses the one that's running (Ghostty, then iTerm), else Terminal |
