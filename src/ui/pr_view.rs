@@ -135,18 +135,34 @@ impl Workspace {
             .border_b_1()
             .border_color(p.border)
             .child(
+                // The title wraps instead of being cut off; the label and the buttons stay on
+                // its first line (the label at the title's size, so the two line up).
                 h_flex()
                     .gap_2()
-                    .child(div().text_color(p.muted).child(rec.info.label()))
+                    .items_start()
                     .child(
-                        div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(sel(
-                            "pr-title",
-                            rec.review
-                                .as_ref()
-                                .map(|r| r.title.clone())
-                                .filter(|t| !t.trim().is_empty())
-                                .unwrap_or_else(|| rec.info.title.clone()),
-                        )),
+                        div()
+                            .flex_none()
+                            .text_lg()
+                            .text_color(p.muted)
+                            .debug_selector(|| "pr-label".into())
+                            .child(rec.info.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .debug_selector(|| "pr-title".into())
+                            .child(sel(
+                                "pr-title",
+                                rec.review
+                                    .as_ref()
+                                    .map(|r| r.title.clone())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .unwrap_or_else(|| rec.info.title.clone()),
+                            )),
                     )
                     .child(
                         Button::new("review")
@@ -1139,12 +1155,10 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui_kit::{
-        AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size,
-    };
+    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
     use crate::app::{Tab, Workspace};
-    use crate::model::ItemStatus;
+    use crate::model::{ItemStatus, PrRecord};
 
     fn draw(cx: &mut VisualTestContext) {
         for _ in 0..2 {
@@ -1154,10 +1168,8 @@ mod tests {
         }
     }
 
-    /// A handled item opened up folds back on a click on its header, but not on a drag that
-    /// selects its title.
-    #[gpui::test]
-    fn a_click_on_a_handled_items_header_folds_it(cx: &mut TestAppContext) {
+    /// The real workspace in a test window, showing `rec` on `tab`.
+    fn show(cx: &mut TestAppContext, rec: PrRecord, tab: Tab) -> (Entity<Workspace>, VisualTestContext) {
         let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
         // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
         unsafe { std::env::set_var("ASSIST_HOME", &home) };
@@ -1165,27 +1177,35 @@ mod tests {
         let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
         let s2 = slot.clone();
         let window = cx.add_window(move |window, cx| {
-            window.resize(size(px(1400.), px(900.)));
             let ws = cx.new(|cx| Workspace::new(window, cx));
             *s2.borrow_mut() = Some(ws.clone());
             gpui_kit::base::Root::new(ws, window, cx)
         });
         let ws = slot.borrow().clone().unwrap();
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
-
-        let mut rec = crate::actions::tests::reviewed();
-        rec.review.as_mut().unwrap().walkthrough[0].status = ItemStatus::Resolved;
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
         let key = rec.info.key();
-        let open = format!("{key}|W1");
-        let o = open.clone();
-        cx.update(|_, cx| {
+        vcx.update(|_, cx| {
             ws.update(cx, |ws, _| {
                 ws.prs.insert(key.clone(), rec);
                 ws.selected = Some(key);
-                ws.tab = Tab::Walkthrough;
-                ws.expanded_items.insert(o);
+                ws.tab = tab;
             })
         });
+        draw(&mut vcx);
+        (ws, vcx)
+    }
+
+    /// A handled item opened up folds back on a click on its header, but not on a drag that
+    /// selects its title.
+    #[gpui::test]
+    fn a_click_on_a_handled_items_header_folds_it(cx: &mut TestAppContext) {
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().walkthrough[0].status = ItemStatus::Resolved;
+        let open = format!("{}|W1", rec.info.key());
+        let (ws, mut vcx) = show(cx, rec, Tab::Walkthrough);
+        let cx = &mut vcx;
+        let o = open.clone();
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.expanded_items.insert(o)));
         draw(cx);
         let is_open = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.expanded_items.contains(&open));
 
@@ -1201,5 +1221,18 @@ mod tests {
         draw(cx);
         assert!(!is_open(cx), "a click on the header folds it");
         assert!(cx.debug_bounds("item-head-W1").is_none(), "folded to one line");
+    }
+
+    /// The suggested title is never cut off: a long one wraps onto more lines.
+    #[gpui::test]
+    fn a_long_title_wraps_instead_of_being_cut_off(cx: &mut TestAppContext) {
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().title = "Make the walkthrough easier to follow ".repeat(12);
+        let (_, mut vcx) = show(cx, rec, Tab::Overview);
+        let short = vcx.debug_bounds("pr-label").expect("the PR label is drawn");
+        let title = vcx.debug_bounds("pr-title").expect("the title is drawn");
+        assert!(title.size.height > short.size.height * 2.5, "{title:?} wraps onto several lines");
+        let window = vcx.update(|w, _| w.viewport_size());
+        assert!(title.right() <= window.width, "{title:?} stays in the window ({window:?})");
     }
 }
