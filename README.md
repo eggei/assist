@@ -55,6 +55,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `poll_minutes` | 5 | how often to check for PRs |
 | `cleanup_minutes` | 60 | how often to look for merged PRs |
 | `assist_model` | `opus` | Review Assist and escalations |
+| `assist_effort` | `high` | Review Assist's effort: `low` to `max`, empty for the CLI's default |
 | `fast_model` | `opus` | the review session (a config that says `haiku` runs on Opus instead) |
 | `fast_effort` | `low` | the review session's effort: `low` to `max`, empty for the CLI's default |
 | `auto_review_requested` | `true` | review PRs that ask for you automatically |
@@ -68,7 +69,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right) |
 | `[prompts]` | | edited prompts only |
 
-**Settings** at the top right sets how many reviews run at once, or turns the limit off.
+**Settings** at the top right sets how many reviews run at once, or turns the limit off, and shows the model and effort each role runs on.
 
 `worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.
 

@@ -205,7 +205,7 @@ pub fn review(
     let res = Run {
         cfg,
         model: &cfg.assist_model,
-        effort: "",
+        effort: &cfg.assist_effort,
         cwd: worktree,
         session: Session::New(session),
         system: None,
@@ -353,7 +353,7 @@ pub fn recover_review(
     let res = Run {
         cfg,
         model: &cfg.assist_model,
-        effort: "",
+        effort: &cfg.assist_effort,
         cwd: &wt,
         session: Session::Resume(&pending.session_id),
         system: None,
@@ -519,7 +519,7 @@ pub fn ask_assist(cfg: &Config, assist_session: &str, cwd: &Path, question: &str
     let res = Run {
         cfg,
         model: &cfg.assist_model,
-        effort: "",
+        effort: &cfg.assist_effort,
         cwd,
         session: Session::Resume(assist_session),
         system: None,
