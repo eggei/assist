@@ -1129,21 +1129,77 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
         inline.iter().map(|c| (c.id, (login(&c.user), c.body.trim().to_string()))).collect();
     for c in &inline {
         if !c.body.trim().is_empty() {
-            let code = c.code();
-            out.push(PrComment {
-                id: c.id.to_string(),
-                author: login(&c.user),
-                place: format!("on {}", code.place()),
-                body: c.body.trim().into(),
-                at: c.created_at,
-                reply_to: c.in_reply_to_id.and_then(|id| by_id.get(&id).cloned()),
-                in_reply_to: c.in_reply_to_id.map(|id| id.to_string()),
-                code: Some(code),
-            });
+            out.push(c.comment(c.in_reply_to_id.and_then(|id| by_id.get(&id).cloned())));
         }
     }
     out.sort_by_key(|c| c.at);
     out
+}
+
+impl GhInline {
+    /// As assist shows it; `reply_to` is who wrote the comment it answers, and what.
+    fn comment(&self, reply_to: Option<(String, String)>) -> PrComment {
+        let code = self.code();
+        PrComment {
+            id: self.id.to_string(),
+            author: self.user.as_ref().map(|a| a.login.clone()).unwrap_or_else(|| "ghost".into()),
+            place: format!("on {}", code.place()),
+            body: self.body.trim().into(),
+            at: self.created_at,
+            reply_to,
+            in_reply_to: self.in_reply_to_id.map(|id| id.to_string()),
+            code: Some(code),
+        }
+    }
+}
+
+/// Posts `body` as a reply in the review thread on code that `thread` starts. Returns the
+/// reply as GitHub stored it.
+pub fn reply_in_thread(pr: &PrInfo, thread: &PrComment, body: &str) -> Result<PrComment> {
+    let Some(n) = pr.number else { bail!("this PR comes from a branch, not GitHub, so there is nowhere to reply") };
+    let id: u64 = thread.id.parse().map_err(|_| anyhow!("this comment isn't in a thread on code"))?;
+    let path = format!("repos/{{owner}}/{{repo}}/pulls/{n}/comments/{id}/replies");
+    let field = format!("body={body}");
+    let out = run("gh", &["api", "-X", "POST", &path, "-f", &field], &pr.repo_path)?;
+    let posted: GhInline = serde_json::from_str(&out)?;
+    Ok(posted.comment(Some((thread.author.clone(), thread.body.clone()))))
+}
+
+/// Posts `body` on the PR's conversation, quoting `answers` above it: GitHub has no
+/// replies there. Returns the comment as GitHub stored it.
+pub fn reply_in_conversation(pr: &PrInfo, answers: &PrComment, body: &str) -> Result<PrComment> {
+    let Some(n) = pr.number else { bail!("this PR comes from a branch, not GitHub, so there is nowhere to reply") };
+    let text = quote_reply(&answers.body, body);
+    let field = format!("body={text}");
+    let path = format!("repos/{{owner}}/{{repo}}/issues/{n}/comments");
+    let out = run("gh", &["api", "-X", "POST", &path, "-f", &field], &pr.repo_path)?;
+    let posted: GhIssueComment = serde_json::from_str(&out)?;
+    Ok(PrComment {
+        id: posted.node_id,
+        author: posted.user.map(|u| u.login).unwrap_or_else(|| "ghost".into()),
+        place: "commented".into(),
+        body: posted.body.trim().into(),
+        at: posted.created_at,
+        ..Default::default()
+    })
+}
+
+/// A comment on the conversation as the REST API gives it back.
+#[derive(Deserialize)]
+struct GhIssueComment {
+    #[serde(default)]
+    node_id: String,
+    user: Option<GhAuthor>,
+    #[serde(default)]
+    body: String,
+    created_at: Option<DateTime<Utc>>,
+}
+
+/// A reply that quotes what it answers, as GitHub's "Quote reply" writes it.
+pub fn quote_reply(answers: &str, reply: &str) -> String {
+    let quoted: Vec<String> =
+        answers.trim().lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {l}") }).collect();
+    format!("{}\n\n{}", quoted.join("\n"), reply.trim())
 }
 
 /// What the PR's author wrote besides the description, for Review Assist.
@@ -1474,6 +1530,31 @@ mod tests {
         );
         assert_eq!(threads[0].last_at().unwrap().to_rfc3339(), "2026-12-01T13:00:00+00:00");
         assert_eq!(threads[0].comments().count(), 4);
+    }
+
+    #[test]
+    fn a_reply_on_the_conversation_quotes_what_it_answers() {
+        assert_eq!(
+            quote_reply("Run the migration first.\n\nThen deploy.\n", " Done. "),
+            "> Run the migration first.\n>\n> Then deploy.\n\nDone."
+        );
+    }
+
+    #[test]
+    fn a_reply_posted_in_a_thread_joins_it() {
+        // What GitHub sends back for a reply.
+        let posted: GhInline = serde_json::from_str(
+            r#"{"id": 9, "in_reply_to_id": 1, "user": {"login": "me"}, "body": "Fixed in abc123.", "path": "a.rs",
+                "line": 3, "original_line": 3, "subject_type": "line", "diff_hunk": "@@ -1 +1 @@\n-a\n+b",
+                "created_at": "2026-12-02T10:00:00Z"}"#,
+        )
+        .unwrap();
+        let root = PrComment { id: "1".into(), author: "ann".into(), body: "Why?".into(), ..Default::default() };
+        let reply = posted.comment(Some(("ann".into(), "Why?".into())));
+        assert_eq!(reply.in_reply_to.as_deref(), Some("1"));
+        let t = threads(&[root, reply], &HashSet::new());
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].replies[0].body, "Fixed in abc123.");
     }
 
     #[test]

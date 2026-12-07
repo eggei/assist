@@ -2,13 +2,15 @@
 //! file, the lines and the code above its text, as GitHub does, with its replies under it.
 //! A resolved thread is folded to one line.
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffHunkSeparator};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::Workspace;
+use crate::app::{ReplyBox, Workspace};
 use crate::model::*;
 use crate::source::{PrComment, Thread};
 
@@ -39,18 +41,88 @@ impl Workspace {
         if t.resolved {
             col = col.child(self.fold_toggle(p, &key, t, &root, "▾", None, cx));
         }
+        let reply_box = self.reply_box(&key, &t.root.id);
+        // A bare approval has nothing to answer; a comment without an id can't be found again.
+        let can_reply =
+            reply_box.is_none() && !t.root.id.is_empty() && (t.root.code.is_some() || !t.root.body.is_empty());
+        let mut actions = Vec::new();
+        if can_reply {
+            let (k, id, name) = (key.clone(), t.root.id.clone(), format!("reply-{root}"));
+            actions.push(
+                div()
+                    .debug_selector(move || name)
+                    .child(
+                        Button::new(sid(format!("reply-{root}")))
+                            .label("Reply")
+                            .xsmall()
+                            .ghost()
+                            .tooltip(if t.root.code.is_some() {
+                                "Reply in this thread on GitHub"
+                            } else {
+                                "Reply on the PR's conversation, quoting this comment"
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_reply(&k, &id, window, cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
         col = col
             .children(self.render_comment_code(p, rec, &t.root, &root, window, cx))
-            .child(self.render_comment_text(p, rec, &t.root, &root, cx));
+            .child(self.render_comment_text(p, rec, &t.root, &root, actions, cx));
         if !t.replies.is_empty() {
             let mut replies = v_flex().gap_3().pl_3().border_l_2().border_color(p.border);
             // A reply always has an id: it's how it names the comment it answers.
             for r in &t.replies {
-                replies = replies.child(self.render_comment_text(p, rec, r, &tag(r, ix), cx));
+                replies = replies.child(self.render_comment_text(p, rec, r, &tag(r, ix), Vec::new(), cx));
             }
             col = col.child(replies);
         }
+        if let Some(b) = reply_box {
+            col = col.child(self.render_reply_box(p, &key, t, &root, b, cx));
+        }
         col.into_any_element()
+    }
+
+    /// The box under a thread to reply in: Enter posts, × closes it.
+    fn render_reply_box(
+        &self,
+        p: &Pal,
+        key: &str,
+        t: &Thread,
+        root: &str,
+        b: ReplyBox,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (k, id) = (key.to_string(), t.root.id.clone());
+        let note = if b.posting {
+            Some(div().text_color(p.muted).child("Posting…"))
+        } else if let Some(e) = &b.error {
+            Some(div().text_color(p.red).child(format!("Not posted: {}", short(e, 300))))
+        } else if t.root.code.is_none() {
+            Some(
+                div()
+                    .text_color(p.faint)
+                    .child("GitHub has no replies here: this goes on the conversation, quoting the comment."),
+            )
+        } else {
+            None
+        };
+        v_flex()
+            .gap_1()
+            .pl_3()
+            .child(
+                h_flex().gap_2().child(div().flex_1().child(Input::new(&b.input).small().disabled(b.posting))).child(
+                    Button::new(sid(format!("reply-close-{root}")))
+                        .label("×")
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Close")
+                        .disabled(b.posting)
+                        .on_click(cx.listener(move |this, _, _, cx| this.close_reply(&k, &id, cx))),
+                ),
+            )
+            .when_some(note, |d, n| d.child(n.text_xs()))
+            .into_any_element()
     }
 
     /// A resolved thread as one line: where it is, who started it and how it begins.
@@ -78,9 +150,10 @@ impl Workspace {
         summary: Option<String>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (k, id) = (key.to_string(), t.root.id.clone());
+        let (k, id, name) = (key.to_string(), t.root.id.clone(), format!("thread-fold-{root}"));
         h_flex()
             .id(sid(format!("thread-fold-{root}")))
+            .debug_selector(move || name)
             .gap_2()
             .px_1()
             .rounded(px(4.))
@@ -93,13 +166,15 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_thread(&k, &id, cx)))
     }
 
-    /// Who wrote a comment, where and when, and what it says.
+    /// Who wrote a comment, where and when, and what it says. `actions` go at the end of
+    /// the line that says who.
     fn render_comment_text(
         &mut self,
         p: &Pal,
         rec: &PrRecord,
         cm: &PrComment,
         tag: &str,
+        actions: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> Div {
         let body = (!cm.body.is_empty()).then(|| self.markdown_body(p, sid(format!("comment-{tag}")), &cm.body, cx));
@@ -117,7 +192,8 @@ impl Workspace {
                     .text_xs()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(cm.author.clone()))
                     .when(by_author, |d| d.child(div().text_color(p.faint).child("(author)")))
-                    .when(!meta.is_empty(), |d| d.child(div().text_color(p.muted).child(meta))),
+                    .when(!meta.is_empty(), |d| d.child(div().text_color(p.muted).child(meta)))
+                    .when(!actions.is_empty(), |d| d.child(div().flex_1()).children(actions)),
             )
             .when_some(body, |d, b| d.child(b))
     }
@@ -137,9 +213,11 @@ impl Workspace {
         let key = rec.info.key();
         let mono = cx.theme().mono_font_family.clone();
         let (k_jump, path, line) = (key.clone(), code.path.clone(), code.start.max(1));
+        let name = format!("comment-place-{tag}");
         // An outdated comment's lines are gone from the diff, so there's nowhere to jump to.
         let place = div()
             .id(sid(format!("comment-place-{tag}")))
+            .debug_selector(move || name)
             .min_w_0()
             .truncate()
             .font_family(mono)
@@ -155,8 +233,10 @@ impl Workspace {
         let snippet = self.comment_snippet(&key, cm, cx).map(|(state, lines)| {
             let rem = window.rem_size();
             let row = rem * (f32::from(cx.theme().mono_font_size) / 16.) * 1.6;
+            let name = format!("comment-code-{tag}");
             div()
                 .id(sid(format!("comment-code-{tag}")))
+                .debug_selector(move || name)
                 .w_full()
                 .h(row * (lines + 1) as f32 + px(2.))
                 .rounded(px(4.))
@@ -178,5 +258,131 @@ impl Workspace {
                 .children(snippet)
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+    use std::time::Instant;
+
+    use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+
+    use crate::app::{Tab, Workspace};
+    use crate::model::*;
+    use crate::source::{CodeRef, Conversation, PrComment};
+
+    fn texts(cx: &mut VisualTestContext) -> Vec<(String, f32, f32)> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .filter(|t| t.visible())
+                .map(|t| (t.text().to_string(), f32::from(t.bounds().origin.x), f32::from(t.bounds().origin.y)))
+                .collect()
+        })
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    fn at(hour: i64) -> Option<chrono::DateTime<chrono::Utc>> {
+        chrono::DateTime::from_timestamp(1_800_000_000 + hour * 3600, 0)
+    }
+
+    fn on_code(id: &str, author: &str, body: &str, path: &str, hour: i64) -> PrComment {
+        PrComment {
+            id: id.into(),
+            author: author.into(),
+            place: format!("on {path}:3"),
+            body: body.into(),
+            at: at(hour),
+            code: Some(CodeRef {
+                path: path.into(),
+                start: 3,
+                end: 3,
+                outdated: false,
+                hunk: "@@ -1,3 +1,3 @@\n a\n-b\n+let lock = Mutex::new(());\n d".into(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn threads_show_their_code_and_replies_and_fold_when_resolved(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        std::fs::create_dir_all(&home).unwrap();
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(size(px(1400.), px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let info = crate::actions::tests::info(9);
+        let key = info.key();
+        let conversation_comment = PrComment {
+            id: "IC_1".into(),
+            author: "bob".into(),
+            place: "commented".into(),
+            body: "LGTM overall".into(),
+            at: at(0),
+            ..Default::default()
+        };
+        let comments = vec![
+            conversation_comment,
+            on_code("1", "ann", "Why a lock here?", "src/a.rs", 1),
+            on_code("5", "ann", "Typo here", "src/b.rs", 2),
+            PrComment { in_reply_to: Some("1".into()), ..on_code("2", "someone", "Two writers.", "src/a.rs", 3) },
+        ];
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
+                ws.prs.insert(key.clone(), PrRecord::new(info));
+                let conv = Conversation { comments, resolved: HashSet::from(["5".to_string()]), ..Default::default() };
+                ws.conversations.insert(key.clone(), (Instant::now(), Ok(conv)));
+                ws.selected = Some(key.clone());
+                ws.tab = Tab::Overview;
+            })
+        });
+        draw(&mut cx);
+
+        let t = texts(&mut cx);
+        let y_of = |t: &[(String, f32, f32)], s: &str| t.iter().find(|(x, _, _)| x == s).map(|(_, _, y)| *y);
+        let top = |cx: &mut VisualTestContext, name: &'static str| cx.debug_bounds(name).map(|b| f32::from(b.origin.y));
+        let (question, answer) = (y_of(&t, "Why a lock here?").unwrap(), y_of(&t, "Two writers.").unwrap());
+        let (place, code) = (top(&mut cx, "comment-place-1").unwrap(), top(&mut cx, "comment-code-1").unwrap());
+        assert!(place < code && code < question, "the path and lines, then the code, then the comment");
+        assert!(top(&mut cx, "comment-code-2").is_none(), "a reply doesn't repeat the code");
+        assert!(question < answer, "the reply is under the comment it answers");
+        assert!(answer < y_of(&t, "LGTM overall").unwrap(), "the thread with the newest reply comes first");
+        assert!(y_of(&t, "Typo here").is_none(), "a resolved thread is folded");
+        assert!(top(&mut cx, "thread-fold-5").is_some());
+
+        // Reply opens a box under the thread.
+        assert!(top(&mut cx, "reply-2").is_none(), "replies go to the thread, not to a reply");
+        let reply = cx.debug_bounds("reply-1").expect("a Reply button");
+        cx.simulate_click(reply.center(), Modifiers::default());
+        draw(&mut cx);
+        assert!(ws.read_with(&cx, |ws, _| ws.reply_box(&key, "1").is_some()));
+        assert!(top(&mut cx, "reply-1").is_none(), "the box is open");
+
+        // A click on the folded line opens the resolved thread.
+        let fold = cx.debug_bounds("thread-fold-5").unwrap();
+        cx.simulate_click(fold.center(), Modifiers::default());
+        draw(&mut cx);
+        assert!(y_of(&texts(&mut cx), "Typo here").is_some());
     }
 }

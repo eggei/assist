@@ -34,7 +34,7 @@ pub use find::{
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use session::Asked;
-pub use threads::ThreadsUi;
+pub use threads::{ReplyBox, ThreadsUi};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
