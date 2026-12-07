@@ -13,6 +13,10 @@ pub(super) struct Pal {
     pub border: Hsla,
     pub fg: Hsla,
     pub muted: Hsla,
+    /// The third text level, below `muted`: counts, timestamps, separators.
+    pub faint: Hsla,
+    /// Near-white in dark mode, near-black in light mode. Only for gpui-kit's primary
+    /// buttons and a few state markers, never as decoration.
     pub accent: Hsla,
     pub red: Hsla,
     pub green: Hsla,
@@ -35,6 +39,7 @@ impl Pal {
             border: t.border,
             fg: t.foreground,
             muted: t.muted_foreground,
+            faint: t.muted_foreground.opacity(0.7),
             accent: t.primary,
             red: t.red,
             green: t.green,
@@ -67,26 +72,78 @@ pub(super) fn kind_color(p: &Pal, kind: ItemKind) -> Hsla {
         ItemKind::Issue => p.red,
         ItemKind::Risk => p.yellow,
         ItemKind::Question => p.blue,
-        ItemKind::Step => p.accent,
-        ItemKind::Note => p.muted,
+        // Steps and notes are not a state, so they get no color.
+        ItemKind::Step | ItemKind::Note => p.muted,
     }
 }
 
+/// The item kind as a word to show: "Issue", "Risk", "Question", "Step", "Note".
+pub(super) fn kind_word(kind: ItemKind) -> &'static str {
+    match kind {
+        ItemKind::Issue => "Issue",
+        ItemKind::Risk => "Risk",
+        ItemKind::Question => "Question",
+        ItemKind::Step => "Step",
+        ItemKind::Note => "Note",
+    }
+}
+
+/// A state as a short colored word, with no background and no padding. Show one only
+/// when the state isn't the default.
+pub(super) fn state(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div().flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(color).child(text.into())
+}
+
+/// A section heading. Callers pass sentence-case text.
+pub(super) fn heading(p: &Pal, text: impl Into<SharedString>) -> Div {
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(text.into())
+}
+
+/// One part of a [`meta_line`]: plain text, or text with its own color and weight.
+pub(super) enum Part {
+    Plain(String),
+    Marked(String, Hsla, FontWeight),
+}
+
+/// One line of parts joined with " · ", the separators in `faint`. It is a single run of
+/// text, so the line truncates as a whole. The parent sets the base color and size.
+pub(super) fn meta_line(p: &Pal, parts: Vec<Part>) -> StyledText {
+    let mut text = String::new();
+    let mut marks = Vec::new();
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            let start = text.len();
+            text.push_str(" · ");
+            marks.push((start..text.len(), HighlightStyle { color: Some(p.faint), ..Default::default() }));
+        }
+        match part {
+            Part::Plain(s) => text.push_str(&s),
+            Part::Marked(s, color, weight) => {
+                let start = text.len();
+                text.push_str(&s);
+                marks.push((
+                    start..text.len(),
+                    HighlightStyle { color: Some(color), font_weight: Some(weight), ..Default::default() },
+                ));
+            }
+        }
+    }
+    StyledText::new(text).with_highlights(marks)
+}
+
+/// A pill-shaped label. Kept only for the development-only prompt feedback feature
+/// (`feedback.rs` and the "guided" marker in the prompt editor), which is removed before
+/// release. Everything else shows state with [`state`].
 pub(super) fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
     div().px_1p5().rounded(px(3.)).text_xs().text_color(color).bg(color.opacity(0.12)).child(text.into())
 }
 
 pub(super) fn repo_header(p: &Pal, name: &str) -> Div {
-    div()
-        .px_3()
-        .pt_3()
-        .pb_1()
-        .text_xs()
-        .text_color(p.muted)
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(name.to_uppercase())
+    div().px_3().pt_3().pb_1().text_xs().text_color(p.muted).font_weight(FontWeight::SEMIBOLD).child(name.to_string())
 }
 
+/// The old small label. Kept only for the development-only prompt feedback feature
+/// (`feedback.rs`), which is removed before release. Everything else uses [`heading`].
 pub(super) fn section_label(p: &Pal, text: &'static str) -> Div {
     div().text_xs().text_color(p.muted).font_weight(FontWeight::SEMIBOLD).child(text)
 }

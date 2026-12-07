@@ -33,7 +33,7 @@ impl Workspace {
             v_flex().id("chat").track_scroll(&self.chat_scroll).flex_1().min_h_0().overflow_y_scroll().p_3().gap_3();
         if rec.chat.is_empty() {
             msgs = msgs.child(div().text_xs().text_color(p.muted).child(
-                "One session per PR. Questions from walkthrough items and from here all go to it. It answers from Review Assist's briefing and asks Review Assist when it needs to. It can also act on the PR: try \"approve with a short note\" or \"resolve W2\".",
+                "Ask anything about this PR. It can also act on it, for example “approve with a short note” or “resolve W2”.",
             ));
         }
         let scroll = self.chat_scroll.clone();
@@ -48,28 +48,26 @@ impl Workspace {
                         .gap_0p5()
                         .items_end()
                         .when_some(ctx, |d, c| d.child(div().text_xs().text_color(p.muted).child(c)))
-                        .child(
-                            div().max_w(px(330.)).px_2().py_1().rounded(px(6.)).bg(p.accent.opacity(0.18)).child(text),
-                        )
+                        .child(div().max_w(px(330.)).px_2().py_1().rounded(px(6.)).bg(p.elevated).child(text))
                 }
                 Role::Assistant => v_flex()
                     .gap_0p5()
                     .child(
                         h_flex()
-                            .child(div().flex_1().text_xs().text_color(p.muted).child(self.cfg.fast_label()))
+                            .child(div().flex_1().text_xs().text_color(p.muted).child("Assist"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
                     .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
+                // A different speaker: a thin rule on the left marks it.
                 Role::Assist => v_flex()
                     .gap_0p5()
-                    .p_2()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(p.yellow.opacity(0.4))
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(p.border)
                     .child(
                         h_flex()
-                            .child(div().flex_1().text_xs().text_color(p.yellow).child("Review Assist (escalation)"))
+                            .child(div().flex_1().text_xs().text_color(p.muted).child("Review Assist"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
                     .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
@@ -103,11 +101,7 @@ impl Workspace {
                     .gap_1()
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if a.status == ActionStatus::Failed {
-                        p.red.opacity(0.5)
-                    } else {
-                        p.yellow.opacity(0.5)
-                    })
+                    .border_color(if a.status == ActionStatus::Failed { p.red.opacity(0.5) } else { p.border })
                     .child(div().text_xs().text_color(p.muted).child(if a.status == ActionStatus::Failed {
                         "Action failed"
                     } else {
@@ -155,12 +149,7 @@ impl Workspace {
                     .justify_between()
                     .border_b_1()
                     .border_color(p.border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Review session"))
-                            .child(div().text_xs().text_color(p.muted).child(format!("{} · escalates to Review Assist", self.cfg.fast_label()))),
-                    )
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Review session"))
                     .when_some(resume, |d, cmd| {
                         let k = key.clone();
                         d.child(
@@ -170,7 +159,7 @@ impl Workspace {
                                     Button::new("open-claude-code")
                                         .label("Open in Claude Code")
                                         .xsmall()
-                                        .primary()
+                                        .outline()
                                         .tooltip("Continues this exact session in your terminal app, with your own skills, tools and permission prompts")
                                         .on_click(cx.listener(move |this, _, _, cx| this.open_in_claude_code(&k, cx))),
                                 )
@@ -199,7 +188,7 @@ impl Workspace {
                         d.child(
                             h_flex()
                                 .gap_2()
-                                .child(div().flex_1().text_xs().text_color(p.yellow).child(b))
+                                .child(div().flex_1().text_xs().text_color(p.muted).child(b))
                                 .child(
                                     Button::new("stop-chat")
                                         .label("Stop")

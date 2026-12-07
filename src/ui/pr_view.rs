@@ -57,20 +57,22 @@ impl Workspace {
             (Tab::Files, "Files"),
             (Tab::Review, "Review"),
         ];
-        let mut tab_bar = h_flex().h(px(34.)).px_2().gap_1().border_b_1().border_color(p.border).bg(p.panel);
-        for (tab, label) in tabs.into_iter().filter(|(t, _)| !(mine && *t == Tab::Review)) {
+        // No background: the header and the tabs read as one block above the content.
+        let mut tab_bar = h_flex().h(px(34.)).px_2().gap_1().border_b_1().border_color(p.border);
+        // Numbered to show the order of the flow.
+        for (n, (tab, label)) in tabs.into_iter().filter(|(t, _)| !(mine && *t == Tab::Review)).enumerate() {
             let active = self.tab == tab;
             let count = match tab {
                 Tab::Walkthrough => match rec.open_items() {
-                    0 => String::new(),
-                    n => format!(" {n}"),
+                    0 => None,
+                    n => Some(n.to_string()),
                 },
-                Tab::Files => self.diffs.get(&key).map(|d| format!(" {}", d.files.len())).unwrap_or_default(),
+                Tab::Files => self.diffs.get(&key).map(|d| d.files.len().to_string()),
                 Tab::Review => match rec.draft.comments.len() {
-                    0 => String::new(),
-                    n => format!(" {n}"),
+                    0 => None,
+                    n => Some(n.to_string()),
                 },
-                Tab::Overview => String::new(),
+                Tab::Overview => None,
             };
             let k = key.clone();
             tab_bar = tab_bar.child(
@@ -80,12 +82,16 @@ impl Workspace {
                     .h_full()
                     .flex()
                     .items_center()
+                    .gap_1p5()
                     .cursor_pointer()
                     .border_b_2()
-                    .border_color(if active { p.accent } else { gpui_kit::transparent_black() })
+                    .border_color(if active { p.fg } else { gpui_kit::transparent_black() })
                     .text_color(if active { p.fg } else { p.muted })
+                    .when(active, |d| d.font_weight(FontWeight::MEDIUM))
                     .hover(|s| s.text_color(p.fg))
-                    .child(format!("{label}{count}"))
+                    .child(div().text_color(p.faint).child((n + 1).to_string()))
+                    .child(label)
+                    .children(count.map(|c| div().text_color(p.faint).child(c)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = tab;
                         if tab == Tab::Files {
@@ -146,7 +152,8 @@ impl Workspace {
                         Button::new("review")
                             .label(review_label)
                             .small()
-                            .when(rec.review.is_none(), |b| b.primary())
+                            // Outline, not primary: each tab's own main action is the one primary.
+                            .when(rec.review.is_none(), |b| b.outline())
                             .when(rec.review.is_some(), |b| b.ghost())
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k1, cx))),
@@ -163,39 +170,14 @@ impl Workspace {
                     .when_some(url, |d, url| {
                         d.child(
                             Button::new("open")
-                                .label("GitHub ↗")
+                                .label("Open on GitHub ↗")
                                 .small()
                                 .ghost()
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                     }),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .child(format!("{} → {}", rec.info.branch, rec.info.base))
-                    .child("·")
-                    .child(rec.info.author.clone())
-                    .child("·")
-                    .child(format!("head {}", &rec.info.head_sha[..rec.info.head_sha.len().min(7)]))
-                    .child("·")
-                    .child(match rec.info.source {
-                        SourceKind::Gh => "GitHub",
-                        SourceKind::Git => "branch (git only)",
-                    })
-                    .when_some(rec.info.remote_status(), |d, s| {
-                        let c = match rec.info.my_review {
-                            Some(MyReview::Approved) => p.green,
-                            Some(MyReview::ChangesRequested) => p.red,
-                            _ => p.muted,
-                        };
-                        d.child(chip(s, c))
-                    })
-                    .when_some(rec.info.stack.as_ref(), |d, s| d.child(chip(s.describe(), p.accent)))
-                    .when(rec.is_stale(), |d| d.child(chip("reviewed an older head", p.yellow))),
-            )
+            .child(div().text_xs().text_color(p.muted).truncate().child(meta_line(p, header_meta(p, rec))))
             .when(rec.status == ReviewStatus::Failed, |d| {
                 d.child(
                     div()
@@ -205,10 +187,7 @@ impl Workspace {
                 )
             })
             .when(rec.status == ReviewStatus::Reviewing, |d| {
-                d.child(div().text_xs().text_color(p.yellow).child(format!(
-                    "Review Assist ({}) is reviewing this PR in a worktree. This usually takes a few minutes.",
-                    self.cfg.assist_model
-                )))
+                d.child(div().text_xs().text_color(p.muted).child("Reviewing. This usually takes a few minutes."))
             })
     }
 
@@ -220,30 +199,21 @@ impl Workspace {
         notes: &[String],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut col = v_flex()
-            .gap_2()
-            .p_3()
-            .rounded(px(6.))
-            .border_l_2()
-            .border_color(p.yellow)
-            .bg(p.yellow.opacity(0.08))
-            .child(
-                h_flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.yellow)
-                            .child("FROM THE AUTHOR"),
-                    )
-                    .child(self.feedback_button(p, key, Block::AuthorNotes, cx)),
-            );
+        // A quote: a thin rule on the left, in the author's words.
+        let mut quote = v_flex().gap_2().pl(px(12.)).border_l_2().border_color(p.border);
         let scroll = self.finder.overview_scroll.clone();
         for (i, n) in notes.iter().enumerate() {
-            col = col.child(self.md_view(p, Pane::Main, &scroll, sid(format!("author-note-{i}")), n, cx));
+            quote = quote.child(self.md_view(p, Pane::Main, &scroll, sid(format!("author-note-{i}")), n, cx));
         }
-        col
+        v_flex()
+            .gap_2()
+            .child(h_flex().child(heading(p, "From the author").flex_1()).child(self.feedback_button(
+                p,
+                key,
+                Block::AuthorNotes,
+                cx,
+            )))
+            .child(quote)
     }
 
     /// The first thing you see of a reviewed PR, meant to be read in under a minute:
@@ -258,8 +228,9 @@ impl Workspace {
     ) -> impl IntoElement {
         let key = rec.info.key();
         let scroll = self.finder.overview_scroll.clone();
-        let mut col = v_flex().id("overview").track_scroll(&scroll).size_full().overflow_y_scroll().p_4().gap_4();
-        let card = || v_flex().gap_2().p_4().rounded(px(6.)).border_1().border_color(p.border);
+        // The sections, in a column narrow enough to read; space separates them, not boxes.
+        let mut col = v_flex().w_full().max_w(px(720.)).gap_6();
+        let pane = |col| div().id("overview").track_scroll(&scroll).size_full().overflow_y_scroll().p_4().child(col);
         // On your own PR: where it stands and what changed since you last looked. On a PR you
         // reviewed: what others said since.
         if let Some(status) = self.render_own_status(p, rec, cx) {
@@ -269,56 +240,46 @@ impl Workspace {
             // Before a review: the author's own description and the conversation so far.
             let k = key.clone();
             let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
+            // One primary button per screen: your own PR's news may already have it.
+            let own_primary = Workspace::own_status_has_primary(rec);
             col = col.child(
-                card().child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_1().text_color(p.muted).child(format!(
-                            "Not reviewed yet. Review Assist ({}) reads the PR in a local worktree, \
-                                 describes what it really does and walks you through what needs a look.",
-                            self.cfg.assist_model
-                        )))
-                        .child(
-                            Button::new("review-big")
-                                .label(if busy { "Reviewing…" } else { "Review this PR" })
-                                .primary()
-                                .small()
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k, cx))),
-                        ),
+                v_flex().gap_2().items_start().child(div().text_color(p.muted).child("Not reviewed yet.")).child(
+                    Button::new("review-big")
+                        .label(if busy { "Reviewing…" } else { "Review this PR" })
+                        .when(!own_primary, |b| b.primary())
+                        .when(own_primary, |b| b.outline())
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k, cx))),
                 ),
             );
             let body = rec.info.body.trim();
-            col = col.child(card().child(section_label(p, "DESCRIPTION")).child(if body.is_empty() {
+            col = col.child(v_flex().gap_2().child(heading(p, "Description")).child(if body.is_empty() {
                 div().text_color(p.muted).child("The author left no description.").into_any_element()
             } else {
                 self.markdown_body(p, "pr-body".into(), body, cx)
             }));
-            return col.child(self.render_conversation(p, rec, cx));
+            return pane(col.child(self.render_conversation(p, rec, cx)));
         };
 
         // Verdict, numbers, and the way in.
         let open =
             |kind: ItemKind| r.walkthrough.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
-        let mut stats = h_flex().gap_3().text_xs().text_color(p.muted);
+        let mut stats = Vec::new();
         for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
             let n = open(kind);
             if n > 0 {
-                stats = stats.child(
-                    h_flex()
-                        .gap_1()
-                        .child(div().size(px(7.)).rounded_full().bg(kind_color(p, kind)))
-                        .child(format!("{n} {word}{}", if n == 1 { "" } else { "s" })),
-                );
+                let text = format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+                stats.push(Part::Marked(text, kind_color(p, kind), FontWeight::MEDIUM));
             }
         }
         if let Some(d) = self.diffs.get(&key) {
             let (adds, dels) = d.files.iter().fold((0, 0), |(a, b), f| (a + f.additions, b + f.deletions));
-            stats = stats.child(format!(
-                "{} file{} · +{adds} −{dels}",
+            stats.push(Part::Plain(format!(
+                "{} file{}, +{adds} −{dels}",
                 d.files.len(),
                 if d.files.len() == 1 { "" } else { "s" }
-            ));
+            )));
         }
         let open_items = rec.open_items();
         let steps = r.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
@@ -336,21 +297,25 @@ impl Workspace {
             key.clone(),
         );
         col = col.child(
-            card()
-                .child(h_flex().child(div().flex_1().child(section_label(p, "VERDICT"))).child(self.feedback_button(
-                    p,
-                    &key,
-                    Block::Verdict,
-                    cx,
-                )))
+            v_flex()
+                .gap_2()
                 .child(
-                    div()
-                        .debug_selector(|| "verdict-text".into())
-                        .text_base()
-                        .line_height(relative(1.5))
-                        .child(self.find_sel(p, Pane::Main, &scroll, "verdict".into(), r.overall.clone())),
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .debug_selector(|| "verdict-text".into())
+                                .flex_1()
+                                .min_w_0()
+                                .text_base()
+                                .line_height(relative(1.5))
+                                .text_color(p.fg)
+                                .child(self.find_sel(p, Pane::Main, &scroll, "verdict".into(), r.overall.clone())),
+                        )
+                        .child(self.feedback_button(p, &key, Block::Verdict, cx)),
                 )
-                .child(stats)
+                .when(!stats.is_empty(), |d| d.child(div().text_xs().text_color(p.muted).child(meta_line(p, stats))))
                 .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
                     cx.listener(move |this, _, _, cx| {
                         if nothing {
@@ -364,6 +329,8 @@ impl Workspace {
                 ))),
         );
         col = col.children(self.feedback_card(p, &key, &Block::Verdict, cx));
+        // The verdict above, the rest below.
+        col = col.child(div().w_full().h(px(1.)).bg(p.border));
         if !r.author_notes.is_empty() {
             col = col.child(self.render_author_notes(p, &key, &r.author_notes, cx));
             col = col.children(self.feedback_card(p, &key, &Block::AuthorNotes, cx));
@@ -371,12 +338,14 @@ impl Workspace {
 
         // What the PR really does.
         col = col.child(
-            card()
-                .child(
-                    h_flex()
-                        .child(div().flex_1().child(section_label(p, "WHAT THIS PR DOES")))
-                        .child(self.feedback_button(p, &key, Block::Description, cx)),
-                )
+            v_flex()
+                .gap_2()
+                .child(h_flex().child(heading(p, "What this PR does").flex_1()).child(self.feedback_button(
+                    p,
+                    &key,
+                    Block::Description,
+                    cx,
+                )))
                 .when(r.title.trim() != rec.info.title.trim(), |d| {
                     d.child(
                         div()
@@ -402,9 +371,9 @@ impl Workspace {
                         .text_color(p.muted)
                         .hover(|s| s.text_color(p.fg))
                         .child(if self.show_briefing {
-                            "▾ BRIEFING FOR THE REVIEW SESSION"
+                            "▾ Briefing for the review session"
                         } else {
-                            "▸ BRIEFING FOR THE REVIEW SESSION"
+                            "▸ Briefing for the review session"
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_briefing = !this.show_briefing;
@@ -431,7 +400,7 @@ impl Workspace {
         );
 
         if !rec.actions.is_empty() {
-            let mut log = v_flex().gap_1().child(section_label(p, "ACTIVITY"));
+            let mut log = v_flex().gap_1().child(heading(p, "Activity").mb_1());
             for a in rec.actions.iter().rev().take(30) {
                 let (txt, c) = match a.status {
                     ActionStatus::Pending => ("pending", p.yellow),
@@ -443,10 +412,10 @@ impl Workspace {
                     h_flex()
                         .gap_2()
                         .text_xs()
-                        .child(chip(txt, c))
+                        .child(state(txt, c))
                         .child(
                             div()
-                                .text_color(p.muted)
+                                .text_color(p.faint)
                                 .child(a.at.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string()),
                         )
                         .child(div().flex_1().min_w_0().truncate().child(sel(format!("act-{}", a.id), a.describe())))
@@ -458,12 +427,14 @@ impl Workspace {
             col = col.child(log);
         }
 
-        col.child(div().text_xs().text_color(p.muted).child(format!(
-            "Reviewed head {} on {} · review cost ${:.2}",
-            &r.head_sha[..r.head_sha.len().min(7)],
-            r.created_at.with_timezone(&chrono::Local).format("%b %d %H:%M"),
-            r.cost_usd
-        )))
+        pane(
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(p.faint)
+                    .child(format!("Reviewed {}", r.created_at.with_timezone(&chrono::Local).format("%b %d %H:%M"))),
+            ),
+        )
     }
 
     /// Everyone's comments on the PR, newest first: the conversation, reviews and inline comments.
@@ -475,14 +446,14 @@ impl Workspace {
         let mut col = v_flex().gap_2();
         let loaded = self.conversations.get(&key).map(|(_, c)| c.clone());
         let count = match &loaded {
-            Some(Ok(c)) if !c.comments.is_empty() => format!(" · {}", c.comments.len()),
+            Some(Ok(c)) if !c.comments.is_empty() => c.comments.len().to_string(),
             _ => String::new(),
         };
         col = col.child(
             h_flex()
                 .gap_2()
-                .child(section_label(p, "CONVERSATION"))
-                .child(div().text_xs().text_color(p.muted).child(count))
+                .child(heading(p, "Conversation"))
+                .child(div().text_xs().text_color(p.faint).child(count))
                 .when(self.conversation_loading(&key), |d| {
                     d.child(div().text_xs().text_color(p.muted).child("updating…"))
                 }),
@@ -505,7 +476,8 @@ impl Workspace {
                         .at
                         .map(|t| t.with_timezone(&chrono::Local).format(" · %b %d %H:%M").to_string())
                         .unwrap_or_default();
-                    let author_color = if cm.author.eq_ignore_ascii_case(&rec.info.author) { p.yellow } else { p.fg };
+                    // Color means state, so the PR's author is marked with a word instead.
+                    let by_author = cm.author.eq_ignore_ascii_case(&rec.info.author);
                     col = col.child(
                         v_flex()
                             .gap_1()
@@ -520,9 +492,10 @@ impl Workspace {
                                     .child(
                                         div()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(author_color)
+                                            .text_color(p.fg)
                                             .child(cm.author.clone()),
                                     )
+                                    .when(by_author, |d| d.child(div().text_color(p.faint).child("(author)")))
                                     .child(div().text_color(p.muted).child(format!("{}{when}", cm.place))),
                             )
                             .when_some(body, |d, b| d.child(b)),
@@ -549,7 +522,7 @@ impl Workspace {
         };
         let files = self.diffs.get(&key).map(|d| d.files.clone());
         let mut col =
-            v_flex().id("walk").track_scroll(&self.finder.walk_scroll).size_full().overflow_y_scroll().p_4().gap_3();
+            v_flex().id("walk").track_scroll(&self.finder.walk_scroll).size_full().overflow_y_scroll().p_4().gap_4();
         // Just after an item was handled, bring the next open one to the top, once.
         // Child 0 is the summary line, so item `ix` is child `ix + 1`.
         if let Some((k, handled)) = self.handled_now.take()
@@ -575,7 +548,7 @@ impl Workspace {
                 .text_xs()
                 .text_color(p.muted)
                 .child(format!("{summary} · in the order the change runs, not file order"))
-                .when(rec.is_stale(), |d| d.child(chip("new commits since this review", p.yellow))),
+                .when(rec.is_stale(), |d| d.child(state("new commits since this review", p.yellow))),
         );
         if total == 0 {
             col = col.child(div().text_color(p.muted).child("Nothing needs a look. See Overview for the summary."));
@@ -602,26 +575,36 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let expand = format!("{key}|{}", item.id);
-        h_flex()
+        item_frame(p, ix)
             .id(sid(format!("item-{}", item.id)))
-            .gap_2()
-            .px_3()
-            .py_1p5()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(p.border)
-            .bg(p.panel)
             .cursor_pointer()
-            .hover(|s| s.bg(p.hover))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.expanded_items.insert(expand.clone());
                 cx.notify();
             }))
-            .child(div().text_xs().text_color(p.muted).child(format!("{}", ix + 1)))
-            .child(chip(item.kind.label(), kind_color(p, item.kind)).opacity(0.55))
-            .child(div().flex_1().min_w_0().truncate().text_color(p.muted).line_through().child(item.title.clone()))
-            .children(status_chip(p, item))
-            .child(div().text_xs().text_color(p.muted).child("▸"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    // Lines up with an open item's text, which sits after its 2 px rule.
+                    .ml(px(2.))
+                    .px_3()
+                    .py_1p5()
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(p.hover))
+                    .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
+                    .child(state(kind_word(item.kind), kind_color(p, item.kind)).opacity(0.55))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(p.muted)
+                            .line_through()
+                            .child(item.title.clone()),
+                    )
+                    .children(status_word(p, item))
+                    .child(div().text_xs().text_color(p.muted).child("▸")),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -730,25 +713,21 @@ impl Workspace {
         let fold = format!("{key}|{}", item.id);
         let item_id = item.id.clone();
         let focused = self.focused_item.as_deref() == Some(item.id.as_str());
+        let mono = cx.theme().mono_font_family.clone();
 
-        v_flex()
-            .id(sid(format!("item-{}", item.id)))
+        // No card: a divider above, and a 2 px rule on the left that marks the focused item
+        // (transparent on the others, so the text doesn't shift).
+        let body = v_flex()
             .gap_2()
-            .p_3()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if focused { p.accent } else { p.border })
-            .bg(p.panel)
+            .pl_3()
+            .border_l_2()
+            .border_color(if focused { p.fg } else { gpui_kit::transparent_black() })
             .when(done, |d| d.opacity(0.55))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.focused_item = Some(item_id.clone());
-                cx.notify();
-            }))
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().text_xs().text_color(p.muted).child(format!("{}", ix + 1)))
-                    .child(chip(item.kind.label(), kc))
+                    .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
+                    .child(state(kind_word(item.kind), kc))
                     .child(
                         div()
                             .flex_1()
@@ -757,11 +736,11 @@ impl Workspace {
                             .when(done, |d| d.line_through())
                             .child(title),
                     )
-                    .when(off_diff, |d| d.child(chip("not in the diff", p.yellow)))
-                    .children(status_chip(p, item))
+                    .when(off_diff, |d| d.child(state("not in the diff", p.yellow)))
+                    .children(status_word(p, item))
                     .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx)),
             )
-            .child(div().child(detail))
+            .child(div().max_w(px(720.)).child(detail))
             .children(self.feedback_card(p, key, &Block::Item(item.id.clone()), cx))
             .child(
                 h_flex()
@@ -770,19 +749,16 @@ impl Workspace {
                     .child(
                         div()
                             .id(sid(format!("jump-{}", item.id)))
+                            .flex_none()
                             .cursor_pointer()
-                            .text_color(p.accent)
-                            .hover(|s| s.underline())
-                            .child(format!("{}:{}  ↗ jump to file", item.file, item.line_start))
+                            .font_family(mono)
+                            .text_color(p.muted)
+                            .hover(|s| s.text_color(p.fg).underline())
+                            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Jump to file").build(window, cx))
+                            .child(format!("{}:{} ↗", item.file, item.line_start))
                             .on_click(cx.listener(move |this, _, _, cx| this.jump_to(&k_jump, &file, line, cx))),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(p.muted)
-                            .truncate()
-                            .child(why),
-                    ),
+                    .child(div().flex_1().min_w_0().text_color(p.faint).truncate().child(why)),
             )
             .child(code)
             .children(
@@ -812,7 +788,7 @@ impl Workspace {
                                 }
                             }))
                     })
-                    .when(busy_here, |d| d.child(div().text_xs().text_color(p.yellow).child("thinking…")))
+                    .when(busy_here, |d| d.child(div().text_xs().text_color(p.muted).child("thinking…")))
                     .when(!done, |d| {
                         d.child(
                             Button::new(sid(format!("res-{}", item.id)))
@@ -848,7 +824,15 @@ impl Workspace {
                             ),
                         )
                     }),
-            )
+            );
+
+        item_frame(p, ix)
+            .id(sid(format!("item-{}", item.id)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.focused_item = Some(item_id.clone());
+                cx.notify();
+            }))
+            .child(body)
     }
 
     pub(super) fn render_files(&mut self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> AnyElement {
@@ -924,8 +908,8 @@ impl Workspace {
                                     .text_color(p.muted),
                             )
                             .child(div().flex_1().min_w_0().truncate().child(label))
-                            .when(has_selected, |d| d.child(div().size(px(6.)).rounded_full().bg(p.accent)))
-                            .when(n > 0, |d| d.child(chip(n.to_string(), p.blue))),
+                            .when(has_selected, |d| d.child(div().size(px(6.)).rounded_full().bg(p.fg)))
+                            .when(n > 0, |d| d.child(div().text_color(p.faint).child(n.to_string()))),
                     );
                 }
                 file_tree::RowKind::File { index, name } => {
@@ -947,7 +931,7 @@ impl Workspace {
                             .child(tree_slot())
                             .child(Icon::new(IconName::File).size_3p5().flex_none().text_color(p.muted))
                             .child(div().flex_1().min_w_0().truncate().child(name))
-                            .when(n > 0, |d| d.child(chip(n.to_string(), p.blue)))
+                            .when(n > 0, |d| d.child(div().text_color(p.faint).child(n.to_string())))
                             .child(div().text_color(p.green).child(format!("+{}", f.additions)))
                             .child(div().text_color(p.red).child(format!("-{}", f.deletions))),
                     );
@@ -1015,11 +999,17 @@ impl Workspace {
                             .border_color(kind_color(&pal, it.kind))
                             .bg(pal.elevated)
                             .child(
-                                h_flex().gap_2().child(chip(it.id.clone(), kind_color(&pal, it.kind))).child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(sel(format!("ann-title-{}", it.id), it.title.clone())),
-                                ),
+                                h_flex()
+                                    .gap_2()
+                                    .child(super::theme::state(
+                                        format!("{} {}", kind_word(it.kind), it.id),
+                                        kind_color(&pal, it.kind),
+                                    ))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(sel(format!("ann-title-{}", it.id), it.title.clone())),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1072,13 +1062,43 @@ impl Workspace {
     }
 }
 
-/// How a handled item was handled; None while it is open.
-fn status_chip(p: &Pal, item: &WalkItem) -> Option<Div> {
+/// How a handled item was handled, as a muted word; None while it is open.
+fn status_word(p: &Pal, item: &WalkItem) -> Option<Div> {
     match item.status {
         ItemStatus::Open => None,
-        ItemStatus::Resolved => Some(chip(if item.kind.is_finding() { "resolved" } else { "seen" }, p.green)),
-        ItemStatus::Dismissed => Some(chip("dismissed", p.muted)),
+        ItemStatus::Resolved => Some(state(if item.kind.is_finding() { "resolved" } else { "seen" }, p.muted)),
+        ItemStatus::Dismissed => Some(state("dismissed", p.muted)),
     }
+}
+
+/// One walkthrough item's place in the list: a divider above every item but the first.
+/// It is a direct child of the scrolling column, so item `ix` stays child `ix + 1`.
+fn item_frame(p: &Pal, ix: usize) -> Div {
+    v_flex().when(ix > 0, |d| d.pt_4().border_t_1().border_color(p.border))
+}
+
+/// The PR header's meta line: who wants to merge what, then the stack and where the
+/// review stands. Only states that aren't the default get color.
+fn header_meta(p: &Pal, rec: &PrRecord) -> Vec<Part> {
+    let mut parts =
+        vec![Part::Plain(format!("{} wants to merge {} into {}", rec.info.author, rec.info.branch, rec.info.base))];
+    if rec.info.source == SourceKind::Git {
+        parts.push(Part::Plain("branch (git only)".into()));
+    }
+    if let Some(s) = rec.info.stack.as_ref() {
+        parts.push(Part::Plain(s.describe()));
+    }
+    if let Some(s) = rec.info.remote_status() {
+        parts.push(match rec.info.my_review {
+            Some(MyReview::Approved) => Part::Marked(s.into(), p.green, FontWeight::MEDIUM),
+            Some(MyReview::ChangesRequested) => Part::Marked(s.into(), p.red, FontWeight::MEDIUM),
+            _ => Part::Plain(s.into()),
+        });
+    }
+    if rec.is_stale() {
+        parts.push(Part::Marked("reviewed an older head".into(), p.yellow, FontWeight::MEDIUM));
+    }
+    parts
 }
 
 /// Width of the chevron slot, and of each level of indent in the file tree.
