@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -73,35 +74,25 @@ impl Workspace {
         }
         if !folded.is_empty() {
             let open = self.show_approved;
-            list = list.child(
-                h_flex()
-                    .id("toggle-approved")
-                    .mt_3()
-                    .mx_1()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.muted)
-                    .hover(|s| s.bg(p.hover).text_color(p.fg))
-                    .child(if open { "▾" } else { "▸" })
-                    .child(fold_label)
-                    .child(div().text_color(p.faint).child(folded.iter().map(Vec::len).sum::<usize>().to_string()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_approved = !this.show_approved;
-                        cx.notify();
-                    })),
-            );
-            // Folded, the section still shows the PR you're looking at, with the rest of its stack.
-            let selected = self.selected.clone();
-            let shown: Vec<Vec<PrRecord>> = folded
-                .into_iter()
-                .filter(|g| open || g.iter().any(|r| selected.as_deref() == Some(r.info.key().as_str())))
-                .collect();
-            list = self.render_groups(p, list, &shown, cx);
+            list = list.child(fold_toggle(p, "toggle-approved", open, fold_label, &folded).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.show_approved = !this.show_approved;
+                    cx.notify();
+                },
+            )));
+            list = self.render_groups(p, list, &self.unfolded(folded, open), cx);
+        }
+        // PRs you hid wait at the very bottom, folded, until you bring them back.
+        let hidden = crate::sync::stack_groups(self.hidden_visible().cloned().collect());
+        if !hidden.is_empty() {
+            let open = self.show_hidden;
+            list = list.child(fold_toggle(p, "toggle-hidden", open, "Hidden", &hidden).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.show_hidden = !this.show_hidden;
+                    cx.notify();
+                },
+            )));
+            list = self.render_groups(p, list, &self.unfolded(hidden, open), cx);
         }
         if self.cfg.repos.is_empty() {
             list = list.child(
@@ -139,6 +130,13 @@ impl Workspace {
             .child(list)
     }
 
+    /// What a folding section shows: everything when open. Folded, it still shows the PR
+    /// you're looking at, with the rest of its stack.
+    fn unfolded(&self, groups: Vec<Vec<PrRecord>>, open: bool) -> Vec<Vec<PrRecord>> {
+        let selected = self.selected.as_deref();
+        groups.into_iter().filter(|g| open || g.iter().any(|r| selected == Some(r.info.key().as_str()))).collect()
+    }
+
     /// Groups of PRs in list order, each repo's under its name when every project is shown.
     fn render_groups(
         &self,
@@ -163,7 +161,7 @@ impl Workspace {
     /// "Asks you" (the default), "Mine" or "Other". Other is fetched when switched on; your
     /// own PRs are polled whichever list is shown, so Mine counts those that need you.
     pub(super) fn render_mode_toggle(&self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = |r: &&PrRecord| !r.closed && self.in_active_repo(r);
+        let shown = |r: &&PrRecord| !r.closed && self.in_active_repo(r) && !self.is_hidden(r);
         let asking = self
             .prs
             .values()
@@ -307,8 +305,34 @@ impl Workspace {
                     this.request_review(&k_review, cx);
                 }))
         });
+        // Hide or bring back the PR: a quiet word on the row while the pointer is over it,
+        // and the same in the row's right-click menu.
+        let hidden = self.is_hidden(rec);
+        let hide_label = if hidden { "Unhide" } else { "Hide" };
+        let group = sid(format!("row-{key}"));
+        let k_hide = key.clone();
+        let hide = div()
+            .id(sid(format!("hide-{key}")))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("hide-{key}")
+            })
+            .flex_none()
+            .text_xs()
+            .text_color(p.faint)
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .hover(|s| s.text_color(p.fg))
+            .child(hide_label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_hidden(&k_hide, !hidden, cx);
+            }));
+        let ws = cx.entity().downgrade();
+        let k_menu = key.clone();
         v_flex()
             .id(sid(format!("row-{key}")))
+            .group(group)
             .when(!in_stack, |d| d.mx_1())
             .rounded(px(4.))
             .px_2()
@@ -331,11 +355,18 @@ impl Workspace {
                             .truncate()
                             .when(rec.unseen, |d| d.font_weight(FontWeight::BOLD))
                             .child(rec.info.title.clone()),
-                    ),
+                    )
+                    .child(hide),
             )
             .children(news)
             .children(review_button.map(|b| h_flex().child(b)))
             .child(div().text_xs().text_color(p.muted).truncate().child(meta_line(p, meta)))
+            .context_menu(move |menu, _, _| {
+                let (ws, key) = (ws.clone(), k_menu.clone());
+                menu.item(PopupMenuItem::new(hide_label).on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |this, cx| this.set_hidden(&key, !hidden, cx));
+                }))
+            })
     }
 }
 
@@ -351,6 +382,27 @@ fn review_state(p: &Pal, rec: &PrRecord, status: ReviewStatus) -> Part {
             open => Part::Marked(format!("{open} to look at"), p.fg, FontWeight::MEDIUM),
         },
     }
+}
+
+/// The line that folds a section of the list (Reviewed, Approved, Hidden) open or shut,
+/// with how many PRs it holds.
+fn fold_toggle(p: &Pal, id: &'static str, open: bool, label: &'static str, groups: &[Vec<PrRecord>]) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .mt_3()
+        .mx_1()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.muted)
+        .hover(|s| s.bg(p.hover).text_color(p.fg))
+        .child(if open { "▾" } else { "▸" })
+        .child(label)
+        .child(div().text_color(p.faint).child(groups.iter().map(Vec::len).sum::<usize>().to_string()))
 }
 
 /// A heading that splits the list, like the Reviewed toggle but fixed, with an optional count.

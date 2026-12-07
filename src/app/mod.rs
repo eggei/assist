@@ -92,6 +92,8 @@ pub struct Workspace {
     pub list_mode: ListMode,
     /// The sidebar's section of approved PRs is unfolded.
     pub show_approved: bool,
+    /// The sidebar's section of hidden PRs is unfolded.
+    pub show_hidden: bool,
     /// Whether the last poll could use gh.
     pub gh_ok: bool,
     /// A poll was asked for while one was running.
@@ -321,6 +323,7 @@ impl Workspace {
             gone_checking: HashSet::new(),
             list_mode: ListMode::Asks,
             show_approved: false,
+            show_hidden: false,
             gh_ok: true,
             repoll: false,
             last_sweep: None,
@@ -573,11 +576,11 @@ impl Workspace {
     }
 
     /// What the notch shows, across every project: PRs waiting for your review (counted the
-    /// way "Asks you" counts them) and your own open PRs.
+    /// way "Asks you" counts them) and your own open PRs. Hidden PRs don't count.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn notch_counts(&self) -> NotchCounts {
         let mut counts = NotchCounts::default();
-        for r in self.prs.values().filter(|r| !r.closed) {
+        for r in self.prs.values().filter(|r| !r.closed && !self.is_hidden(r)) {
             if Self::is_mine(r) {
                 counts.mine += 1;
             } else if Self::is_asking(r) && !r.is_quiet_reviewed() {
@@ -604,14 +607,42 @@ impl Workspace {
     }
 
     /// The PRs the sidebar shows in the current mode. The PR you're looking at stays
-    /// while you look at it, even if a poll drops it from the list.
+    /// while you look at it, even if a poll drops it from the list. Hidden PRs aren't here
+    /// (see [`Self::hidden_visible`]).
     pub fn visible(&self) -> impl Iterator<Item = &PrRecord> {
+        self.in_list(false)
+    }
+
+    /// The current mode's hidden PRs, for the sidebar's folded "Hidden" section.
+    pub fn hidden_visible(&self) -> impl Iterator<Item = &PrRecord> {
+        self.in_list(true)
+    }
+
+    fn in_list(&self, hidden: bool) -> impl Iterator<Item = &PrRecord> {
         self.prs
             .iter()
             .filter(move |(k, r)| {
-                !r.closed && self.in_active_repo(r) && (self.listed(r) || self.selected.as_ref() == Some(*k))
+                !r.closed
+                    && self.is_hidden(r) == hidden
+                    && self.in_active_repo(r)
+                    && (self.listed(r) || self.selected.as_ref() == Some(*k))
             })
             .map(|(_, r)| r)
+    }
+
+    /// Hidden from the PR list by you.
+    pub fn is_hidden(&self, rec: &PrRecord) -> bool {
+        self.cfg.hidden_prs.contains(&rec.info.key())
+    }
+
+    /// Hides a PR from the list, or brings it back. Saved right away; the notch follows.
+    pub fn set_hidden(&mut self, key: &str, hidden: bool, cx: &mut Context<Self>) {
+        let changed =
+            if hidden { self.cfg.hidden_prs.insert(key.to_string()) } else { self.cfg.hidden_prs.remove(key) };
+        if changed {
+            self.save_config();
+        }
+        cx.notify();
     }
 
     pub fn poll(&mut self, cx: &mut Context<Self>) {
@@ -766,6 +797,10 @@ impl Workspace {
                     match state {
                         Ok(source::Gone::Merged) => {
                             this.forget(&key);
+                            // A merged PR never comes back, so there's nothing left to hide.
+                            if this.cfg.hidden_prs.remove(&key) {
+                                this.save_config();
+                            }
                             cleaned.push(label);
                             notes.extend(problems);
                         }
@@ -1100,6 +1135,67 @@ mod list_tests {
             (ws.selected.clone(), ws.visible().map(|r| r.info.number.unwrap()).collect::<Vec<_>>())
         });
         assert_eq!((selected, shown), (None, vec![92]));
+    }
+
+    /// Hiding a PR moves it out of its list into the Hidden section, and out of the notch's
+    /// counts; unhiding brings it back.
+    #[gpui::test]
+    fn hidden_prs_leave_the_list_and_the_notch(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        crate::source::set_viewer("me");
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let (a, b, mine) = (pr(80, "ann", true), pr(81, "bob", true), pr(82, "me", false));
+        let (ka, kb) = (a.info.key(), b.info.key());
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
+                ws.cfg.max_parallel_reviews = 0;
+                ws.list_mode = ListMode::Asks;
+                ws.cfg.hidden_prs.clear();
+                for r in [a, b, mine] {
+                    ws.prs.insert(r.info.key(), r);
+                }
+            })
+        });
+        let lists = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let nums = |it: &mut dyn Iterator<Item = &PrRecord>| it.map(|r| r.info.number.unwrap()).collect();
+                let (shown, hidden): (Vec<u64>, Vec<u64>) = (nums(&mut ws.visible()), nums(&mut ws.hidden_visible()));
+                (shown, hidden, ws.notch_counts().to_review)
+            })
+        };
+        assert_eq!(lists(&ws, cx), (vec![80, 81], vec![], 2));
+
+        // The row's Hide action, shown while the pointer is over it.
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        let hide = cx.debug_bounds(Box::leak(format!("hide-{ka}").into_boxed_str())).expect("the row has Hide");
+        cx.simulate_mouse_move(hide.center(), None, gpui_kit::Modifiers::default());
+        cx.simulate_click(hide.center(), gpui_kit::Modifiers::default());
+        assert_eq!(lists(&ws, cx), (vec![81], vec![80], 1), "hidden, and the notch follows");
+        // Other tests write the same config.toml at the same time, so this checks the
+        // setting, not the file (`config::tests` covers that it's written and read back).
+        assert!(ws.read_with(cx, |ws, _| ws.cfg.hidden_prs.contains(&ka)));
+        assert!(ws.read_with(cx, |ws, _| ws.selected.is_none()), "hiding doesn't open the PR");
+
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&kb, true, cx)));
+        assert_eq!(lists(&ws, cx), (vec![], vec![80, 81], 0));
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&ka, false, cx)));
+        assert_eq!(lists(&ws, cx), (vec![80], vec![81], 1));
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&kb, false, cx)));
+        assert!(ws.read_with(cx, |ws, _| ws.cfg.hidden_prs.is_empty()));
     }
 
     /// Your own PR with news opens on the Overview (it has no Review tab), and what changed

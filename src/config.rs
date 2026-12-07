@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
@@ -49,6 +49,10 @@ pub struct Config {
     /// Show around the MacBook notch (or at the top of the menu bar) how many PRs wait for
     /// your review and how many of yours are open.
     pub show_notch: bool,
+    /// PRs hidden from the PR list, by key (see `PrInfo::key`). They wait in a folded
+    /// "Hidden" section and don't count anywhere, the notch included.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden_prs: BTreeSet<String>,
     /// Widths of the PR list, the review session panel and the Files tab's file list,
     /// as last dragged.
     pub sidebar_width: f32,
@@ -102,6 +106,7 @@ impl Default for Config {
             limit_parallel_reviews: true,
             max_inline_diff_kb: 350,
             show_notch: true,
+            hidden_prs: BTreeSet::new(),
             sidebar_width: 300.,
             session_width: 400.,
             files_width: 260.,
@@ -217,6 +222,16 @@ mod tests {
         assert_eq!(back.extra.get("new_setting").and_then(|v| v.as_integer()), Some(3));
         assert!(back.extra.get("future_table").is_some());
         assert_eq!(back.prompts.get("review").map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn saves_and_reads_hidden_prs() {
+        let mut cfg = Config::default();
+        assert!(!toml::to_string_pretty(&cfg).unwrap().contains("hidden_prs"), "nothing hidden, nothing written");
+        cfg.hidden_prs.insert("o_r__pr-7".into());
+        let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert!(back.hidden_prs.contains("o_r__pr-7"));
+        assert!(back.extra.is_empty());
     }
 
     #[test]
