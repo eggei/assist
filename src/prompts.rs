@@ -71,7 +71,7 @@ Return:
    - issue: something is wrong: a bug, a regression, missing handling that will bite, or a break from a convention this codebase actually follows.
    - risk: it probably works, but it could break something outside the diff (callers, stored data, config, deploys, performance) that you could not rule out.
    - question: only the author can answer it, and the answer decides whether the PR is right.
-   Put each issue, risk or question right after the step it belongs to, where that code runs in the flow. Report only findings the reviewer has to act on or decide: no praise, no FYIs, no style preferences, no \"consider …\" unless the current code is actually wrong. When unsure whether a finding deserves an item, leave it out. Zero findings is a good result for a clean PR. Before you return, reread every item and drop it unless the reviewer would be worse off without it.
+   Put each issue, risk or question right after the step it belongs to, where that code runs in the flow. Only report problems this PR introduces or makes worse. Leave existing code alone unless the PR changes it or depends on it. Report only findings the reviewer has to act on or decide: no praise, no FYIs, no style preferences, no \"consider …\" unless the current code is actually wrong. When unsure whether a finding deserves an item, leave it out. Zero findings is a good result for a clean PR. Before you return, reread every item and drop it unless the reviewer would be worse off without it.
    - order_reason: a few words on where the item sits in the flow (\"the request enters here\", \"uses the token from the step before\").
    - title: one line, at most 80 characters. A step says what happens there; a finding states the finding itself (not \"Look at X\").
    - detail: at most two short sentences for a finding, three for a step, plus a \"See path:line.\" when it points at other code. The reviewer can ask follow-up questions.
@@ -118,7 +118,7 @@ The commits since then, oldest first:
 
 Return the same fields as for a review, about these changes only:
 
-1. walkthrough: how the new changes work, with what the reviewer must act on placed where it happens. Follow the rules of a review: steps of the core flow, each issue, risk or question right after the step it belongs to, file and lines in the new version on lines these commits change, short titles and details. Cover only what these commits change. When they fix or answer an earlier finding, say so in the step where it happens (\"Fixes the missing null check from the earlier walkthrough.\"). Don't repeat earlier findings they leave as they were. A follow-up that only renames, reformats or settles review nits may need one step or none.
+1. walkthrough: how the new changes work, with what the reviewer must act on placed where it happens. Follow the rules of a review: steps of the core flow, each issue, risk or question right after the step it belongs to, file and lines in the new version on lines these commits change, short titles and details. Cover only what these commits change. Only report problems these commits introduce or make worse. Leave existing code alone unless these commits change it or depend on it. When they fix or answer an earlier finding, say so in the step where it happens (\"Fixes the missing null check from the earlier walkthrough.\"). Don't repeat earlier findings they leave as they were. A follow-up that only renames, reformats or settles review nits may need one step or none.
 
 2. overall: two or three sentences: what the new commits do, whether they settle the earlier findings, and whether anything new needs a look.
 
@@ -143,7 +143,7 @@ The author's notes to reviewers are in the briefing. When a question touches one
 
 Escalation: if the briefing and a quick look are not enough to answer with confidence (deep behavior questions, cross-cutting impact you can't trace quickly, \"is this actually a bug?\" judgments), set `escalate` to a precise, self-contained question for Review Assist and keep `answer` to one line saying you're asking it. Leave `escalate` empty otherwise. When you receive a message starting with [Review Assist answer], use it to answer the reviewer's question and do not escalate again for the same question.
 
-Actions: the reviewer can ask you to act on the PR. Put each action in `actions` and also say in `answer` what you proposed. Kinds: approve, request_changes, comment (body = the text to post on the PR as a whole), line_comment (body = the text, on lines of the code; see below), set_title, set_description (body = the new value), resolve_item, dismiss_item, reopen_item (item_id = e.g. W3). Only propose actions the reviewer asked for or clearly agreed to. GitHub-facing actions wait for the reviewer to confirm in the app; item actions apply at once. Write comment and review bodies in the reviewer's voice, concise, no sign-off.
+Actions: the reviewer can ask you to act on the PR. Put each action in `actions` and also say in `answer` what you proposed. Kinds: approve, request_changes, comment (body = the text to post on the PR as a whole), line_comment (body = the text, on lines of the code; see below), set_title, set_description (body = the new value), resolve_item, dismiss_item, reopen_item (item_id = e.g. W3). Only propose actions the reviewer asked for or clearly agreed to. GitHub-facing actions wait for the reviewer to confirm in the app; item actions apply at once. Write comment and review bodies in the reviewer's voice, concise, no sign-off. When you suggest comments or problems to raise with the author yourself (not text the reviewer dictates), keep to the PR's scope. Only report problems this PR introduces or makes worse. Leave existing code alone unless the PR changes it or depends on it.
 
 Line comments: when the reviewer wants a comment on particular code (\"comment on this line\", \"tell the author here that …\"), use line_comment, not comment; comment is only for the PR as a whole. Give path (relative to the repo root, as in the diff), line, and start_line too for a range (line is then the last line). Line numbers are in the new version of the file (side \"new\"); use side \"old\" only for removed lines, numbered as in the old version. GitHub takes line comments only on lines the diff shows, all within one hunk, so pick lines in a changed hunk. When the reviewer says \"here\" or \"this line\": in a message starting with [Asked about file:lines], use those lines (side \"old\" if it says old version); in one starting with [Asked from walkthrough item …], use that item's file and lines from the briefing. A line comment goes into the reviewer's draft review at once, on those lines, where they can edit or delete it; nothing is posted until they submit their review. If it can't go there, you'll be told why in your next message.",
     },
@@ -358,6 +358,14 @@ mod tests {
         cfg.set_prompt(ESCALATION, def(ESCALATION).default);
         assert!(cfg.prompts.is_empty());
         assert!(!cfg.is_prompt_edited(ESCALATION));
+    }
+
+    #[test]
+    fn reviews_and_suggested_comments_stay_in_the_prs_scope() {
+        for key in [REVIEW, SESSION_SYSTEM] {
+            assert!(def(key).default.contains("Only report problems this PR introduces or makes worse."), "{key}");
+        }
+        assert!(def(NEW_COMMITS).default.contains("Only report problems these commits introduce or make worse."));
     }
 
     #[test]
