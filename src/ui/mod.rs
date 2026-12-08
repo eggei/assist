@@ -203,18 +203,30 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, p: &Pal, _cx: &mut Context<Self>) -> impl IntoElement {
-        let poll = if self.polling {
-            "Checking for PRs…".to_string()
+        // With gh, the listed PRs are checked every `status_seconds` (the setting in
+        // Settings); the slower poll only looks for new PRs. Without gh there is only the poll.
+        let describe = crate::source::status::describe;
+        let poll_secs = self.cfg.poll_minutes.max(1) * 60;
+        let with_gh = self.cfg.use_gh && self.gh_ok;
+        let (last, every) = if with_gh {
+            (self.last_poll.max(self.last_status_check), self.status_interval())
         } else {
-            match self.last_poll {
-                Some(t) => format!(
-                    "Checked {} · every {} min",
-                    t.with_timezone(&chrono::Local).format("%H:%M"),
-                    self.cfg.poll_minutes
-                ),
-                None => "Not checked yet".into(),
-            }
+            (self.last_poll, poll_secs)
         };
+        let detail = if with_gh {
+            format!(
+                "The listed PRs are checked every {} (Settings, PR status). New PRs and review requests are \
+                 looked for every {}.",
+                describe(every),
+                describe(poll_secs)
+            )
+        } else {
+            format!("Branches are checked every {}.", describe(poll_secs))
+        };
+        let poll =
+            div().id("refresh-status").flex_none().child(refresh_label(self.polling, last, every)).tooltip(
+                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx),
+            );
         h_flex()
             .h(px(24.))
             .px_3()
@@ -244,5 +256,34 @@ impl Workspace {
                     .tooltip("Open assist's log file")
                     .on_click(|_, _, cx| cx.open_with_system(&crate::logging::path())),
             )
+    }
+}
+
+/// The status bar's word on checking: running now, or when the last check finished and how
+/// often checks run. Seconds show when they come more often than once a minute.
+fn refresh_label(polling: bool, last: Option<chrono::DateTime<chrono::Utc>>, every_secs: u64) -> String {
+    if polling {
+        return "Checking for PRs…".into();
+    }
+    let Some(t) = last else { return "Not checked yet".into() };
+    let format = if every_secs < 60 { "%H:%M:%S" } else { "%H:%M" };
+    format!(
+        "Checked {} · every {}",
+        t.with_timezone(&chrono::Local).format(format),
+        crate::source::status::describe(every_secs)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refresh_label;
+
+    #[test]
+    fn the_status_bar_says_the_interval_you_set() {
+        let t = chrono::Utc::now();
+        assert!(refresh_label(false, Some(t), 30).ends_with("every 30 s"));
+        assert!(refresh_label(false, Some(t), 300).ends_with("every 5 min"));
+        assert_eq!(refresh_label(false, None, 30), "Not checked yet");
+        assert_eq!(refresh_label(true, Some(t), 30), "Checking for PRs…");
     }
 }

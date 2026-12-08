@@ -117,6 +117,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 if scheduled {
                     this.status_checking = false;
+                    this.last_status_check = Some(Utc::now());
                 }
                 for (repo, res) in results {
                     match res {
