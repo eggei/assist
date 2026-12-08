@@ -52,7 +52,8 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | Setting | Default | |
 |---|---|---|
 | `repos` | `[]` | local clones to watch |
-| `poll_minutes` | 5 | how often to check for PRs |
+| `poll_minutes` | 5 | how often to look for new PRs and review requests |
+| `status_seconds` | 30 | how often to check where the listed PRs stand (reviews, CI, new commits and comments). One GraphQL request covers every PR of a project. Never below 15, and raised further when there are so many PRs that checks would use more than a quarter of GitHub's 5,000 points an hour; **Settings → PR status** shows the current minimum |
 | `cleanup_minutes` | 60 | how often to look for merged PRs |
 | `assist_model` | `opus` | Review Assist and escalations |
 | `fast_model` | `opus` | the review session (a config that says `haiku` runs on Opus instead) |

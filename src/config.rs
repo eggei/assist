@@ -9,8 +9,12 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     /// Local clones to watch. Each is a path to a git repository.
     pub repos: Vec<PathBuf>,
-    /// How often to check for new PRs.
+    /// How often to look for new PRs and review requests.
     pub poll_minutes: u64,
+    /// How often to check where the listed PRs stand (reviews, CI, new commits and
+    /// comments), in seconds. Never below `source::status::MIN_SECONDS`; the app also keeps it
+    /// above what GitHub's rate limit allows for the PRs it watches.
+    pub status_seconds: u64,
     /// How often to look for merged PRs and delete what assist kept for them.
     pub cleanup_minutes: u64,
     /// The model behind Review Assist: the deep review of each PR head, and the questions
@@ -91,6 +95,7 @@ impl Default for Config {
         Self {
             repos: Vec::new(),
             poll_minutes: 5,
+            status_seconds: crate::source::status::DEFAULT_SECONDS,
             cleanup_minutes: 60,
             assist_model: "opus".into(),
             fast_model: "opus".into(),
@@ -144,6 +149,11 @@ impl Config {
         self.limit_parallel_reviews.then_some(self.max_parallel_reviews)
     }
 
+    /// A hand-edited interval below the fixed floor would risk GitHub's rate limit.
+    fn clamp_status_seconds(&mut self) {
+        self.status_seconds = self.status_seconds.max(crate::source::status::MIN_SECONDS);
+    }
+
     /// The session used to run on Haiku. A config saved then still says so: run it on Opus
     /// at low effort instead.
     fn retire_haiku(&mut self) {
@@ -166,6 +176,7 @@ impl Config {
         cfg.extra.remove("title_prompt");
         cfg.prompts.retain(|k, _| k != "title" && k != "rewrite_title");
         cfg.max_parallel_reviews = cfg.max_parallel_reviews.max(1);
+        cfg.clamp_status_seconds();
         cfg.retire_haiku();
         if cfg.format > FORMAT {
             cfg.read_only = true;
@@ -232,6 +243,18 @@ mod tests {
         let back: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
         assert!(back.hidden_prs.contains("o_r__pr-7"));
         assert!(back.extra.is_empty());
+    }
+
+    #[test]
+    fn a_status_interval_below_the_floor_is_raised_to_it() {
+        use crate::source::status::{DEFAULT_SECONDS, MIN_SECONDS};
+        assert_eq!(Config::default().status_seconds, DEFAULT_SECONDS);
+        let mut fast: Config = toml::from_str("status_seconds = 1\n").unwrap();
+        fast.clamp_status_seconds();
+        assert_eq!(fast.status_seconds, MIN_SECONDS);
+        let mut slow: Config = toml::from_str("status_seconds = 120\n").unwrap();
+        slow.clamp_status_seconds();
+        assert_eq!(slow.status_seconds, 120);
     }
 
     #[test]

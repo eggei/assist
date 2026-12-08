@@ -16,6 +16,8 @@ use crate::model::{
 };
 use crate::{process, store};
 
+pub mod status;
+
 /// Long enough for a fetch of a big repo on a slow connection.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 

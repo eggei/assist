@@ -7,6 +7,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 
 use crate::model::{PrInfo, PrRecord, ReviewStatus, SourceKind};
+use crate::source::status::{PrState, PrStatus};
 
 /// PR key -> record, in the order the sidebar shows them.
 pub type Prs = IndexMap<String, PrRecord>;
@@ -113,6 +114,56 @@ pub fn merge(prs: &mut Prs, poll: &Poll, list: Vec<PrInfo>) -> Merged {
             out.save.push(key.clone());
         }
         out.missing.push(key.clone());
+    }
+    out
+}
+
+/// What a status check changed on one PR.
+#[derive(Debug, Default, PartialEq)]
+pub struct Applied {
+    /// Something changed: save the record and redraw.
+    pub changed: bool,
+    /// It started asking for your review and is now `Queued` for one.
+    pub queued: bool,
+    /// It's merged or closed: check it the way a PR that left the list is checked.
+    pub gone: bool,
+}
+
+/// Folds a status check's answer into the PR's record, by the same rules as [`merge`]: a PR
+/// that starts asking for your review is kept, marked new and (with `auto_review`) queued;
+/// one you reviewed is kept.
+pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> Applied {
+    if st.state != PrState::Open {
+        return Applied { gone: true, ..Default::default() };
+    }
+    let before = rec.info.clone();
+    let newly_requested = st.review_requested && !rec.info.review_requested;
+    let info = &mut rec.info;
+    info.title.clone_from(&st.title);
+    info.head_sha.clone_from(&st.head_sha);
+    info.is_draft = st.is_draft;
+    info.review_decision.clone_from(&st.review_decision);
+    info.my_review = st.my_review;
+    info.review_requested = st.review_requested;
+    if info.own.is_some() {
+        if let Some(own) = &st.own {
+            info.own = Some(own.clone());
+        }
+    } else {
+        info.reviewed.clone_from(&st.reviewed);
+    }
+    let mut out = Applied { changed: rec.info != before, ..Default::default() };
+    if newly_requested {
+        rec.unseen = true;
+        rec.kept = true;
+        if auto_review && rec.review.is_none() && rec.status == ReviewStatus::NotReviewed {
+            rec.status = ReviewStatus::Queued;
+            out.queued = true;
+        }
+    }
+    if rec.info.reviewed.is_some() && !rec.kept {
+        rec.kept = true;
+        out.changed = true;
     }
     out
 }
@@ -361,5 +412,82 @@ mod tests {
         let (active, approved) = split_approved(groups);
         assert_eq!(nums(&active), vec![vec![1, 2]]);
         assert_eq!(nums(&approved), vec![vec![3], vec![4, 5]]);
+    }
+
+    fn status(rec: &PrRecord) -> PrStatus {
+        PrStatus {
+            number: rec.info.number.unwrap(),
+            state: PrState::Open,
+            title: rec.info.title.clone(),
+            head_sha: rec.info.head_sha.clone(),
+            is_draft: rec.info.is_draft,
+            review_decision: rec.info.review_decision.clone(),
+            my_review: rec.info.my_review,
+            review_requested: rec.info.review_requested,
+            own: rec.info.own.clone(),
+            reviewed: rec.info.reviewed.clone(),
+        }
+    }
+
+    #[test]
+    fn a_status_check_that_finds_nothing_new_changes_nothing() {
+        let mut rec = PrRecord::new(info(1));
+        let st = status(&rec);
+        assert_eq!(apply_status(&mut rec, &st, true), Applied::default());
+    }
+
+    #[test]
+    fn a_status_check_brings_new_commits_and_reviews() {
+        use crate::model::MyReview;
+        let mut rec = PrRecord::new(info(1));
+        let st = PrStatus {
+            head_sha: "c".repeat(40),
+            review_decision: Some("APPROVED".into()),
+            my_review: Some(MyReview::Approved),
+            ..status(&rec)
+        };
+        let applied = apply_status(&mut rec, &st, true);
+        assert!(applied.changed && !applied.queued && !applied.gone);
+        assert_eq!(rec.info.head_sha, "c".repeat(40));
+        assert!(rec.info.is_approved());
+    }
+
+    #[test]
+    fn a_pr_that_starts_asking_on_a_status_check_is_kept_and_queued_once() {
+        let mut rec = PrRecord::new(info(1));
+        let st = PrStatus { review_requested: true, ..status(&rec) };
+        let applied = apply_status(&mut rec, &st, true);
+        assert!(applied.changed && applied.queued);
+        assert!(rec.kept && rec.unseen);
+        assert_eq!(rec.status, ReviewStatus::Queued);
+        assert_eq!(apply_status(&mut rec, &st, true), Applied::default(), "still asking isn't news");
+    }
+
+    #[test]
+    fn a_status_check_of_someone_elses_pr_leaves_your_own_status_alone() {
+        use crate::model::{Ci, OwnStatus, ReviewedStatus};
+        let own = OwnStatus { ci: Some(Ci::Passing), ..Default::default() };
+        let mut mine = PrRecord::new(PrInfo { own: Some(own.clone()), ..info(1) });
+        let failing = OwnStatus { ci: Some(Ci::Failing), ..Default::default() };
+        let st = PrStatus { own: Some(failing.clone()), reviewed: Some(ReviewedStatus::default()), ..status(&mine) };
+        apply_status(&mut mine, &st, true);
+        assert_eq!(mine.info.own, Some(failing));
+        assert!(mine.info.reviewed.is_none(), "yours, not one you reviewed");
+
+        let mut theirs = PrRecord::new(info(2));
+        let st = PrStatus { own: Some(own), reviewed: Some(ReviewedStatus::default()), ..status(&theirs) };
+        let applied = apply_status(&mut theirs, &st, true);
+        assert!(applied.changed && theirs.kept, "a PR you reviewed is followed");
+        assert!(theirs.info.own.is_none());
+    }
+
+    #[test]
+    fn a_merged_or_closed_pr_is_gone_and_left_as_it_was() {
+        let mut rec = PrRecord::new(info(1));
+        for state in [PrState::Merged, PrState::Closed] {
+            let st = PrStatus { state, title: "Renamed".into(), ..status(&rec) };
+            assert_eq!(apply_status(&mut rec, &st, true), Applied { gone: true, ..Default::default() });
+            assert_eq!(rec.info.title, "PR 1");
+        }
     }
 }

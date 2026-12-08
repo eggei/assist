@@ -12,7 +12,7 @@ pub enum SourceKind {
 }
 
 /// What the source (gh or git) says about a PR. Refreshed on every poll.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PrInfo {
     pub source: SourceKind,
     pub repo_path: PathBuf,

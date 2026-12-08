@@ -21,6 +21,7 @@ mod review;
 mod review_draft;
 mod session;
 mod settings;
+mod status;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
@@ -103,6 +104,8 @@ pub struct Workspace {
     pub poll_progress: (usize, usize),
     /// The running poll was told to stop; it ends after the repo it's on.
     pub poll_canceled: bool,
+    /// A scheduled status check is running (see `status.rs`).
+    status_checking: bool,
     last_sweep: Option<Instant>,
     pub chat_input: Entity<InputState>,
     pub item_inputs: HashMap<String, Entity<InputState>>,
@@ -337,6 +340,7 @@ impl Workspace {
             poll_scope: None,
             poll_progress: (0, 0),
             poll_canceled: false,
+            status_checking: false,
             last_sweep: None,
             chat_input,
             item_inputs: HashMap::new(),
@@ -398,6 +402,7 @@ impl Workspace {
             this.status = "Open a project (a local clone) from the top right to start.".into();
         }
         this.start_poll_loop(cx);
+        this.start_status_loop(cx);
         this
     }
 
