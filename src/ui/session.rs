@@ -14,6 +14,43 @@ use crate::model::*;
 use crate::shortcuts::Shortcut;
 
 impl Workspace {
+    /// Under an answer: what Claude tried to run and wasn't allowed to, and a way to go on
+    /// in Claude Code, where it can ask for permission.
+    fn render_denied(
+        &mut self,
+        p: &Pal,
+        key: &str,
+        i: usize,
+        denied: &[String],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        use gpui_kit::component::ActiveTheme as _;
+        let k = key.to_string();
+        let mono = cx.theme().mono_font_family.clone();
+        v_flex()
+            .debug_selector(move || format!("denied-{i}"))
+            .mt_1()
+            .gap_1()
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.yellow).child("Claude wasn't allowed to run:"))
+            .children(denied.iter().enumerate().map(|(j, d)| {
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .font_family(mono.clone())
+                    .child(sel(format!("denied-{i}-{j}"), d.clone()))
+            }))
+            .child(
+                h_flex().debug_selector(move || format!("denied-continue-{i}")).child(
+                    Button::new(sid(format!("denied-continue-{i}")))
+                        .label("Continue in Claude Code")
+                        .xsmall()
+                        .outline()
+                        .tooltip("Opens this session in your terminal app, where Claude Code can ask you before it runs these")
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_in_claude_code(&k, cx))),
+                ),
+            )
+    }
+
     // ---------------- right: the review session ----------------
 
     pub(super) fn render_session(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -83,6 +120,7 @@ impl Workspace {
                     v_flex().child(div().text_xs().text_color(p.muted).child(text))
                 }
             };
+            let el = if m.denied.is_empty() { el } else { el.child(self.render_denied(p, &key, i, &m.denied, cx)) };
             msgs = msgs.child(el);
         }
         if let Some((role, text)) = stream {

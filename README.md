@@ -61,6 +61,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `fast_effort` | `low` | the review session's effort: `low` to `max`, empty for the CLI's default |
 | `auto_review_requested` | `true` | review PRs that ask for you automatically, and walk through new commits on ones already reviewed |
 | `use_gh` | `true` | list PRs with gh; false uses remote branches |
+| `agent_permissions` | unset | what Claude may do in the runs you start: `read_only`, `claude_code` or `full` ([below](#what-claude-may-do)). Unset, assist asks at launch and those runs stay read-only |
 | `claude_bin` | `claude` | path or name of the Claude Code CLI |
 | `terminal_app` | `""` | terminal app for **Open in Claude Code**, e.g. `"Ghostty"` or `"iTerm"`; empty uses the one that's running (Ghostty, then iTerm), else Terminal |
 | `agent_timeout_minutes` | 60 | stop a Claude run after this long |
@@ -72,7 +73,21 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `[prompts]` | | edited prompts only |
 | `[shortcuts]` | | keyboard shortcuts with other keys than their defaults (below) |
 
-**Settings** at the top right sets how many reviews run at once, or turns the limit off, and shows the model and effort each role runs on.
+**Settings** at the top right sets how many reviews run at once, or turns the limit off, shows the model and effort each role runs on, and changes what Claude may do.
+
+### What Claude may do
+
+Runs assist starts on its own (reviews, picking up a review cut off by quitting, walkthroughs of new commits) are always read-only. The runs you start follow `agent_permissions`: answers in the review session and the questions it escalates to Review Assist. assist asks on the first launch (also the first launch after an update that added it) and stays read-only until you pick. **Settings → Claude's permissions** changes it; the next run uses it.
+
+| Level | `agent_permissions` | What Claude can do |
+|---|---|---|
+| Read-only | `read_only` | Read, Grep and Glob in the PR's checkout. None of your settings, skills, hooks or MCP servers load. It acts only through the actions it proposes in the chat, which you confirm. |
+| Your Claude Code permissions (recommended) | `claude_code` | Claude Code's default tools, with your own settings, skills, hooks and user MCP servers. Only what your permission rules already allow runs (`--permission-mode dontAsk`); anything else is denied. It can, for example, create an issue with gh when your rules allow it. |
+| Full access | `full` | Every tool runs without asking (`--permission-mode bypassPermissions`). It can push, post on GitHub and delete files, and text in someone else's PR could steer it. Use it only if you trust every PR you open in assist. |
+
+These runs work in a checkout of the PR, which may be someone else's branch. So no level loads Claude Code configuration from that checkout: its `.claude/settings.json` and `.claude/settings.local.json` (hooks, permission rules, environment), its `.mcp.json` servers, and its skills, commands and agents stay out (`--setting-sources user`). At the two higher levels Claude does read the PR's `CLAUDE.md`, as Claude Code would. The session is told to keep file changes in that checkout and to leave your own clone alone.
+
+When Claude tries something it isn't allowed to, the chat lists it under the answer ("Claude wasn't allowed to run: …") with **Continue in Claude Code**, which opens the same session in your terminal, where Claude Code can ask you.
 
 ### Keyboard shortcuts
 

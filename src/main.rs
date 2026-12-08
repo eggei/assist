@@ -12,6 +12,7 @@ mod instance;
 mod logging;
 mod model;
 mod notch;
+mod permissions;
 mod process;
 mod prompts;
 mod shell_path;

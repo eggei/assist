@@ -1,6 +1,5 @@
 //! The review session: questions, escalations to Review Assist, and proposed actions.
 
-use chrono::Utc;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
@@ -199,20 +198,18 @@ impl Workspace {
         let from_item = self.asked_item(key, &asked).map(|i| i.id.clone());
         let Some(rec) = self.rec_mut(key) else { return };
         if rec.review.is_none() {
-            rec.chat.push(ChatMsg {
-                role: Role::Note,
-                text: "This PR hasn't been reviewed yet. Click Review first; the session starts from the review."
-                    .into(),
-                context: None,
-                at: Utc::now(),
-            });
+            rec.chat.push(ChatMsg::new(
+                Role::Note,
+                "This PR hasn't been reviewed yet. Click Review first; the session starts from the review.",
+                None,
+            ));
             cx.notify();
             return;
         }
         let session_id = rec.session_id.get_or_insert_with(|| uuid::Uuid::new_v4().to_string()).clone();
         let started = rec.session_started;
         let message = with_notes(&std::mem::take(&mut rec.session_notes), &asked.message(&text));
-        rec.chat.push(ChatMsg { role: Role::User, text: text.clone(), context: context.clone(), at: Utc::now() });
+        rec.chat.push(ChatMsg::new(Role::User, text.clone(), context.clone()));
         let rec_snapshot = rec.clone();
         let key = key.to_string();
         self.chat_busy.insert(key.clone(), format!("{} is thinking…", cfg.fast_model));
@@ -248,12 +245,11 @@ impl Workspace {
                     if !escalate.is_empty() {
                         this.chat_busy.insert(key.clone(), "Asking Review Assist…".into());
                         if let Some(r) = this.rec_mut(&key) {
-                            r.chat.push(ChatMsg {
-                                role: Role::Note,
-                                text: format!("Escalated to Review Assist: {escalate}"),
-                                context: context.clone(),
-                                at: Utc::now(),
-                            });
+                            r.chat.push(ChatMsg::new(
+                                Role::Note,
+                                format!("Escalated to Review Assist: {escalate}"),
+                                context.clone(),
+                            ));
                         }
                     }
                     cx.notify();
@@ -276,18 +272,15 @@ impl Workspace {
             })
             .await;
             let (assist_text, tx) = match assist {
-                Ok((t, cost)) => {
+                Ok(res) => {
+                    let t = res.text;
                     let tx = this
                         .update(cx, |this, cx| {
-                            this.spent += cost;
+                            this.spent += res.cost;
                             this.end_stream(&key);
                             if let Some(r) = this.rec_mut(&key) {
-                                r.chat.push(ChatMsg {
-                                    role: Role::Assist,
-                                    text: t.clone(),
-                                    context: context.clone(),
-                                    at: Utc::now(),
-                                });
+                                let msg = ChatMsg::new(Role::Assist, t.clone(), context.clone());
+                                r.chat.push(ChatMsg { denied: res.denials, ..msg });
                             }
                             this.chat_busy
                                 .insert(key.clone(), format!("{} is writing the answer…", this.cfg.fast_model));
@@ -333,9 +326,9 @@ impl Workspace {
         let text = if process::is_canceled(&e) { "Stopped.".to_string() } else { format!("Error: {e}") };
         if let Some(r) = self.rec_mut(key) {
             if let Some((role, text, context)) = partial {
-                r.chat.push(ChatMsg { role, text, context, at: Utc::now() });
+                r.chat.push(ChatMsg::new(role, text, context));
             }
-            r.chat.push(ChatMsg { role: Role::Note, text, context: None, at: Utc::now() });
+            r.chat.push(ChatMsg::new(Role::Note, text, None));
         }
         self.save(key);
         cx.notify();
@@ -355,8 +348,10 @@ impl Workspace {
     ) {
         self.spent += a.cost;
         let Some(r) = self.rec_mut(key) else { return };
-        if !a.answer.trim().is_empty() {
-            r.chat.push(ChatMsg { role: Role::Assistant, text: a.answer, context, at: Utc::now() });
+        // What it wasn't allowed to run shows under the answer, or on its own without one.
+        if !a.answer.trim().is_empty() || !a.denials.is_empty() {
+            let role = if a.answer.trim().is_empty() { Role::Note } else { Role::Assistant };
+            r.chat.push(ChatMsg { denied: a.denials, ..ChatMsg::new(role, a.answer, context) });
         }
         let mut ids = Vec::new();
         for mut act in a.actions {
@@ -698,13 +693,8 @@ impl Workspace {
                             if let Some((text, asked)) = ask {
                                 r.session_notes.drain(..notes.len().min(r.session_notes.len()));
                                 let context = asked.context();
-                                r.chat.push(ChatMsg { role: Role::User, text, context: context.clone(), at: Utc::now() });
-                                r.chat.push(ChatMsg {
-                                    role: Role::Note,
-                                    text: format!("Asked in Claude Code, in {app}. The answer is there; this panel doesn't show it."),
-                                    context,
-                                    at: Utc::now(),
-                                });
+                                r.chat.push(ChatMsg::new(Role::User, text, context.clone()));
+                                r.chat.push(ChatMsg::new(Role::Note, format!("Asked in Claude Code, in {app}. The answer is there; this panel doesn't show it."), context));
                             }
                         }
                         this.save(&key);
@@ -906,12 +896,7 @@ mod stream_tests {
             ws.update(cx, |ws, cx| {
                 ws.end_stream(&key);
                 let r = ws.rec_mut(&key).unwrap();
-                r.chat.push(ChatMsg {
-                    role: Role::Assistant,
-                    text: "The whole answer.".into(),
-                    context: None,
-                    at: chrono::Utc::now(),
-                });
+                r.chat.push(ChatMsg::new(Role::Assistant, "The whole answer.", None));
                 cx.notify();
             })
         });

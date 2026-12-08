@@ -134,6 +134,7 @@ impl Workspace {
 
         v_flex()
             .id("settings")
+            .track_scroll(&self.settings_scroll)
             .size_full()
             .overflow_y_scroll()
             .p_4()
@@ -153,6 +154,7 @@ impl Workspace {
             // The notch indicator is macOS only: elsewhere it never opens.
             .when(cfg!(target_os = "macos"), |d| d.child(notch))
             .child(self.render_shortcut_settings(p, cx))
+            .child(self.render_permission_settings(p, cx))
     }
 
     /// How often the listed PRs' status is checked, with − and + that stop at the least
