@@ -135,18 +135,34 @@ impl Workspace {
             .border_b_1()
             .border_color(p.border)
             .child(
+                // The title wraps instead of being cut off; the label and the buttons stay on
+                // its first line (the label at the title's size, so the two line up).
                 h_flex()
                     .gap_2()
-                    .child(div().text_color(p.muted).child(rec.info.label()))
+                    .items_start()
                     .child(
-                        div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(sel(
-                            "pr-title",
-                            rec.review
-                                .as_ref()
-                                .map(|r| r.title.clone())
-                                .filter(|t| !t.trim().is_empty())
-                                .unwrap_or_else(|| rec.info.title.clone()),
-                        )),
+                        div()
+                            .flex_none()
+                            .text_lg()
+                            .text_color(p.muted)
+                            .debug_selector(|| "pr-label".into())
+                            .child(rec.info.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .debug_selector(|| "pr-title".into())
+                            .child(sel(
+                                "pr-title",
+                                rec.review
+                                    .as_ref()
+                                    .map(|r| r.title.clone())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .unwrap_or_else(|| rec.info.title.clone()),
+                            )),
                     )
                     .child(
                         Button::new("review")
@@ -187,7 +203,11 @@ impl Workspace {
                 )
             })
             .when(rec.status == ReviewStatus::Reviewing, |d| {
-                d.child(div().text_xs().text_color(p.muted).child("Reviewing. This usually takes a few minutes."))
+                d.child(div().text_xs().text_color(p.muted).child(if self.round_jobs.contains(&key) {
+                    "Walking through the new commits. This usually takes a minute or two."
+                } else {
+                    "Reviewing. This usually takes a few minutes."
+                }))
             })
     }
 
@@ -262,9 +282,9 @@ impl Workspace {
             return pane(col.child(self.render_conversation(p, rec, window, cx)));
         };
 
-        // Verdict, numbers, and the way in.
-        let open =
-            |kind: ItemKind| r.walkthrough.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
+        // Verdict, numbers, and the way in. The numbers count the walkthroughs of new commits too.
+        let current: Vec<&WalkItem> = rec.current_items().collect();
+        let open = |kind: ItemKind| current.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
         let mut stats = Vec::new();
         for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
             let n = open(kind);
@@ -282,14 +302,23 @@ impl Workspace {
             )));
         }
         let open_items = rec.open_items();
-        let steps = r.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
-        let nothing = r.walkthrough.is_empty();
+        let steps = current.iter().filter(|i| !i.kind.is_finding()).count();
+        let nothing = current.is_empty();
+        // The verdict is the review's; the latest walkthrough of new commits gets a line under it.
+        let latest_round = match rec.latest_walk() {
+            Some(Walk::Round(i)) => rec.rounds.get(i),
+            _ => None,
+        };
+        let round_line = latest_round.map(|lr| {
+            let day = day_label(lr.created_at, chrono::Utc::now());
+            format!("New commits ({}, {day}): {}", lr.describe(), lr.overall)
+        });
         let (cta, k_cta) = (
             if open_items > 0 {
                 format!("Start walkthrough · {open_items} to look at")
-            } else if steps > 0 && r.walkthrough.iter().any(|i| i.status == ItemStatus::Open) {
+            } else if steps > 0 && current.iter().any(|i| i.status == ItemStatus::Open) {
                 format!("Walk through the change · {steps} step{}", if steps == 1 { "" } else { "s" })
-            } else if r.walkthrough.is_empty() {
+            } else if nothing {
                 "Nothing needs a look · Open files".to_string()
             } else {
                 "Every item is handled · Open walkthrough".to_string()
@@ -315,6 +344,15 @@ impl Workspace {
                         )
                         .child(self.feedback_button(p, &key, Block::Verdict, cx)),
                 )
+                .when_some(round_line, |d, line| {
+                    d.child(div().text_sm().line_height(relative(1.5)).text_color(p.muted).child(self.find_sel(
+                        p,
+                        Pane::Main,
+                        &scroll,
+                        "round-verdict".into(),
+                        line,
+                    )))
+                })
                 .when(!stats.is_empty(), |d| d.child(div().text_xs().text_color(p.muted).child(meta_line(p, stats))))
                 .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -494,46 +532,73 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = rec.info.key();
-        let Some(review) = rec.review.clone() else {
+        // The latest walkthrough, unless you picked another.
+        let walks = rec.walks();
+        let Some(walk) = self.walk_shown.get(&key).copied().filter(|w| walks.contains(w)).or(rec.latest_walk()) else {
             return v_flex().id("walk").size_full().p_4().child(div().text_color(p.muted).child(match rec.status {
                 ReviewStatus::Reviewing | ReviewStatus::Queued => "The walkthrough appears when the review finishes.",
                 _ => "No walkthrough yet. Click Review.",
             }));
         };
+        let items = rec.walk_items(walk).to_vec();
+        let round = match walk {
+            Walk::Round(i) => rec.rounds.get(i),
+            Walk::Review => None,
+        };
         let files = self.diffs.get(&key).map(|d| d.files.clone());
         let mut col =
             v_flex().id("walk").track_scroll(&self.finder.walk_scroll).size_full().overflow_y_scroll().p_4().gap_4();
         // Just after an item was handled, bring the next open one to the top, once.
-        // Child 0 is the summary line, so item `ix` is child `ix + 1`.
+        // Child 0 is the header, so item `ix` is child `ix + 1`.
         if let Some((k, handled)) = self.handled_now.take()
             && k == key
-            && let Some(ix) = review.next_open_after(&handled)
+            && let Some(ix) = next_open_after(&items, &handled)
         {
             self.finder.walk_scroll.scroll_to_top_of_item(ix + 1);
-            self.focused_item = Some(review.walkthrough[ix].id.clone());
+            self.focused_item = Some(items[ix].id.clone());
         }
-        let total = review.walkthrough.len();
-        let steps = review.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
+        let total = items.len();
+        let steps = items.iter().filter(|i| !i.kind.is_finding()).count();
         let findings = total - steps;
+        let open = items.iter().filter(|i| i.kind.is_finding() && i.status == ItemStatus::Open).count();
         let summary = match (steps, findings) {
-            (0, f) => format!("{} of {f} still open", rec.open_items()),
+            (0, f) => format!("{open} of {f} still open"),
             (s, 0) => format!("{s} step{} · nothing to flag", if s == 1 { "" } else { "s" }),
-            (s, f) => {
-                format!("{s} step{} · {} of {f} findings still open", if s == 1 { "" } else { "s" }, rec.open_items())
-            }
+            (s, f) => format!("{s} step{} · {open} of {f} findings still open", if s == 1 { "" } else { "s" }),
         };
-        col = col.child(
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .text_color(p.muted)
-                .child(format!("{summary} · in the order the change runs, not file order"))
-                .when(rec.is_stale(), |d| d.child(state("new commits since this review", p.yellow))),
-        );
-        if total == 0 {
-            col = col.child(div().text_color(p.muted).child("Nothing needs a look. See Overview for the summary."));
+        // One child above the items, so item `ix` stays child `ix + 1`: the walkthrough
+        // picker, what a round covers, the summary line and the new-commits notice.
+        let mut header = v_flex().gap_2();
+        if walks.len() > 1 {
+            header = header.child(self.render_walk_picker(p, rec, &walks, walk, cx));
         }
-        for (ix, item) in review.walkthrough.iter().enumerate() {
+        if let Some(r) = round {
+            header = header
+                .child(div().max_w(px(720.)).text_color(p.fg).child(sel("round-overall", r.overall.clone())))
+                .when(r.rewritten, |d| {
+                    d.child(state(
+                        "The branch was rebased or force-pushed, so this compares its commits before and after.",
+                        p.yellow,
+                    ))
+                });
+        }
+        header = header
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(format!("{summary} · in the order the change runs, not file order")),
+            )
+            .children(self.render_new_commits_notice(p, rec, cx));
+        col = col.child(header);
+        if total == 0 {
+            col = col.child(div().text_color(p.muted).child(if round.is_some() {
+                "Nothing in the new commits needs a look."
+            } else {
+                "Nothing needs a look. See Overview for the summary."
+            }));
+        }
+        for (ix, item) in items.iter().enumerate() {
             let folded =
                 item.status != ItemStatus::Open && !self.expanded_items.contains(&format!("{key}|{}", item.id));
             col = col.child(if folded {
@@ -543,6 +608,82 @@ impl Workspace {
             });
         }
         col
+    }
+
+    /// The PR's walkthroughs, newest first: pick one to read. The latest is shown unless you pick.
+    fn render_walk_picker(
+        &self,
+        p: &Pal,
+        rec: &PrRecord,
+        walks: &[Walk],
+        shown: Walk,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = rec.info.key();
+        let now = chrono::Utc::now();
+        let mut row = h_flex().flex_wrap().gap_1().text_xs();
+        for (n, w) in walks.iter().copied().enumerate() {
+            let active = w == shown;
+            let k = key.clone();
+            row = row.child(
+                div()
+                    .id(sid(format!("walk-{n}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(if active { p.fg } else { p.muted })
+                    .when(active, |d| d.bg(p.selected).font_weight(FontWeight::MEDIUM))
+                    .when(!active, |d| d.hover(|s| s.bg(p.hover).text_color(p.fg)))
+                    .child(rec.walk_label(w, now))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.walk_shown.insert(k.clone(), w);
+                        this.focused_item = None;
+                        this.finder.walk_scroll.scroll_to_item(0);
+                        cx.notify();
+                    })),
+            );
+        }
+        row
+    }
+
+    /// Shown while the latest head has no walkthrough: says so, and offers to walk through
+    /// the new commits (or says that it's doing it, or why it couldn't).
+    fn render_new_commits_notice(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !rec.is_stale() {
+            return None;
+        }
+        let key = rec.info.key();
+        let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
+        let walking = self.round_jobs.contains(&key);
+        let failed =
+            (rec.status == ReviewStatus::Reviewed && !rec.status_note.is_empty()).then(|| rec.status_note.clone());
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(state("New commits since this walkthrough", p.yellow))
+                        .when(walking, |d| {
+                            d.child(div().text_xs().text_color(p.muted).child(match rec.status {
+                                ReviewStatus::Queued => "Queued…",
+                                _ => "Walking through them…",
+                            }))
+                        })
+                        .when(!busy, |d| {
+                            d.child(
+                                Button::new("walk-new-commits")
+                                    .label("Walk through new commits")
+                                    .xsmall()
+                                    .outline()
+                                    .tooltip("Review Assist reads only what changed since this walkthrough")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.request_round(&key, cx))),
+                            )
+                        }),
+                )
+                .children(failed.map(|e| div().text_xs().text_color(p.red).child(sel("round-failed", short(&e, 400))))),
+        )
     }
 
     /// A handled item as one line: its title and how it was handled. A click opens it up.
@@ -571,7 +712,7 @@ impl Workspace {
                     .py_1p5()
                     .rounded(px(4.))
                     .hover(|s| s.bg(p.hover))
-                    .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
+                    .child(div().text_xs().text_color(p.faint).child(item_number(item)))
                     .child(state(kind_word(item.kind), kind_color(p, item.kind)).opacity(0.55))
                     .child(
                         div()
@@ -607,26 +748,20 @@ impl Workspace {
         let off_diff = !is_step && anchor.is_some_and(|a| !a.in_diff());
         let input = self.item_input(key, &item.id, window, cx);
         let ctx = self.item_context(key, &item.id);
-        // The latest answer given for a question asked from this item.
-        let last_answer = self.rec(key).and_then(|r| {
-            r.chat.iter().rev().find(|m| matches!(m.role, Role::Assistant) && m.context == ctx).map(|m| m.text.clone())
-        });
+        // Questions asked here are answered in the review session's chat, not under the item.
         let busy_here = self.chat_busy.contains_key(key)
             && self
                 .rec(key)
                 .and_then(|r| r.chat.iter().rev().find(|m| m.role == Role::User))
                 .is_some_and(|m| m.context == ctx);
 
-        // Your draft comments on these lines, and the composer if it was opened here.
+        // The draft comments written from this item, and the composer if it was opened here.
+        // Other comments on these lines show in Files and Review, not here.
         let place = ComposerPlace::Item(item.id.clone());
         let ws = cx.entity().downgrade();
         let composer = self.composer.clone().filter(|c| c.is_at(key, &place));
-        let (lo, hi) = (item.line_start.saturating_sub(3), item.line_end + 3);
-        let near = |l: &LineRef| (l.path == item.file || l.path.ends_with(&item.file)) && l.start <= hi && lo <= l.end;
-        let drafts: Vec<DraftComment> = self
-            .rec(key)
-            .map(|r| r.draft.comments.iter().filter(|c| near(&c.lines)).cloned().collect())
-            .unwrap_or_default();
+        let drafts: Vec<DraftComment> =
+            self.rec(key).map(|r| r.draft.written_from(&item.id).cloned().collect()).unwrap_or_default();
 
         // Its text, with find matches marked, in reading order.
         let scroll = self.finder.walk_scroll.clone();
@@ -684,8 +819,6 @@ impl Workspace {
                 .into_any_element(),
         };
 
-        let answer = last_answer.map(|a| self.md_view(p, Pane::Main, &scroll, sid(format!("ans-{}", item.id)), &a, cx));
-
         let (k_jump, file, line) = (key.to_string(), item.file.clone(), item.line_start);
         let (k_res, id_res) = (key.to_string(), item.id.clone());
         let (k_dis, id_dis) = (key.to_string(), item.id.clone());
@@ -704,9 +837,24 @@ impl Workspace {
             .border_color(if focused { p.fg } else { gpui_kit::transparent_black() })
             .when(done, |d| d.opacity(0.55))
             .child(
+                // A handled item folds back to one line on a click on its header. The
+                // feedback link stops its own click, so it doesn't fold the item too.
                 h_flex()
+                    .id(sid(format!("item-head-{}", item.id)))
+                    .debug_selector({
+                        let id = item.id.clone();
+                        move || format!("item-head-{id}")
+                    })
                     .gap_2()
-                    .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
+                    .when(done, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            if is_plain_click(e) {
+                                this.expanded_items.remove(&fold);
+                                cx.notify();
+                            }
+                        }))
+                    })
+                    .child(div().text_xs().text_color(p.faint).child(item_number(item)))
                     .child(state(kind_word(item.kind), kc))
                     .child(
                         div()
@@ -718,7 +866,8 @@ impl Workspace {
                     )
                     .when(off_diff, |d| d.child(state("not in the diff", p.yellow)))
                     .children(status_word(p, item))
-                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx)),
+                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx))
+                    .when(done, |d| d.child(div().text_xs().text_color(p.muted).child("▾"))),
             )
             .child(div().max_w(px(720.)).child(detail))
             .children(self.feedback_card(p, key, &Block::Item(item.id.clone()), cx))
@@ -748,7 +897,6 @@ impl Workspace {
                     .map(|c| comments::draft_card(p, &ws, key, c, place.clone(), true)),
             )
             .when_some(composer.as_ref(), |d, c| d.child(comments::composer_card(p, &ws, c)))
-            .when_some(answer, |d, a| d.child(div().p_2().rounded(px(4.)).bg(p.elevated).child(a)))
             .child(
                 h_flex()
                     .gap_2()
@@ -795,14 +943,6 @@ impl Workspace {
                                 this.add_action(&k_re, ActionKind::ReopenItem, String::new(), id_re.clone(), cx)
                             }),
                         ))
-                        .child(
-                            Button::new(sid(format!("fold-{}", item.id))).label("Collapse").xsmall().ghost().on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.expanded_items.remove(&fold);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
                     }),
             );
 
@@ -833,11 +973,7 @@ impl Workspace {
                 .into_any_element();
         };
         // Findings mark the diff; the walkthrough's steps stay in the walkthrough.
-        let items: Vec<WalkItem> = rec
-            .review
-            .as_ref()
-            .map(|r| r.walkthrough.iter().filter(|i| i.kind.is_finding()).cloned().collect())
-            .unwrap_or_default();
+        let items: Vec<WalkItem> = rec.current_items().filter(|i| i.kind.is_finding()).cloned().collect();
         let mut per_file: HashMap<String, usize> = HashMap::new();
         for it in items.iter().filter(|i| i.status == ItemStatus::Open) {
             *per_file.entry(it.file.clone()).or_default() += 1;
@@ -1042,6 +1178,12 @@ impl Workspace {
     }
 }
 
+/// The number an item shows: its id's, so "resolve W7" in the session is the item marked 7,
+/// whichever walkthrough holds it.
+fn item_number(item: &WalkItem) -> String {
+    item.id.trim_start_matches(['W', 'w']).to_string()
+}
+
 /// How a handled item was handled, as a muted word; None while it is open.
 fn status_word(p: &Pal, item: &WalkItem) -> Option<Div> {
     match item.status {
@@ -1055,6 +1197,18 @@ fn status_word(p: &Pal, item: &WalkItem) -> Option<Div> {
 /// It is a direct child of the scrolling column, so item `ix` stays child `ix + 1`.
 fn item_frame(p: &Pal, ix: usize) -> Div {
     v_flex().when(ix > 0, |d| d.pt_4().border_t_1().border_color(p.border))
+}
+
+/// A single left click that didn't move: not a drag that selected text in the title, and
+/// not the double or triple click that selects a word or the line.
+fn is_plain_click(e: &ClickEvent) -> bool {
+    match e {
+        ClickEvent::Mouse(m) => {
+            let moved = m.up.position - m.down.position;
+            e.standard_click() && e.click_count() == 1 && moved.x.abs() < px(4.) && moved.y.abs() < px(4.)
+        }
+        _ => e.standard_click(),
+    }
 }
 
 /// The PR header's meta line: who wants to merge what, then the stack and where the
@@ -1101,4 +1255,91 @@ fn tree_row(p: &Pal, id: SharedString, depth: usize) -> Stateful<Div> {
 /// The chevron's place in a tree row, left empty on files so names line up as in Zed.
 fn tree_slot() -> Div {
     h_flex().w(px(TREE_INDENT)).flex_none().justify_center()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+
+    use crate::app::{Tab, Workspace};
+    use crate::model::{ItemStatus, PrRecord};
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+        }
+    }
+
+    /// The real workspace in a test window, showing `rec` on `tab`.
+    fn show(cx: &mut TestAppContext, rec: PrRecord, tab: Tab) -> (Entity<Workspace>, VisualTestContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        let key = rec.info.key();
+        vcx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
+                ws.prs.insert(key.clone(), rec);
+                ws.selected = Some(key);
+                ws.tab = tab;
+            })
+        });
+        draw(&mut vcx);
+        (ws, vcx)
+    }
+
+    /// A handled item opened up folds back on a click on its header, but not on a drag that
+    /// selects its title.
+    #[gpui::test]
+    fn a_click_on_a_handled_items_header_folds_it(cx: &mut TestAppContext) {
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().walkthrough[0].status = ItemStatus::Resolved;
+        let open = format!("{}|W1", rec.info.key());
+        let (ws, mut vcx) = show(cx, rec, Tab::Walkthrough);
+        let cx = &mut vcx;
+        let o = open.clone();
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.expanded_items.insert(o)));
+        draw(cx);
+        let is_open = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.expanded_items.contains(&open));
+
+        let head = cx.debug_bounds("item-head-W1").expect("the open item's header is drawn");
+        let (left, y, m) = (head.origin.x + px(2.), head.center().y, Modifiers::default());
+        cx.simulate_mouse_down(point(left, y), MouseButton::Left, m);
+        cx.simulate_mouse_move(point(head.center().x, y), Some(MouseButton::Left), m);
+        cx.simulate_mouse_up(point(head.center().x, y), MouseButton::Left, m);
+        draw(cx);
+        assert!(is_open(cx), "selecting the title doesn't fold the item");
+
+        cx.simulate_click(point(left, y), m);
+        draw(cx);
+        assert!(!is_open(cx), "a click on the header folds it");
+        assert!(cx.debug_bounds("item-head-W1").is_none(), "folded to one line");
+    }
+
+    /// The suggested title is never cut off: a long one wraps onto more lines.
+    #[gpui::test]
+    fn a_long_title_wraps_instead_of_being_cut_off(cx: &mut TestAppContext) {
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().title = "Make the walkthrough easier to follow ".repeat(12);
+        let (_, mut vcx) = show(cx, rec, Tab::Overview);
+        let short = vcx.debug_bounds("pr-label").expect("the PR label is drawn");
+        let title = vcx.debug_bounds("pr-title").expect("the title is drawn");
+        assert!(title.size.height > short.size.height * 2.5, "{title:?} wraps onto several lines");
+        let window = vcx.update(|w, _| w.viewport_size());
+        assert!(title.right() <= window.width, "{title:?} stays in the window ({window:?})");
+    }
 }

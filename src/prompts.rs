@@ -25,6 +25,7 @@ pub struct PromptDef {
 
 pub const REVIEW: &str = "review";
 pub const CONTINUE: &str = "continue_review";
+pub const NEW_COMMITS: &str = "new_commits";
 pub const SESSION_SYSTEM: &str = "session_system";
 pub const BRIEFING: &str = "briefing";
 pub const ESCALATION: &str = "escalation";
@@ -90,6 +91,42 @@ Return:
         default: "assist was closed before you finished this review. Continue where you left off and return the complete result.",
     },
     PromptDef {
+        key: NEW_COMMITS,
+        name: "Walk through new commits",
+        parent: Some(REVIEW),
+        about: "Sent when a reviewed PR gets new commits: automatically when the PR asks for your review (and reviews of those run on their own), or when you click Walk through new commits. It resumes the Review Assist session that already read the PR, with the new head checked out beside it; if that session is gone, a new Review Assist run gets the earlier summary instead. Its answer fills a new walkthrough, kept next to the earlier ones, and its overall and agent_summary.",
+        vars: &[
+            PR_VAR,
+            ("since", "The commit the last walkthrough was made for"),
+            ("context", "What the model already knows: that it reviewed the PR in this session, or the earlier summary and findings"),
+            ("checkout", "Where the new head is checked out"),
+            ("commits", "The new commits' messages, oldest first"),
+            ("diff", "What changed since the last walkthrough (a range-diff after a rebase), or where to read it"),
+        ],
+        required: &["checkout", "diff"],
+        default: "New commits were pushed to this pull request after its last walkthrough, which was made for commit {{since}}. Walk the reviewer through what changed since then, and only that.
+
+{{context}}
+
+{{pr}}
+{{checkout}}
+
+The commits since then, oldest first:
+{{commits}}
+
+{{diff}}
+
+Return the same fields as for a review, about these changes only:
+
+1. walkthrough: how the new changes work, with what the reviewer must act on placed where it happens. Follow the rules of a review: steps of the core flow, each issue, risk or question right after the step it belongs to, file and lines in the new version on lines these commits change, short titles and details. Cover only what these commits change. When they fix or answer an earlier finding, say so in the step where it happens (\"Fixes the missing null check from the earlier walkthrough.\"). Don't repeat earlier findings they leave as they were. A follow-up that only renames, reformats or settles review nits may need one step or none.
+
+2. overall: two or three sentences: what the new commits do, whether they settle the earlier findings, and whether anything new needs a look.
+
+3. agent_summary: a briefing (roughly 200-600 words, Markdown) on the new commits for the model that answers the reviewer's questions: what changed, with file paths and function names, what it means for the earlier findings, and what you did not verify.
+
+4. title, description and author_notes: leave them empty (\"\" and []). The PR's title and description from the review stay as they are.",
+    },
+    PromptDef {
         key: SESSION_SYSTEM,
         name: "Review session",
         parent: None,
@@ -114,7 +151,7 @@ Line comments: when the reviewer wants a comment on particular code (\"comment o
         key: BRIEFING,
         name: "Briefing",
         parent: Some(SESSION_SYSTEM),
-        about: "The first message of each review session, put together from the Review Assist result. Your first question follows it.",
+        about: "The first message of each review session, put together from the Review Assist result and any walkthroughs of new commits after it. Your first question follows it. A session that already started hears about a new walkthrough of new commits with your next question.",
         vars: &[
             PR_VAR,
             ("overall", "Review Assist's two or three sentence verdict"),
@@ -123,8 +160,9 @@ Line comments: when the reviewer wants a comment on particular code (\"comment o
             ("author_notes", "The author's notes to reviewers, word for word"),
             ("walkthrough", "Every walkthrough item: id, kind, status, file and lines, title and detail"),
             ("summary", "Review Assist's detailed briefing (agent_summary)"),
+            ("new_commits", "The walkthroughs of commits pushed after the review, if any: what they cover, overall, items and summary"),
         ],
-        required: &["summary"],
+        required: &["summary", "new_commits"],
         default: "BRIEFING FROM REVIEW ASSIST
 
 {{pr}}
@@ -141,7 +179,7 @@ Walkthrough items (steps of the core flow and findings, in the order the change 
 {{walkthrough}}
 Detailed summary:
 {{summary}}
-",
+{{new_commits}}",
     },
     PromptDef {
         key: ESCALATION,

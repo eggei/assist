@@ -295,12 +295,16 @@ impl Workspace {
             return;
         }
         let (key, lines, editing) = (c.key.clone(), c.lines.clone(), c.editing.clone());
+        let item = match &c.place {
+            ComposerPlace::Files => None,
+            ComposerPlace::Item(id) => Some(id.clone()),
+        };
         let Some(rec) = self.rec_mut(&key) else { return };
         match editing.and_then(|id| rec.draft.comments.iter_mut().find(|d| d.id == id)) {
             Some(d) => d.body = body,
             None => {
-                let head_sha = rec.info.head_sha.clone();
-                rec.draft.comments.push(DraftComment { id: uuid::Uuid::new_v4().to_string(), lines, body, head_sha });
+                let (id, head_sha) = (uuid::Uuid::new_v4().to_string(), rec.info.head_sha.clone());
+                rec.draft.comments.push(DraftComment { id, lines, body, head_sha, item });
             }
         }
         rec.kept = true;

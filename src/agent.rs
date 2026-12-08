@@ -15,10 +15,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::model::{ActionKind, ItemKind, LineRef, PendingReview, PrAction, PrInfo, PrRecord, Review, WalkItem};
+use crate::model::{
+    ActionKind, ItemKind, LineRef, PendingReview, PrAction, PrInfo, PrRecord, Review, Round, RoundKind, WalkItem,
+    short_sha,
+};
 use crate::process;
 use crate::prompts;
-use crate::source::PrComment;
+use crate::source::{Delta, PrComment};
+use crate::stream;
 
 pub struct RunResult {
     pub structured: Option<Value>,
@@ -63,11 +67,54 @@ pub struct Run<'a> {
 
 impl Run<'_> {
     pub fn exec(&self, prompt: &str) -> Result<RunResult> {
+        let mut cmd = self.command();
+        cmd.args(["--output-format", "json"]);
+        let out = process::output(cmd, Some(prompt.as_bytes()), self.timeout())?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parsed: CliOut = serde_json::from_str(stdout.trim()).map_err(|e| {
+            anyhow!(
+                "claude exited with {} and no JSON ({e}): {}{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim(),
+                stdout.chars().take(400).collect::<String>()
+            )
+        })?;
+        parsed.into_result()
+    }
+
+    /// Like [`Run::exec`], handing the answer so far to `on_text` while it's written: the
+    /// structured output's `answer` with a schema, else the text.
+    pub fn exec_streaming(&self, prompt: &str, on_text: &mut dyn FnMut(&str)) -> Result<RunResult> {
+        let mut cmd = self.command();
+        cmd.args(["--output-format", "stream-json", "--verbose", "--include-partial-messages"]);
+        let mut reader = stream::Reader::new(self.schema.as_ref().map(|_| "answer"));
+        let mut last = String::new();
+        let (status, stderr) = process::lines(cmd, Some(prompt.as_bytes()), self.timeout(), |line| {
+            if let Some(text) = reader.line(line) {
+                on_text(text);
+            }
+            if !line.trim().is_empty() {
+                last = line.chars().take(400).collect();
+            }
+        })?;
+        let result = reader.result().ok_or_else(|| {
+            anyhow!("claude exited with {status} and no result: {}{last}", String::from_utf8_lossy(&stderr).trim())
+        })?;
+        let parsed: CliOut =
+            serde_json::from_value(result).map_err(|e| anyhow!("claude's result didn't parse ({e}): {last}"))?;
+        parsed.into_result()
+    }
+
+    fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.cfg.agent_timeout_minutes.max(1) * 60)
+    }
+
+    /// `claude -p` with this run's settings, but no output format.
+    fn command(&self) -> Command {
         let mut cmd = Command::new(&self.cfg.claude_bin);
         cmd.current_dir(self.cwd)
             .arg("-p")
             .args(["--model", self.model])
-            .args(["--output-format", "json"])
             // Keep the user's own skills, MCP servers and hooks out of these runs:
             // cheaper and predictable. The repo is read through the tools below.
             .arg("--safe-mode")
@@ -98,24 +145,19 @@ impl Run<'_> {
         for d in &self.extra_dirs {
             cmd.args(["--add-dir", d]);
         }
-        let timeout = std::time::Duration::from_secs(self.cfg.agent_timeout_minutes.max(1) * 60);
-        let out = process::output(cmd, Some(prompt.as_bytes()), timeout)?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let parsed: CliOut = serde_json::from_str(stdout.trim()).map_err(|e| {
-            anyhow!(
-                "claude exited with {} and no JSON ({e}): {}{}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr).trim(),
-                stdout.chars().take(400).collect::<String>()
-            )
-        })?;
-        if parsed.is_error {
-            bail!("claude: {} {}", parsed.subtype, parsed.result);
+        cmd
+    }
+}
+
+impl CliOut {
+    fn into_result(self) -> Result<RunResult> {
+        if self.is_error {
+            bail!("claude: {} {}", self.subtype, self.result);
         }
-        let structured = parsed
+        let structured = self
             .structured_output
-            .or_else(|| serde_json::from_str::<Value>(parsed.result.trim()).ok().filter(|v| v.is_object()));
-        Ok(RunResult { structured, text: parsed.result, cost: parsed.total_cost_usd })
+            .or_else(|| serde_json::from_str::<Value>(self.result.trim()).ok().filter(|v| v.is_object()));
+        Ok(RunResult { structured, text: self.result, cost: self.total_cost_usd })
     }
 }
 
@@ -205,7 +247,7 @@ pub fn review(
     let res = Run {
         cfg,
         model: &cfg.assist_model,
-        effort: "",
+        effort: &cfg.assist_effort,
         cwd: worktree,
         session: Session::New(session),
         system: None,
@@ -353,7 +395,7 @@ pub fn recover_review(
     let res = Run {
         cfg,
         model: &cfg.assist_model,
-        effort: "",
+        effort: &cfg.assist_effort,
         cwd: &wt,
         session: Session::Resume(&pending.session_id),
         system: None,
@@ -367,6 +409,163 @@ pub fn recover_review(
         .structured
         .ok_or_else(|| anyhow!("the resumed review came back without structured output: {}", res.text))?;
     Ok(review_from_value(&v, &pending.head_sha, &pending.session_id, res.cost, &wt))
+}
+
+/// How a walkthrough of new commits runs.
+pub enum RoundRun<'a> {
+    /// Resumes the Review Assist session that already read the PR, in the checkout it ran in.
+    Resume { session: &'a str, cwd: &'a Path },
+    /// That session is gone: a new one, in the new head's checkout, told what the earlier
+    /// walkthroughs found (see [`earlier_walkthroughs`]).
+    Fresh { session: &'a str, earlier: &'a str },
+}
+
+/// Walks through what changed on the PR since its last walkthrough (`delta`), with the new
+/// head checked out at `head_wt` and the changes saved at `delta_path`.
+pub fn walk_new_commits(
+    cfg: &Config,
+    pr: &PrInfo,
+    delta: &Delta,
+    delta_path: &Path,
+    head_wt: &Path,
+    run: RoundRun,
+) -> Result<Round> {
+    let (since, head) = (short_sha(&delta.since), short_sha(&delta.head));
+    let what = if delta.rewritten {
+        format!(
+            "The branch was rebased or force-pushed since {since}, so its commits were rewritten. What follows is `git range-diff` of the PR's commits before and after: `=` marks a commit that didn't change, `!` one that did, `<` one that is gone and `>` a new one; the indented diff lines show how each commit's own patch changed. Changes that came in from the base branch are left out."
+        )
+    } else {
+        format!("What changed from {since} to {head} (`git diff {since} {head}`) follows.")
+    };
+    let diff_part = if delta.diff.len() <= cfg.max_inline_diff_kb * 1000 {
+        format!("{what} It is also saved at {}.\n\n```diff\n{}\n```", delta_path.display(), delta.diff)
+    } else {
+        format!(
+            "{what} It is large ({} KB): read it from {} in parts with the Read tool.",
+            delta.diff.len() / 1024,
+            delta_path.display()
+        )
+    };
+    let (session, cwd, context, checkout) = match run {
+        RoundRun::Resume { session, cwd } => (
+            session,
+            cwd,
+            "You reviewed this PR earlier in this session; build on what you read then.".to_string(),
+            format!(
+                "The new head ({head}) is checked out at {}. Your working directory still holds the commit you reviewed, so read the new code from that folder.",
+                head_wt.display()
+            ),
+        ),
+        RoundRun::Fresh { session, earlier } => (
+            session,
+            head_wt,
+            format!(
+                "You haven't seen this PR before. Its earlier walkthroughs found this:\n\n{earlier}\nRead the code where you need more than this."
+            ),
+            format!("Your working directory is a checkout of the new head ({head})."),
+        ),
+    };
+    let commits = if delta.log.trim().is_empty() { "(none)" } else { delta.log.trim() };
+    let prompt = cfg.render_prompt(
+        prompts::NEW_COMMITS,
+        &[
+            ("pr", &pr_header(pr)),
+            ("since", since),
+            ("context", &context),
+            ("checkout", &checkout),
+            ("commits", commits),
+            ("diff", &diff_part),
+        ],
+    );
+    let diff_dir = delta_path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let resumed = matches!(run, RoundRun::Resume { .. });
+    let mut extra_dirs = vec![diff_dir];
+    if resumed {
+        extra_dirs.push(head_wt.to_string_lossy().into_owned());
+    }
+    let res = Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: &cfg.assist_effort,
+        cwd,
+        session: if resumed { Session::Resume(session) } else { Session::New(session) },
+        system: None,
+        schema: Some(review_schema()),
+        tools: "Read,Grep,Glob",
+        extra_dirs,
+        name: (!resumed).then(|| format!("assist new commits {} {}", pr.repo_name, pr.label())),
+    }
+    .exec(&prompt)?;
+    let v = res
+        .structured
+        .ok_or_else(|| anyhow!("the walkthrough of new commits came back without structured output: {}", res.text))?;
+    let r = review_from_value(&v, &delta.head, session, res.cost, cwd);
+    Ok(Round {
+        kind: RoundKind::NewCommits,
+        since_sha: delta.since.clone(),
+        base_sha: delta.base.clone(),
+        head_sha: delta.head.clone(),
+        commits: delta.commits,
+        rewritten: delta.rewritten,
+        walkthrough: r.walkthrough,
+        overall: r.overall,
+        agent_summary: r.agent_summary,
+        assist_session_id: r.assist_session_id,
+        cost_usd: r.cost_usd,
+        created_at: r.created_at,
+        worktree: r.worktree,
+    })
+}
+
+/// Walkthrough items for a briefing: id, kind, status, place, title and detail.
+fn items_text(items: &[WalkItem]) -> String {
+    let mut out = String::new();
+    for it in items {
+        out.push_str(&format!(
+            "- {} [{}] ({:?}) {}:{}-{} — {}\n  {}\n",
+            it.id,
+            it.kind.label(),
+            it.status,
+            it.file,
+            it.line_start,
+            it.line_end,
+            it.title,
+            it.detail
+        ));
+    }
+    out
+}
+
+/// What the review and the rounds after it found, for a new Review Assist session that
+/// walks through new commits without having read the PR.
+pub fn earlier_walkthroughs(rec: &PrRecord) -> String {
+    let Some(r) = rec.review.as_ref() else { return String::new() };
+    let mut out = format!(
+        "Review (for {}):\nOverall: {}\n\nSummary:\n{}\n\nItems:\n{}",
+        short_sha(&r.head_sha),
+        r.overall,
+        r.agent_summary,
+        items_text(&r.walkthrough)
+    );
+    for (_, round) in rec.follow_ups() {
+        out.push('\n');
+        out.push_str(&round_text(round));
+    }
+    out
+}
+
+/// One walkthrough of new commits, for the review session.
+pub fn round_text(round: &Round) -> String {
+    let rebased = if round.rewritten { " The branch was rebased or force-pushed." } else { "" };
+    format!(
+        "Walkthrough of new commits ({}, head {}).{rebased}\nOverall: {}\n\nItems:\n{}\nSummary:\n{}\n",
+        round.describe(),
+        short_sha(&round.head_sha),
+        round.overall,
+        items_text(&round.walkthrough),
+        round.agent_summary
+    )
 }
 
 fn answer_schema() -> Value {
@@ -403,19 +602,16 @@ fn answer_schema() -> Value {
 
 pub fn briefing(cfg: &Config, rec: &PrRecord) -> String {
     let Some(r) = rec.review.as_ref() else { return String::new() };
-    let mut items = String::new();
-    for it in &r.walkthrough {
-        items.push_str(&format!(
-            "- {} [{}] ({:?}) {}:{}-{} — {}\n  {}\n",
-            it.id,
-            it.kind.label(),
-            it.status,
-            it.file,
-            it.line_start,
-            it.line_end,
-            it.title,
-            it.detail
-        ));
+    let items = items_text(&r.walkthrough);
+    let mut new_commits = String::new();
+    for (_, round) in rec.follow_ups() {
+        if new_commits.is_empty() {
+            new_commits.push_str(
+                "NEW COMMITS SINCE THE REVIEW (oldest first; the latest is what the reviewer sees first)\n\n",
+            );
+        }
+        new_commits.push_str(&round_text(round));
+        new_commits.push('\n');
     }
     let header = pr_header(&rec.info);
     let notes = if r.author_notes.is_empty() {
@@ -433,6 +629,7 @@ pub fn briefing(cfg: &Config, rec: &PrRecord) -> String {
             ("author_notes", &notes),
             ("walkthrough", &items),
             ("summary", &r.agent_summary),
+            ("new_commits", &new_commits),
         ],
     )
 }
@@ -487,6 +684,7 @@ fn comment_lines(a: &Value) -> Option<LineRef> {
 }
 
 /// Sends one message to the PR's review session (fast model). Starts the session with the briefing if needed.
+/// `on_text` gets the answer so far while it's written.
 pub fn ask_session(
     cfg: &Config,
     rec: &PrRecord,
@@ -494,6 +692,7 @@ pub fn ask_session(
     started: bool,
     cwd: &Path,
     message: &str,
+    on_text: &mut dyn FnMut(&str),
 ) -> Result<Answer> {
     let prompt = if started { message.to_string() } else { format!("{}\n\n---\n\n{message}", briefing(cfg, rec)) };
     let system = cfg.render_prompt(prompts::SESSION_SYSTEM, &[]);
@@ -509,17 +708,24 @@ pub fn ask_session(
         extra_dirs: vec![],
         name: if started { None } else { Some(session_name(rec)) },
     }
-    .exec(&prompt)?;
+    .exec_streaming(&prompt, on_text)?;
     Ok(parse_answer(res))
 }
 
 /// Review Assist answers an escalated question, in the session that reviewed the PR.
-pub fn ask_assist(cfg: &Config, assist_session: &str, cwd: &Path, question: &str) -> Result<(String, f64)> {
+/// `on_text` gets the answer so far while it's written.
+pub fn ask_assist(
+    cfg: &Config,
+    assist_session: &str,
+    cwd: &Path,
+    question: &str,
+    on_text: &mut dyn FnMut(&str),
+) -> Result<(String, f64)> {
     let prompt = cfg.render_prompt(prompts::ESCALATION, &[("question", question)]);
     let res = Run {
         cfg,
         model: &cfg.assist_model,
-        effort: "",
+        effort: &cfg.assist_effort,
         cwd,
         session: Session::Resume(assist_session),
         system: None,
@@ -528,7 +734,7 @@ pub fn ask_assist(cfg: &Config, assist_session: &str, cwd: &Path, question: &str
         extra_dirs: vec![],
         name: None,
     }
-    .exec(&prompt)?;
+    .exec_streaming(&prompt, on_text)?;
     Ok((res.text, res.cost))
 }
 
@@ -566,6 +772,43 @@ mod tests {
     }
 
     #[test]
+    fn the_briefing_includes_the_walkthroughs_of_new_commits() {
+        let cfg = Config::default();
+        let mut rec = crate::actions::tests::reviewed();
+        let plain = briefing(&cfg, &rec);
+        assert!(!plain.contains("NEW COMMITS"));
+        let v = json!({"title": "", "description": "", "author_notes": [], "overall": "Adds the retry.", "agent_summary": "Retry loop in net.rs.",
+                       "walkthrough": [{"title": "Retries forever", "detail": "No cap.", "kind": "issue", "file": "net.rs", "line_start": 9, "line_end": 9, "order_reason": "r"}]});
+        let r = review_from_value(&v, "bbb", "s", 0.0, Path::new("/wt"));
+        rec.add_round(Round {
+            kind: RoundKind::NewCommits,
+            since_sha: "a".repeat(40),
+            base_sha: "a".repeat(40),
+            head_sha: "b".repeat(40),
+            commits: 2,
+            rewritten: false,
+            walkthrough: r.walkthrough,
+            overall: r.overall,
+            agent_summary: r.agent_summary,
+            assist_session_id: "s".into(),
+            cost_usd: 0.,
+            created_at: chrono::Utc::now(),
+            worktree: None,
+        });
+        let b = briefing(&cfg, &rec);
+        assert!(b.starts_with(&plain.trim_end()[..plain.trim_end().len() - 1]), "the review's briefing comes first");
+        for part in [
+            "2 commits since aaaaaaa",
+            "Adds the retry.",
+            "- W2 [issue] (Open) net.rs:9-9 — Retries forever",
+            "Retry loop in net.rs.",
+        ] {
+            assert!(b.contains(part), "{part} missing from:\n{b}");
+        }
+        assert!(earlier_walkthroughs(&rec).contains("Retries forever"), "a fresh run hears what was found");
+    }
+
+    #[test]
     fn the_session_puts_line_comments_on_lines_of_either_side() {
         let structured = json!({"answer": "Added.", "escalate": "", "actions": [
             {"kind": "line_comment", "body": "Check for None here.", "item_id": "", "path": "src/a.rs", "line": 14, "start_line": 12},
@@ -580,6 +823,87 @@ mod tests {
         assert_eq!(lines, vec![at(12, 14, true), at(7, 7, false), None, None]);
         assert_eq!(a.actions[0].kind, ActionKind::LineComment);
         assert_eq!(a.actions[0].body, "Check for None here.");
+    }
+
+    /// A stand-in for `claude` that reads the prompt and prints `out`.
+    fn fake_claude(dir: &Path, out: &str) -> String {
+        use std::os::unix::fs::PermissionsExt as _;
+        let data = dir.join("out.jsonl");
+        std::fs::write(&data, out).unwrap();
+        let bin = dir.join("claude");
+        std::fs::write(&bin, format!("#!/bin/sh\ncat > /dev/null\ncat '{}'\necho done >&2\n", data.display())).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bin.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_streamed_answer_shows_as_it_comes_and_ends_as_the_result() {
+        let dir = std::env::temp_dir().join(format!("assist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = Config {
+            claude_bin: fake_claude(&dir, include_str!("fixtures/stream-structured.jsonl")),
+            ..Config::default()
+        };
+        let run = Run {
+            cfg: &cfg,
+            model: "haiku",
+            effort: "",
+            cwd: &dir,
+            session: Session::New("s"),
+            system: None,
+            schema: Some(answer_schema()),
+            tools: "Read,Grep,Glob",
+            extra_dirs: vec![],
+            name: None,
+        };
+        let mut shown = Vec::new();
+        let res = run.exec_streaming("hi", &mut |t| shown.push(t.to_string())).unwrap();
+        let a = parse_answer(res);
+        assert!(shown.len() > 3, "{shown:?}");
+        assert_eq!(shown.last(), Some(&a.answer));
+        assert!(a.answer.ends_with("celebrate 🎉."), "{}", a.answer);
+        assert!(a.escalate.is_empty() && a.actions.is_empty());
+        assert!(a.cost > 0.0);
+
+        // A run that ends without a result says what it printed.
+        let cfg = Config { claude_bin: fake_claude(&dir, "{\"type\":\"system\"}\n"), ..cfg.clone() };
+        let err = Run { cfg: &cfg, ..run }.exec_streaming("hi", &mut |_| {}).err().unwrap();
+        assert!(err.to_string().contains("no result: done"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Streams one real answer on Haiku (costs a little): `cargo test live_stream -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_stream_shows_the_answer_as_it_comes() {
+        let cfg = Config::default();
+        let dir = std::env::temp_dir();
+        let run = |schema: Option<Value>, prompt: &str| {
+            let mut shown = Vec::new();
+            let res = Run {
+                cfg: &cfg,
+                model: "haiku",
+                effort: "low",
+                cwd: &dir,
+                session: Session::New(&uuid::Uuid::new_v4().to_string()),
+                system: None,
+                schema,
+                tools: "Read,Grep,Glob",
+                extra_dirs: vec![],
+                name: None,
+            }
+            .exec_streaming(prompt, &mut |t| shown.push(t.to_string()))
+            .unwrap();
+            (shown, res)
+        };
+        let (shown, res) =
+            run(Some(answer_schema()), "Answer in three sentences: why do tests matter? No actions, empty escalate.");
+        let a = parse_answer(res);
+        assert!(shown.len() > 2, "{shown:?}");
+        assert_eq!(shown.last(), Some(&a.answer));
+        let (shown, res) = run(None, "Answer in three sentences: why do tests matter?");
+        assert!(shown.len() > 2, "{shown:?}");
+        assert_eq!(shown.last(), Some(&res.text));
     }
 
     #[test]

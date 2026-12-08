@@ -33,7 +33,7 @@ impl Workspace {
         let mut list = v_flex().w(px(250.)).flex_none().h_full().py_2().gap_0p5().border_r_1().border_color(p.border);
         let fix = format!("{} · {}", crate::app::FIX_MODEL, crate::app::FIX_EFFORT);
         let groups: [(&[&str], _, _); 3] = [
-            (&[prompts::REVIEW], "Review", self.cfg.assist_model.clone()),
+            (&[prompts::REVIEW], "Review", self.cfg.assist_label()),
             (&[prompts::SESSION_SYSTEM], "Questions", self.cfg.fast_label()),
             (&[prompts::FIX_CI, prompts::FIX_COMMENT], "Your PRs", fix),
         ];

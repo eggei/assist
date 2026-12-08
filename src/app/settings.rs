@@ -56,6 +56,7 @@ mod tests {
         let limit = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.cfg.review_limit());
         draw(cx);
         assert!(cx.debug_bounds("reviews-warning").is_none());
+        assert!(cx.debug_bounds("assist-model").is_some(), "Review Assist's model and effort are shown");
 
         let switch = cx.debug_bounds("limit-reviews").expect("the switch is drawn");
         cx.simulate_click(switch.center(), Modifiers::default());

@@ -15,5 +15,5 @@ When an approved PR gets new commits (its head moves past the commit you approve
 Open points:
 
 - Which commit counts as "approved": your own approval's commit, from `latestReviews` (needs the review's `commit` field), or the head Review Assist reviewed.
-- The checker's prompt and output schema: probably a short verdict, a `needs_attention` flag and one line for the row. It could reuse the Review Assist session (cheap, since it already knows the PR) or run on the fast model against `git diff <approved>..<head>`.
+- The checker's prompt and output schema: probably a short verdict, a `needs_attention` flag and one line for the row. It could reuse the Review Assist session (cheap, since it already knows the PR) or run on the fast model against `git diff <approved>..<head>`. The walkthrough of new commits already does the reading: `source::delta` finds what changed (a range-diff after a rebase), and `agent::walk_new_commits` resumes the Review Assist session or starts a fresh one. A checker could add its flag to that run's schema and read it from the `Round`.
 - Where its result lives (`PrRecord`), and clearing it once you've looked at the PR again.

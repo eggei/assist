@@ -17,6 +17,7 @@ mod prompts;
 mod shell_path;
 mod source;
 mod store;
+mod stream;
 mod sync;
 mod ui;
 

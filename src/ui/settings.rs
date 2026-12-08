@@ -82,6 +82,37 @@ impl Workspace {
             })
             .child(div().text_xs().text_color(p.muted).child(now));
 
+        let model_row = |id: &'static str, role: &'static str, label: String, what: &'static str| {
+            v_flex()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(role))
+                        .child(div().debug_selector(move || id.into()).font_weight(FontWeight::MEDIUM).child(label)),
+                )
+                .child(div().text_xs().text_color(p.muted).child(what))
+        };
+        let models = v_flex()
+            .gap_2()
+            .child(heading(p, "Models"))
+            .child(model_row(
+                "assist-model",
+                "Review Assist",
+                self.cfg.assist_label(),
+                "The deep review of each PR, and the questions the review session escalates to it.",
+            ))
+            .child(model_row(
+                "session-model",
+                "Review session",
+                self.cfg.fast_label(),
+                "Answers your questions about the PR and proposes actions.",
+            ))
+            .child(div().text_xs().text_color(p.muted).child(
+                "Model and effort: assist_model and assist_effort, fast_model and fast_effort in the settings \
+                 file. Effort goes from low to max; empty uses Claude Code's default.",
+            ));
+
         let show_notch = self.cfg.show_notch;
         let ws = cx.entity().downgrade();
         let notch = v_flex()
@@ -114,6 +145,7 @@ impl Workspace {
                 ),
             )
             .child(reviews)
+            .child(models)
             // The notch indicator is macOS only: elsewhere it never opens.
             .when(cfg!(target_os = "macos"), |d| d.child(notch))
     }
