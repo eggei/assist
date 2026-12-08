@@ -103,7 +103,10 @@ impl Workspace {
         }
 
         let body: AnyElement = match self.tab {
-            Tab::Overview => self.render_overview(p, &rec, window, cx).into_any_element(),
+            Tab::Overview => {
+                let body = self.render_overview(p, &rec, window, cx).into_any_element();
+                self.overview_with_selection_bar(p, body, window, cx)
+            }
             Tab::Walkthrough => self.render_walkthrough(p, &rec, window, cx).into_any_element(),
             Tab::Files => self.render_files(p, &rec, cx).into_any_element(),
             Tab::Review => self.render_review(p, &rec, window, cx).into_any_element(),

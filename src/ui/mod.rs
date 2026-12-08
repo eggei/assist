@@ -11,6 +11,7 @@ mod own;
 mod pr_view;
 mod prompt_editor;
 mod review_tab;
+mod selection_bar;
 mod session;
 mod settings;
 mod shortcuts;

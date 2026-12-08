@@ -285,6 +285,43 @@ pub fn span_on_side(
     })
 }
 
+/// Where text highlighted outside a diff (say, a code block in the Overview) sits in the
+/// diff: the file and the new side's lines it covers, when exactly one place in one hunk
+/// matches. Blank lines and the whitespace around each line don't count, so a quote that
+/// was re-indented still matches; the first and last lines may be cut short, as a drag
+/// that starts or ends mid-line leaves them. Too little text to tell code from prose
+/// matches nothing.
+pub fn locate_code(files: &[FilePatch], selected: &str) -> Option<(String, usize, usize)> {
+    let sel: Vec<&str> = selected.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let k = sel.len();
+    if sel.iter().map(|l| l.len()).sum::<usize>() < 12 {
+        return None;
+    }
+    let matches = |w: &[(usize, &str)]| match k {
+        // One line: the whole line, or a good part of it.
+        1 => w[0].1 == sel[0] || (sel[0].len() >= 20 && w[0].1.contains(sel[0])),
+        _ => w[0].1.ends_with(sel[0]) && w[k - 1].1.starts_with(sel[k - 1]) && (1..k - 1).all(|i| w[i].1 == sel[i]),
+    };
+    let mut found = None;
+    for f in files {
+        for h in &f.hunks {
+            let rows: Vec<(usize, &str)> = h
+                .lines
+                .iter()
+                .filter_map(|l| l.new.map(|n| (n, l.text.trim())))
+                .filter(|(_, t)| !t.is_empty())
+                .collect();
+            for w in rows.windows(k).filter(|w| matches(w)) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((f.path.clone(), w[0].0, w[k - 1].0));
+            }
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,5 +408,26 @@ mod tests {
         assert_eq!(lines_text(&files, "src/a.rs", true, 12, 11), "    new();\n    more();");
         assert_eq!(lines_text(&files, "src/a.rs", false, 11, 11), "    old();");
         assert_eq!(lines_text(&files, "nope.rs", true, 1, 2), "");
+    }
+
+    #[test]
+    fn finds_code_quoted_outside_the_diff() {
+        let files = parse(PATCH);
+        // A code block that re-indents lines 11-12 of the new side.
+        assert_eq!(locate_code(&files, "new();\nmore();\n"), Some(("src/a.rs".into(), 11, 12)));
+        // A drag that starts and ends mid-line, across the context line.
+        assert_eq!(locate_code(&files, "a() {\n    new();\n    mo"), Some(("src/a.rs".into(), 10, 12)));
+        // One short line is too little to tell code from prose.
+        assert_eq!(locate_code(&files, "    more();  "), None);
+        let long = "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1,1 +1,2 @@\n x\n+let total = items.iter().sum::<u32>();\n";
+        let files = parse(long);
+        assert_eq!(locate_code(&files, "let total = items.iter().sum::<u32>();"), Some(("b.rs".into(), 2, 2)));
+        assert_eq!(locate_code(&files, "items.iter().sum::<u32>()"), Some(("b.rs".into(), 2, 2)), "part of a line");
+        // Deleted lines aren't on the new side, and prose matches nothing.
+        assert_eq!(locate_code(&parse(PATCH), "old();\nnew();"), None);
+        assert_eq!(locate_code(&files, "This PR adds a total to the summary."), None);
+        // Two places match: no telling which one was meant.
+        let twice = format!("{long}@@ -9,1 +10,2 @@\n y\n+let total = items.iter().sum::<u32>();\n");
+        assert_eq!(locate_code(&parse(&twice), "let total = items.iter().sum::<u32>();"), None);
     }
 }

@@ -178,12 +178,17 @@ impl Workspace {
                 self.note_unsent(&key, |u| u.chat = text, cx);
             }
         }
-        input.update(cx, |s, cx| {
-            let last = s.value().split('\n').count().saturating_sub(1) as u32;
-            s.set_cursor_position(Position::new(last, u32::MAX), window, cx);
-        });
+        cursor_to_end(&input, window, cx);
         cx.notify();
     }
+}
+
+/// Focuses `input` with the cursor after its last character.
+pub(super) fn cursor_to_end(input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
+    input.update(cx, |s, cx| {
+        let last = s.value().split('\n').count().saturating_sub(1) as u32;
+        s.set_cursor_position(Position::new(last, u32::MAX), window, cx);
+    });
 }
 
 #[cfg(test)]

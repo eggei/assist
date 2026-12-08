@@ -8,6 +8,7 @@
 //! - `prompt_editor`: the prompt editor
 //! - `settings`: the settings view
 //! - `shortcuts`: keyboard shortcuts: their keys in the keymap, what they do, recording them
+//! - `selection`: the toolbar over text highlighted in the Overview (Ask, Comment)
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
@@ -20,6 +21,7 @@ mod own;
 mod prompt_editor;
 mod review;
 mod review_draft;
+mod selection;
 mod session;
 mod settings;
 pub mod shortcuts;
@@ -33,6 +35,7 @@ pub use find::{
 };
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use selection::SelectionBar;
 pub use session::Asked;
 pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession};
 
@@ -171,6 +174,9 @@ pub struct Workspace {
     /// pressed for it wasn't taken.
     pub recording: Option<crate::shortcuts::Shortcut>,
     pub record_note: Option<String>,
+    /// The toolbar over text highlighted in the Overview, and where the last press there began.
+    pub selection_bar: Option<SelectionBar>,
+    pub overview_press: Option<Point<Pixels>>,
     subs: Vec<Subscription>,
 }
 
@@ -394,6 +400,8 @@ impl Workspace {
             finder,
             recording: None,
             record_note: None,
+            selection_bar: None,
+            overview_press: None,
             subs,
         };
         window.focus(&this.focus, cx);
