@@ -52,7 +52,8 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | Setting | Default | |
 |---|---|---|
 | `repos` | `[]` | local clones to watch |
-| `poll_minutes` | 5 | how often to check for PRs |
+| `poll_minutes` | 5 | how often to look for new PRs and review requests |
+| `status_seconds` | 30 | how often to check where the listed PRs stand (reviews, CI, new commits and comments). One GraphQL request covers every PR of a project. Never below 15, and raised further when there are so many PRs that checks would use more than a quarter of GitHub's 5,000 points an hour; **Settings → PR status** shows the current minimum |
 | `cleanup_minutes` | 60 | how often to look for merged PRs |
 | `assist_model` | `opus` | Review Assist and escalations |
 | `assist_effort` | `high` | Review Assist's effort: `low` to `max`, empty for the CLI's default |
@@ -67,6 +68,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `limit_parallel_reviews` | `true` | false starts every queued review at once |
 | `max_inline_diff_kb` | 350 | larger diffs are read from the worktree instead of the prompt |
 | `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right) |
+| `hidden_prs` | `[]` | PRs you hid from the list (**Hide** on a row, or right-click it); they wait under **Hidden** at the bottom and don't count in the notch |
 | `[prompts]` | | edited prompts only |
 
 **Settings** at the top right sets how many reviews run at once, or turns the limit off, and shows the model and effort each role runs on.

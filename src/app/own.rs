@@ -28,6 +28,7 @@ impl Workspace {
         if self.rec_mut(key).is_some_and(|r| r.mark_seen()) {
             self.save(key);
         }
+        self.refresh_status(key, cx);
         cx.notify();
     }
 
@@ -190,7 +191,16 @@ impl Workspace {
                 match res {
                     Ok(()) => {
                         this.status = format!("Merged {label}.");
-                        this.mark_seen(&key, cx);
+                        if this.rec_mut(&key).is_some_and(|r| r.mark_seen()) {
+                            this.save(&key);
+                        }
+                        // Out of the list and the notch now; asking GitHub confirms the merge
+                        // and deletes what assist kept for it.
+                        if let Some(r) = this.rec_mut(&key) {
+                            r.closed = true;
+                        }
+                        let merged: Vec<PrRecord> = this.rec(&key).cloned().into_iter().collect();
+                        this.check_gone(merged, cx);
                         this.poll(cx);
                     }
                     Err(e) => {

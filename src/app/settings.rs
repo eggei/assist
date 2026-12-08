@@ -72,4 +72,50 @@ mod tests {
         draw(cx);
         assert_eq!(limit(cx), Some(3));
     }
+
+    /// − and + step the status interval; − stops at the floor the rate limit sets.
+    #[gpui::test]
+    fn settings_change_how_often_pr_status_is_checked(cx: &mut TestAppContext) {
+        use crate::source::status::MIN_SECONDS;
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(size(px(1400.), px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.clear();
+                ws.set_status_seconds(30, cx);
+                ws.toggle_settings(cx);
+            })
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            })
+        };
+        let every = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.status_interval());
+        let click = |cx: &mut VisualTestContext, id: &'static str| {
+            let b = cx.debug_bounds(id).expect("the button is drawn");
+            cx.simulate_click(b.center(), Modifiers::default());
+            draw(cx);
+        };
+        draw(cx);
+        click(cx, "status-more");
+        assert_eq!(every(cx), 45);
+        for _ in 0..5 {
+            click(cx, "status-fewer");
+        }
+        assert_eq!(every(cx), MIN_SECONDS, "no further than the floor");
+        assert_eq!(ws.read_with(cx, |ws, _| ws.cfg.status_seconds), MIN_SECONDS);
+    }
 }
