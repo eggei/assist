@@ -190,7 +190,8 @@ impl Workspace {
                     .when_some(url, |d, url| {
                         d.child(
                             Button::new("open")
-                                .label("Open on GitHub ↗")
+                                .icon(gpui_kit::assets::IconName::ExternalLink)
+                                .label("Open on GitHub")
                                 .small()
                                 .ghost()
                                 .on_click(move |_, _, cx| cx.open_url(&url)),

@@ -233,6 +233,7 @@ impl Workspace {
                                 .gap_1()
                                 .child(
                                     Button::new("open-claude-code")
+                                        .icon(gpui_kit::assets::IconName::SquareTerminal)
                                         .label("Open in Claude Code")
                                         .xsmall()
                                         .outline()
@@ -286,6 +287,7 @@ impl Workspace {
                             .when(rec.review.is_some(), |d| {
                                 d.child(
                                     Button::new("chat-claude-code")
+                                        .icon(gpui_kit::assets::IconName::SquareTerminal)
                                         .label("Claude Code")
                                         .xsmall()
                                         .ghost()
