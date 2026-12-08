@@ -147,7 +147,6 @@ impl Workspace {
                 f.diagnosis = d.diagnosis;
                 f.related = d.related;
                 f.cost = d.cost;
-                self.spent += d.cost;
                 self.status = match &version {
                     Some((p, n)) => format!("{id}: updated the {} guidance to version {n}.", prompts::def(p).name),
                     None => format!("{id}: no prompt change; kept it in the log."),

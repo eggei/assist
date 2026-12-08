@@ -110,7 +110,7 @@ only `Pal` fields and theme tokens, never hex colors, and check both appearances
 ### Title bar and status bar (`src/ui/mod.rs`)
 
 No change, apart from using `faint` for the status bar separators if any are added. The
-session's total spend stays in the status bar: that is the one place cost is shown.
+tokens assist's Claude runs used since launch stay in the status bar, with the breakdown on hover.
 
 ### PR header (`render_header` in `src/ui/pr_view.rs`)
 

@@ -191,7 +191,6 @@ pub struct Workspace {
     /// The PRs of each waiting or running joint review, by the key of each of them.
     pub joint: HashMap<String, Vec<String>>,
     pub polling: bool,
-    pub spent: f64,
     pub chat_scroll: ScrollHandle,
     pub last_chat_len: usize,
     /// Focused when nothing else is, so Cmd-C reaches the root and copies selected text.
@@ -460,7 +459,6 @@ impl Workspace {
             picked: Vec::new(),
             joint: HashMap::new(),
             polling: false,
-            spent: 0.0,
             chat_scroll: ScrollHandle::new(),
             last_chat_len: 0,
             focus: cx.focus_handle(),

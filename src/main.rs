@@ -24,6 +24,7 @@ mod store;
 mod stream;
 mod sync;
 mod ui;
+mod usage;
 
 use gpui_kit::component::Theme;
 use gpui_kit::*;

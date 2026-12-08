@@ -271,7 +271,6 @@ impl Workspace {
         let Some(rec) = self.rec_mut(key) else { return };
         // A round adds to the review: the PR stays reviewed whatever happens to it.
         rec.status = if rec.review.is_some() { ReviewStatus::Reviewed } else { ReviewStatus::NotReviewed };
-        let mut cost = 0.;
         match res {
             Ok(round) => {
                 log::info!(
@@ -279,7 +278,6 @@ impl Workspace {
                     round.walkthrough.len(),
                     round.cost_usd
                 );
-                cost = round.cost_usd;
                 rec.add_round(round);
                 rec.status_note.clear();
                 // A session that already started was briefed without it: it hears with the next question.
@@ -297,7 +295,6 @@ impl Workspace {
                 rec.status_note = format!("Couldn't walk through the new commits: {e}");
             }
         }
-        self.spent += cost;
         self.save(key);
         self.pump(cx);
         cx.notify();
@@ -314,7 +311,6 @@ impl Workspace {
         }
         match res {
             Ok(review) => {
-                let cost = review.cost_usd;
                 let sha = review.head_sha.clone();
                 let had_session = rec.session_started;
                 // The review it replaces stays reachable as an earlier walkthrough.
@@ -336,7 +332,6 @@ impl Workspace {
                 }
                 // Archiving the old review renumbers the rounds.
                 self.walk_shown.remove(&key);
-                self.spent += cost;
                 if self.selected.as_deref() == Some(&key) && self.tab == Tab::Overview {
                     self.tab = Tab::Walkthrough;
                 }
