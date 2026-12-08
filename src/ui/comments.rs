@@ -80,7 +80,7 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
                 } else {
                     c.lines.place()
                 }))
-                .child(Button::new("composer-close").label("×").xsmall().ghost().tooltip("Close").on_click(
+                .child(Button::new("composer-close").icon(gpui_kit::assets::IconName::X).xsmall().ghost().tooltip("Close").on_click(
                     move |_, window, cx| {
                         w_close.update(cx, |ws, cx| ws.close_composer(window, cx)).ok();
                     },
@@ -116,6 +116,7 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
                     )
                     .child(
                         Button::new("composer-claude-code")
+                            .icon(gpui_kit::assets::IconName::SquareTerminal)
                             .label("Ask in Claude Code")
                             .xsmall()
                             .ghost()

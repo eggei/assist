@@ -43,7 +43,11 @@ state, or guide them to the next action? If not, remove it.
    names, "worktree", per-review cost or internal agent names in running text, except where
    noted below.
 8. **No decorative glyphs.** Status glyphs (`○ ◌ ● ! ✓`) in the PR list go. Keep `▸`/`▾` on
-   toggles and `↗` on links that leave the app.
+   toggles and `↗` on in-app links that jump to a file.
+9. **Icons only where they save reading** (Lucide, through `gpui_kit::assets::IconName`): a
+   button that leaves the app (an external-link icon for GitHub, a terminal icon for Claude
+   Code), icon-only controls everyone knows (refresh, previous/next, close) with a tooltip,
+   and menu items. Never as decoration beside a label that already says it.
 
 ## Tokens (`src/ui/theme.rs`)
 

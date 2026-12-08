@@ -132,9 +132,11 @@ impl Workspace {
                     .child(self.render_mode_toggle(p, cx))
                     .child(
                         Button::new("refresh")
-                            .label(if self.polling { "Checking…" } else { "Refresh" })
+                            .icon(gpui_kit::assets::IconName::RefreshCw)
+                            .loading(self.polling)
                             .ghost()
                             .xsmall()
+                            .tooltip(if self.polling { "Checking…" } else { "Check for PRs now" })
                             .on_click(cx.listener(|this, _, _, cx| this.poll(cx))),
                     ),
             )

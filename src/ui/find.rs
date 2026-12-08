@@ -75,7 +75,7 @@ impl Workspace {
                 )
                 .child(
                     Button::new("find-prev")
-                        .label("↑")
+                        .icon(gpui_kit::assets::IconName::ChevronUp)
                         .xsmall()
                         .ghost()
                         .tooltip("Previous match (Shift+Enter, Cmd+Shift+G)")
@@ -83,17 +83,22 @@ impl Workspace {
                 )
                 .child(
                     Button::new("find-next")
-                        .label("↓")
+                        .icon(gpui_kit::assets::IconName::ChevronDown)
                         .xsmall()
                         .ghost()
                         .tooltip("Next match (Enter, Cmd+G)")
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
                 )
-                .child(Button::new("find-close").label("×").xsmall().ghost().tooltip("Close (Esc)").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.close_find(window, cx);
-                    }),
-                ))
+                .child(
+                    Button::new("find-close")
+                        .icon(gpui_kit::assets::IconName::X)
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Close (Esc)")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_find(window, cx);
+                        })),
+                )
                 .into_any_element(),
         )
     }
