@@ -19,6 +19,7 @@ mod composer;
 mod feedback;
 mod find;
 mod image_view;
+mod joint;
 mod own;
 mod prompt_editor;
 mod review;
@@ -185,6 +186,10 @@ pub struct Workspace {
     pub last_status_check: Option<DateTime<Utc>>,
     /// The PR list's right-click menu while it's open.
     pub row_menu: Option<RowMenu>,
+    /// PRs picked together with Cmd+click, in the order picked (see `joint`).
+    pub picked: Vec<String>,
+    /// The PRs of each waiting or running joint review, by the key of each of them.
+    pub joint: HashMap<String, Vec<String>>,
     pub polling: bool,
     pub spent: f64,
     pub chat_scroll: ScrollHandle,
@@ -452,6 +457,8 @@ impl Workspace {
             last_poll: None,
             last_status_check: None,
             row_menu: None,
+            picked: Vec::new(),
+            joint: HashMap::new(),
             polling: false,
             spent: 0.0,
             chat_scroll: ScrollHandle::new(),
@@ -1380,6 +1387,107 @@ mod list_tests {
         assert_eq!(lists(&ws, cx), (vec![80], vec![81], 1));
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&kb, false, cx)));
         assert!(ws.read_with(cx, |ws, _| ws.cfg.hidden_prs.is_empty()));
+    }
+
+    /// Cmd+click picks PRs, with the one open; a plain click forgets them. Reviewing them in
+    /// one session queues them as one joint review, which starts together, and a PR taken
+    /// off the queue leaves the rest together until only one is left.
+    #[gpui::test]
+    fn picked_prs_are_reviewed_together(cx: &mut TestAppContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        crate::source::set_viewer("me");
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let recs = [pr(62, "ann", true), pr(60, "ann", true), pr(61, "ann", true)];
+        let keys: Vec<String> = recs.iter().map(|r| r.info.key()).collect();
+        let (k62, k60, k61) = (keys[0].clone(), keys[1].clone(), keys[2].clone());
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                // Nothing runs here: the queue only fills.
+                ws.cfg.max_parallel_reviews = 0;
+                ws.cfg.limit_parallel_reviews = true;
+                ws.list_mode = ListMode::Asks;
+                ws.cfg.hidden_prs.clear();
+                for r in recs {
+                    ws.diff_loading.insert(r.info.key());
+                    ws.conv_loading.insert(r.info.key());
+                    ws.prs.insert(r.info.key(), r);
+                }
+                ws.select(k62.clone(), cx);
+            })
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            })
+        };
+        draw(cx);
+        let row = |key: &str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(Box::leak(format!("row-{key}").into_boxed_str())).expect("the row is drawn").center()
+        };
+        let cmd = gpui_kit::Modifiers { platform: true, ..Default::default() };
+        let at = row(&k60, cx);
+        cx.simulate_click(at, cmd);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.picked.clone()), vec![k62.clone(), k60.clone()], "the open PR joins");
+        draw(cx);
+        assert!(cx.debug_bounds("picked-bar").is_some(), "two picked: the bar offers to review them");
+        // A plain click forgets them and opens the PR.
+        let at = row(&k61, cx);
+        cx.simulate_click(at, gpui_kit::Modifiers::default());
+        assert!(ws.read_with(cx, |ws, _| ws.picked.is_empty()));
+        assert_eq!(ws.read_with(cx, |ws, _| ws.selected.clone()), Some(k61.clone()));
+        for key in [&k60, &k62] {
+            let at = row(key, cx);
+            cx.simulate_click(at, cmd);
+        }
+        assert_eq!(ws.read_with(cx, |ws, _| ws.picked.len()), 3);
+
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.review_picked_together(cx)));
+        let (queue, group, note, picked) = ws.read_with(cx, |ws, _| {
+            (
+                ws.queue.iter().cloned().collect::<Vec<_>>(),
+                ws.joint.get(&k61).cloned(),
+                ws.rec(&k61).unwrap().status_note.clone(),
+                ws.picked.len(),
+            )
+        });
+        let ordered = vec![k60.clone(), k61.clone(), k62.clone()];
+        assert_eq!((queue, group, picked), (ordered.clone(), Some(ordered.clone()), 0), "lowest number first");
+        assert_eq!(note, "Waiting to review together with #60 and #62");
+        assert!(ws.read_with(cx, |ws, _| keys.iter().all(|k| ws.rec(k).unwrap().status == ReviewStatus::Queued)));
+        draw(cx);
+
+        // The first to come up takes the rest of its group off the queue with it.
+        let members = ws.update(cx, |ws, _| {
+            let batch = vec![k60.clone()];
+            ws.queue.retain(|k| k != &k60);
+            ws.take_joint(&k60, &batch, &Default::default())
+        });
+        assert_eq!(members, Some(ordered.clone()));
+        assert!(ws.read_with(cx, |ws, _| ws.queue.is_empty()));
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.queue.extend(ordered.clone())));
+
+        // Taking PRs off the queue: two still go together, the last one goes alone.
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.cancel_review(&k62, cx)));
+        let group = ws.read_with(cx, |ws, _| (ws.joint.get(&k60).cloned(), ws.joint.contains_key(&k62)));
+        assert_eq!(group, (Some(vec![k60.clone(), k61.clone()]), false));
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.cancel_review(&k61, cx)));
+        let (alone, note) = ws.read_with(cx, |ws, _| (ws.joint.is_empty(), ws.rec(&k60).unwrap().status_note.clone()));
+        assert!(alone && note.is_empty(), "one left reviews alone");
+        for key in &keys {
+            let _ = std::fs::remove_file(home.join("prs").join(format!("{key}.json")));
+        }
     }
 
     /// While Other loads, the list says so and offers Cancel, which stops the poll and

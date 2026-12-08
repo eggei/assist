@@ -51,6 +51,7 @@ impl Workspace {
         if let Some(pos) = self.queue.iter().position(|k| k == key) {
             self.queue.remove(pos);
             self.round_jobs.remove(key);
+            self.leave_joint(key);
             if let Some(r) = self.rec_mut(key) {
                 r.status = if r.review.is_some() { ReviewStatus::Reviewed } else { ReviewStatus::NotReviewed };
                 r.status_note.clear();
@@ -59,7 +60,7 @@ impl Workspace {
             }
             self.save(key);
             cx.notify();
-        } else if self.running_reviews.contains(key) {
+        } else if self.running_reviews.contains(key) && !self.cancel_joint(key, cx) {
             if let Some(r) = self.rec_mut(key) {
                 r.status_note = "Canceling…".into();
             }
@@ -70,7 +71,19 @@ impl Workspace {
 
     /// Starts queued reviews while the limit allows (see `Config::review_limit`).
     pub(super) fn pump(&mut self, cx: &mut Context<Self>) {
-        for key in to_start(&mut self.queue, self.running_reviews.len(), self.cfg.review_limit()) {
+        let batch = to_start(&mut self.queue, self.running_reviews.len(), self.cfg.review_limit());
+        let mut started = HashSet::new();
+        for key in batch.iter().cloned() {
+            if started.contains(&key) {
+                continue;
+            }
+            // A joint review starts with the first of its PRs to come up.
+            if let Some(members) = self.take_joint(&key, &batch, &started) {
+                started.extend(members.iter().cloned());
+                self.run_joint(members, cx);
+                continue;
+            }
+            started.insert(key.clone());
             if self.rec(&key).is_some_and(|r| r.pending_review.is_some()) {
                 self.recover_review(key, cx);
             } else if self.round_jobs.contains(&key) {
@@ -83,10 +96,14 @@ impl Workspace {
 
     /// Queues the reviews cut off by quitting, ahead of the rest: they were running.
     pub(super) fn queue_recoveries(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
+        self.rejoin_recoveries(&keys);
         for key in keys.into_iter().rev() {
             if let Some(r) = self.rec_mut(&key) {
                 r.status = ReviewStatus::Queued;
-                r.status_note = "Waiting to pick up the review that was running when assist closed…".into();
+                // A joint review starts over (see `rejoin_recoveries`), and says so already.
+                if r.pending_review.is_some() {
+                    r.status_note = "Waiting to pick up the review that was running when assist closed…".into();
+                }
             }
             self.queue.push_front(key);
         }
@@ -117,6 +134,7 @@ impl Workspace {
             session_id: session.clone(),
             head_sha: rec.info.head_sha.clone(),
             started_at: Utc::now(),
+            joint: Vec::new(),
         });
         let info = rec.info.clone();
         let cfg = self.cfg.clone();

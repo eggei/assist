@@ -93,8 +93,9 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &AskInClaudeCode, window, cx| this.chat_ask_in_claude_code(window, cx)))
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
-                // Esc closes the image zoom first.
-                if this.zoom.is_some() || !this.close_find(window, cx) {
+                // Esc closes the image zoom first, then the find bar, then forgets the PRs
+                // picked with Cmd+click.
+                if this.zoom.is_some() || (!this.close_find(window, cx) && !this.clear_picked(cx)) {
                     cx.propagate();
                 }
             }))

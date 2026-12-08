@@ -548,6 +548,11 @@ pub struct PendingReview {
     pub session_id: String,
     pub head_sha: String,
     pub started_at: DateTime<Utc>,
+    /// Every PR of the joint review this one is part of (see `agent::review_joint`), by
+    /// key, this one included. Empty for a review of this PR alone. A joint review cut
+    /// off by quitting starts over, together, instead of resuming.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joint: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -231,21 +231,7 @@ pub fn review(
     worktree: &Path,
     session: &str,
 ) -> Result<Review> {
-    let diff_part = if diff.len() <= cfg.max_inline_diff_kb * 1000 {
-        format!(
-            "The full diff (against the merge base) follows. It is also saved at {}.\n\n```diff\n{diff}\n```",
-            diff_path.display()
-        )
-    } else {
-        format!(
-            "The diff is large ({} KB). Read it from {} in parts with the Read tool.",
-            diff.len() / 1024,
-            diff_path.display()
-        )
-    };
-    let header = pr_header(pr);
-    let prompt = cfg
-        .render_prompt(prompts::REVIEW, &[("pr", &header), ("author_comments", author_comments), ("diff", &diff_part)]);
+    let prompt = review_prompt(cfg, pr, diff, diff_path, author_comments);
     let parent = diff_path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let res = Run {
         cfg,
@@ -263,8 +249,31 @@ pub fn review(
     .exec(&prompt)?;
     let v = res.structured.ok_or_else(|| anyhow!("the review came back without structured output: {}", res.text))?;
     let review = review_from_value(&v, &pr.head_sha, session, res.cost, worktree);
-    // The prompt asks for findings on lines the PR changes; note the ones that aren't, to
-    // see how often that happens. The walkthrough marks them for the reviewer.
+    log_off_diff(pr, diff, &review);
+    Ok(review)
+}
+
+/// The Review Assist prompt for one PR, with its diff inlined or pointed at.
+fn review_prompt(cfg: &Config, pr: &PrInfo, diff: &str, diff_path: &Path, author_comments: &str) -> String {
+    let diff_part = if diff.len() <= cfg.max_inline_diff_kb * 1000 {
+        format!(
+            "The full diff (against the merge base) follows. It is also saved at {}.\n\n```diff\n{diff}\n```",
+            diff_path.display()
+        )
+    } else {
+        format!(
+            "The diff is large ({} KB). Read it from {} in parts with the Read tool.",
+            diff.len() / 1024,
+            diff_path.display()
+        )
+    };
+    let header = pr_header(pr);
+    cfg.render_prompt(prompts::REVIEW, &[("pr", &header), ("author_comments", author_comments), ("diff", &diff_part)])
+}
+
+/// The prompt asks for findings on lines the PR changes; notes the ones that aren't, to see
+/// how often that happens. The walkthrough marks them for the reviewer.
+fn log_off_diff(pr: &PrInfo, diff: &str, review: &Review) {
     let files = crate::diff::parse(diff);
     for it in review.walkthrough.iter().filter(|i| i.kind.is_finding()) {
         let at = crate::diff::anchor(&files, &it.file, it.line_start, it.line_end);
@@ -280,7 +289,117 @@ pub fn review(
             );
         }
     }
-    Ok(review)
+}
+
+/// One PR of a joint review (see [`review_joint`]), fetched and checked out.
+pub struct JointMember {
+    pub info: PrInfo,
+    pub diff: String,
+    /// Where the diff is saved. The PR's prompt for its subagent goes beside it.
+    pub diff_path: std::path::PathBuf,
+    pub author_comments: String,
+    pub worktree: std::path::PathBuf,
+}
+
+/// The structured answer of a joint review: one review per PR, each tagged with its PR.
+fn joint_schema() -> Value {
+    let mut one = review_schema();
+    one["required"].as_array_mut().expect("required is a list").insert(0, json!("pr"));
+    one["properties"]["pr"] = json!({"type": "string", "description": "The PR as listed, like \"#12\"."});
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reviews"],
+        "properties": {"reviews": {"type": "array", "items": one}}
+    })
+}
+
+/// Reviews several PRs in one Review Assist session (`session`, a new id). The run starts
+/// a subagent per PR with that PR's own review prompt, written to a file beside its diff,
+/// then reconciles the results so each review knows about the others. It runs in the
+/// first PR's checkout and reads the rest through `--add-dir`.
+///
+/// Gives each PR's review in `members`' order, or why that PR got none. Every review
+/// records the session and the folder it ran in, which follow-up questions resume.
+pub fn review_joint(cfg: &Config, members: &[JointMember], session: &str) -> Result<Vec<Result<Review>>> {
+    let first = members.first().ok_or_else(|| anyhow!("nothing to review"))?;
+    let mut listing = String::new();
+    let mut dirs = Vec::new();
+    for m in members {
+        let prompt_path = m.diff_path.with_extension("prompt.md");
+        std::fs::write(&prompt_path, review_prompt(cfg, &m.info, &m.diff, &m.diff_path, &m.author_comments))?;
+        listing.push_str(&format!(
+            "- {label}: {title}\n  Repository: {repo}, branch {branch} -> {base}\n  Checked out at: {wt}\n  Prompt file for its subagent: {prompt}\n",
+            label = m.info.label(),
+            title = m.info.title,
+            repo = m.info.repo_name,
+            branch = m.info.branch,
+            base = m.info.base,
+            wt = m.worktree.display(),
+            prompt = prompt_path.display(),
+        ));
+        let wt = (m.worktree != first.worktree).then(|| m.worktree.to_string_lossy().into_owned());
+        let diff_dir = m.diff_path.parent().map(|d| d.to_string_lossy().into_owned());
+        for d in wt.into_iter().chain(diff_dir) {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    let count = members.len().to_string();
+    let prompt = cfg.render_prompt(prompts::JOINT, &[("count", &count), ("prs", &listing)]);
+    let labels: Vec<String> = members.iter().map(|m| m.info.label()).collect();
+    let res = Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: &cfg.assist_effort,
+        cwd: &first.worktree,
+        session: Session::New(session),
+        system: None,
+        schema: Some(joint_schema()),
+        kind: RunKind::Automatic,
+        tools: "Read,Grep,Glob,Agent",
+        extra_dirs: dirs,
+        name: Some(format!("assist joint review {} {}", first.info.repo_name, labels.join(" "))),
+    }
+    .exec(&prompt)?;
+    let v =
+        res.structured.ok_or_else(|| anyhow!("the joint review came back without structured output: {}", res.text))?;
+    let cost = res.cost / members.len() as f64;
+    let reviews = joint_reviews(&v, members, session, cost, &first.worktree);
+    for (m, r) in members.iter().zip(&reviews) {
+        if let Ok(r) = r {
+            log_off_diff(&m.info, &m.diff, r);
+        }
+    }
+    Ok(reviews)
+}
+
+/// Matches the joint answer's reviews to `members` by their `pr`, falling back to the
+/// order when a label doesn't match any.
+fn joint_reviews(v: &Value, members: &[JointMember], session: &str, cost: f64, ran_in: &Path) -> Vec<Result<Review>> {
+    let list = v.get("reviews").and_then(Value::as_array).cloned().unwrap_or_default();
+    let label_of = |r: &Value| r.get("pr").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    members
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let label = m.info.label();
+            let found = list
+                .iter()
+                .find(|r| label_of(r) == label)
+                .or_else(|| list.get(i).filter(|r| !labels_any(&label_of(r), members)));
+            match found {
+                Some(r) => Ok(review_from_value(r, &m.info.head_sha, session, cost, ran_in)),
+                None => Err(anyhow!("the joint review returned nothing for {label}")),
+            }
+        })
+        .collect()
+}
+
+/// Whether `label` names one of `members`, so it can't stand for another by position.
+fn labels_any(label: &str, members: &[JointMember]) -> bool {
+    members.iter().any(|m| m.info.label() == label)
 }
 
 fn or(a: String, b: String) -> String {
@@ -836,6 +955,38 @@ pub fn session_tools(level: AgentPermissions, repo: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joint_answer_goes_to_each_pr_by_its_label() {
+        let member = |n: u64| JointMember {
+            info: PrInfo { number: Some(n), head_sha: format!("{n}{n}"), ..crate::actions::tests::reviewed().info },
+            diff: String::new(),
+            diff_path: format!("/d/{n}.diff").into(),
+            author_comments: String::new(),
+            worktree: format!("/wt/{n}").into(),
+        };
+        let one = |pr: &str, title: &str| {
+            json!({"pr": pr, "title": title, "description": "", "author_notes": [], "overall": "o", "agent_summary": "s",
+                   "walkthrough": [{"title": "t", "detail": "Fixed by #13.", "kind": "issue", "file": "a.rs", "line_start": 1, "line_end": 1, "order_reason": "r"}]})
+        };
+        let members = [member(12), member(13), member(14)];
+        // Out of order, and #14 missing.
+        let v = json!({"reviews": [one("#13", "second"), one("#12", "first")]});
+        let got = joint_reviews(&v, &members, "sid", 1.5, Path::new("/wt/12"));
+        let first = got[0].as_ref().unwrap();
+        assert_eq!((first.title.as_str(), first.head_sha.as_str()), ("first", "1212"));
+        assert_eq!(got[1].as_ref().unwrap().title, "second");
+        assert!(got[2].is_err(), "a PR the answer leaves out gets no review");
+        // Every review resumes in the folder the joint session ran in.
+        assert_eq!(first.worktree.as_deref(), Some(Path::new("/wt/12")));
+        assert_eq!((first.assist_session_id.as_str(), first.cost_usd), ("sid", 1.5));
+        // Labels it doesn't recognize fall back to the order.
+        let v = json!({"reviews": [one("first", "a"), one("PR 13", "b"), one("", "c")]});
+        let got = joint_reviews(&v, &members, "sid", 0., Path::new("/wt/12"));
+        assert_eq!(got.iter().map(|r| r.as_ref().unwrap().title.clone()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        let schema = joint_schema();
+        assert_eq!(schema["properties"]["reviews"]["items"]["required"][0], "pr");
+    }
 
     #[test]
     fn reads_the_last_complete_review_from_a_transcript() {

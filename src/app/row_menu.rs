@@ -29,10 +29,28 @@ impl Workspace {
             _ => "Review",
         };
         let hidden = self.is_hidden(rec);
+        // A row among the PRs picked with Cmd+click also offers to review all of them.
+        let picked = self.picked();
+        let picked = (picked.len() > 1 && picked.iter().any(|k| k == key)).then_some(picked.len());
         let ws = cx.entity().downgrade();
         let key = key.to_string();
         let menu = PopupMenu::build(window, cx, move |mut menu, _, _| {
             menu = menu.min_w(px(180.));
+            if let Some(n) = picked {
+                let (ws_apart, ws_together) = (ws.clone(), ws.clone());
+                menu = menu
+                    .item(PopupMenuItem::new(format!("Review {n} PRs separately")).icon(IconName::Sparkles).on_click(
+                        move |_, _, cx| {
+                            let _ = ws_apart.update(cx, |this, cx| this.review_picked_separately(cx));
+                        },
+                    ))
+                    .item(PopupMenuItem::new(format!("Review {n} PRs in one session")).icon(IconName::Layers).on_click(
+                        move |_, _, cx| {
+                            let _ = ws_together.update(cx, |this, cx| this.review_picked_together(cx));
+                        },
+                    ))
+                    .separator();
+            }
             if let Some(url) = url {
                 menu = menu.item(
                     PopupMenuItem::new("Go to PR")

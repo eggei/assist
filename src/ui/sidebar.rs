@@ -139,6 +139,55 @@ impl Workspace {
                     ),
             )
             .child(list)
+            .children(self.render_picked_bar(p, cx))
+    }
+
+    /// With several PRs picked (Cmd+click): how many, and the two ways to review them.
+    fn render_picked_bar(&self, p: &Pal, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let n = self.picked().len();
+        if n < 2 {
+            return None;
+        }
+        // Each way to start, with a few words on what it means.
+        let option = |button: Button, about: &'static str| {
+            v_flex()
+                .gap_0p5()
+                .child(button.small().w_full())
+                .child(div().px_1().text_xs().text_color(p.muted).child(about))
+        };
+        Some(
+            v_flex()
+                .debug_selector(|| "picked-bar".into())
+                .flex_none()
+                .p_2()
+                .gap_2()
+                .border_t_1()
+                .border_color(p.border)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(format!("{n} PRs selected")))
+                        .child(Button::new("clear-picked").label("Clear").ghost().xsmall().tooltip("Esc").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.clear_picked(cx);
+                            }),
+                        )),
+                )
+                .child(option(
+                    Button::new("review-separately")
+                        .label("Start reviews separately")
+                        .outline()
+                        .on_click(cx.listener(|this, _, _, cx| this.review_picked_separately(cx))),
+                    "Each PR on its own",
+                ))
+                .child(option(
+                    Button::new("review-together")
+                        .label("Start reviews in one session")
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.review_picked_together(cx))),
+                    "Reviews know about each other",
+                )),
+        )
     }
 
     /// Other's PRs are being fetched: says so, how far along it is with several projects,
@@ -278,7 +327,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = rec.info.key();
-        let selected = self.selected.as_deref() == Some(key.as_str());
+        // With PRs picked (Cmd+click), they are what's highlighted; otherwise the one open.
+        let selected = if self.picked.is_empty() {
+            self.selected.as_deref() == Some(key.as_str())
+        } else {
+            self.picked.contains(&key)
+        };
         let own_state = rec.own_state();
         let state_part = match (own_state, rec.status) {
             // Your own PR: where it stands on GitHub, not Review Assist's progress.
@@ -373,7 +427,14 @@ impl Workspace {
             .cursor_pointer()
             .when(selected, |d| d.bg(p.selected))
             .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select(k.clone(), cx)))
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if e.modifiers().platform {
+                    this.toggle_picked(&k, cx);
+                } else {
+                    this.picked.clear();
+                    this.select(k.clone(), cx);
+                }
+            }))
             .child(
                 h_flex()
                     .gap_2()
