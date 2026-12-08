@@ -46,6 +46,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `diffs/` | cached diffs |
 | `images/` | downloaded images from descriptions and comments, and people's GitHub avatars (one per person, fetched again after a week) |
 | `guidance.json` | prompt guidance learned from your feedback, with every version (development only, see [docs/prompt-feedback.md](docs/prompt-feedback.md)) |
+| `usage.json` | tokens assist's Claude runs used, by day, for the last 90 days. The status bar shows today and the last 7 days. Claude's own usage pages can't tell assist's runs apart, so this is where assist's share shows |
 | `logs/assist.log` | what assist did and what went wrong |
 
 `config.toml` settings, with their defaults:
