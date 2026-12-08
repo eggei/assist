@@ -35,7 +35,7 @@ impl Workspace {
         let groups: [(&[&str], _, _); 3] = [
             (&[prompts::REVIEW], "Review", self.cfg.assist_label()),
             (&[prompts::SESSION_SYSTEM], "Questions", self.cfg.fast_label()),
-            (&[prompts::FIX_CI, prompts::FIX_COMMENT], "Your PRs", fix),
+            (&[prompts::FIX_CI, prompts::FIX_COMMENT, prompts::BABYSIT], "Your PRs", fix),
         ];
         for (n, (roots, label, model)) in groups.into_iter().enumerate() {
             list = list.child(

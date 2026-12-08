@@ -31,7 +31,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(ws.read_with(cx, |ws, _| ws.cfg.status_seconds), MIN_SECONDS);
     }
 
-    fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+    pub(in crate::app) fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
         let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
         // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
         unsafe { std::env::set_var("ASSIST_HOME", &home) };
@@ -146,14 +146,14 @@ mod tests {
         (ws, VisualTestContext::from_window(window.into(), cx))
     }
 
-    fn draw(cx: &mut VisualTestContext) {
+    pub(in crate::app) fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
     }
 
-    fn click(cx: &mut VisualTestContext, id: &'static str) {
+    pub(in crate::app) fn click(cx: &mut VisualTestContext, id: &'static str) {
         let b = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is drawn"));
         cx.simulate_click(b.center(), Modifiers::default());
         draw(cx);

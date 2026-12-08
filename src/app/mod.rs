@@ -14,6 +14,7 @@
 //! - `feedback`: prompt feedback and guidance (development only)
 //! - `threads`: the comment threads in the Overview's Conversation
 
+mod babysit;
 mod composer;
 mod feedback;
 mod find;
@@ -174,6 +175,8 @@ pub struct Workspace {
     pub merging: HashSet<String>,
     /// Why a merge didn't go through.
     pub merge_errors: HashMap<String, String>,
+    /// Your own PRs with a babysit fix attempt running (see `babysit`).
+    pub babysitting: HashSet<String>,
     pub status: String,
     pub last_poll: Option<DateTime<Utc>>,
     pub polling: bool,
@@ -288,6 +291,16 @@ impl Workspace {
             stale.push(p.clone());
             false
         });
+        // A babysit attempt that ran when assist quit was stopped with it; what it may have
+        // pushed is still babysit's.
+        for p in records.iter_mut().filter(|p| p.babysit.as_ref().is_some_and(|b| b.fixing)) {
+            let dir = store::babysit_dir(&p.info.key());
+            let pushed = source::git(&dir, &["rev-parse", "HEAD"]).ok().map(|h| h.trim().to_string());
+            if let Some(b) = p.babysit.as_mut() {
+                b.recover(pushed);
+            }
+            let _ = store::save(p);
+        }
         let prs: Prs = records.into_iter().map(|r| (r.info.key(), r)).collect();
         if !stale.is_empty() {
             // Runs on its own thread; nothing waits for it.
@@ -426,6 +439,7 @@ impl Workspace {
             merge_confirm: None,
             merging: HashSet::new(),
             merge_errors: HashMap::new(),
+            babysitting: HashSet::new(),
             status,
             last_poll: None,
             polling: false,

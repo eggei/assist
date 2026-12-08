@@ -1,6 +1,7 @@
 mod actions;
 mod agent;
 mod app;
+mod babysit;
 mod check;
 mod cleanup;
 mod config;
