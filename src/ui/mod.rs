@@ -268,12 +268,18 @@ impl Workspace {
     }
 }
 
-/// The tokens assist's Claude runs used since launch, with the breakdown on hover.
+/// The tokens assist's Claude runs used today and in the last 7 days, with more on hover.
+/// Claude's usage pages can't single out assist's runs, so this is where to see them.
 fn tokens_label() -> impl IntoElement {
-    use crate::usage::{grouped, short, since_launch};
-    let t = since_launch();
+    use crate::usage::{grouped, short, summary};
+    let s = summary();
+    let t = s.today;
     let detail = format!(
-        "Tokens used by assist's Claude runs since launch.\nInput: {}\nOutput: {}\nCache writes: {}\nCache reads: {}",
+        "Tokens used by assist's Claude runs.\nToday: {}\nLast 7 days: {}\nSince launch: {}\n\nToday by kind:\nInput: \
+         {}\nOutput: {}\nCache writes: {}\nCache reads: {}",
+        grouped(t.total()),
+        grouped(s.week.total()),
+        grouped(s.launch.total()),
         grouped(t.input),
         grouped(t.output),
         grouped(t.cache_write),
@@ -282,7 +288,7 @@ fn tokens_label() -> impl IntoElement {
     div()
         .id("tokens-used")
         .flex_none()
-        .child(format!("{} tokens since launch", short(t.total())))
+        .child(format!("{} tokens today · {} in 7 days", short(t.total()), short(s.week.total())))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx))
 }
 
