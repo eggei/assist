@@ -26,6 +26,11 @@ impl Workspace {
             self.last_chat_len = rec.chat.len();
             self.chat_scroll.scroll_to_bottom();
         }
+        let stream = self.chat_stream.get(&key).map(|s| (s.role, s.text.clone()));
+        // Follow an answer while it's written, unless you scrolled up to read.
+        if stream.is_some() && -self.chat_scroll.offset().y >= self.chat_scroll.max_offset().y - px(48.) {
+            self.chat_scroll.scroll_to_bottom();
+        }
         let resume = self.resume_command(&key);
         let busy = self.chat_busy.get(&key).cloned();
 
@@ -78,6 +83,38 @@ impl Workspace {
                 }
             };
             msgs = msgs.child(el);
+        }
+        if let Some((role, text)) = stream {
+            // The id the finished answer gets, so it takes over without a redraw.
+            let id = sid(format!("m-{}", rec.chat.len()));
+            let body = if text.is_empty() {
+                div()
+                    .debug_selector(|| "chat-typing".into())
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child("● ● ●")
+                    .with_animation(
+                        "chat-typing",
+                        Animation::new(std::time::Duration::from_millis(1400))
+                            .repeat()
+                            .with_easing(pulsating_between(0.35, 1.)),
+                        |d, t| d.opacity(t),
+                    )
+                    .into_any_element()
+            } else {
+                self.md_view(p, Pane::Chat, &scroll, id, &text, cx).into_any_element()
+            };
+            let who = div().text_xs().text_color(p.muted);
+            msgs = msgs.child(match role {
+                Role::Assist => v_flex()
+                    .gap_0p5()
+                    .pl(px(12.))
+                    .border_l_2()
+                    .border_color(p.border)
+                    .child(who.child("Review Assist"))
+                    .child(body),
+                _ => v_flex().gap_0p5().child(who.child("Assist")).child(body),
+            });
         }
 
         let mut pending = v_flex().gap_1();
