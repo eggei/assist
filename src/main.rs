@@ -12,6 +12,7 @@ mod find;
 mod images;
 mod instance;
 mod logging;
+mod main_window;
 mod model;
 mod notch;
 mod permissions;
@@ -77,7 +78,8 @@ fn main() {
         let (main_window, workspace) =
             gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Workspace::new(window, cx)))
                 .expect("failed to open window");
-        // The notch indicator is a window too: only closing the main one quits.
+        // The notch indicator is a window too: only closing the main one quits. On macOS
+        // closing it hides assist instead (see `main_window`).
         let main_id = main_window.window_id();
         cx.on_window_closed(move |cx, id| {
             if id == main_id {
@@ -85,7 +87,8 @@ fn main() {
             }
         })
         .detach();
-        notch::open(workspace, cx);
+        main_window::keep_running_when_closed(main_window, cx);
+        notch::open(workspace, main_window, cx);
         cx.activate(true);
     });
 }
