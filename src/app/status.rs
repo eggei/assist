@@ -154,6 +154,11 @@ impl Workspace {
                 self.queue.push_back(key.clone());
                 queued = true;
             }
+            if applied.round {
+                self.round_jobs.insert(key.clone());
+                self.queue.push_back(key.clone());
+                queued = true;
+            }
             let busy = self.running_reviews.contains(&key)
                 || self.queue.contains(&key)
                 || self.chat_busy.contains_key(&key)

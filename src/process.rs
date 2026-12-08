@@ -12,9 +12,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -183,79 +184,166 @@ fn kill_group(pid: u32) {
 
 /// Runs `cmd` to the end and returns its output, whatever its exit status.
 /// Fails on timeout or cancel. `stdin` is written to the command's input.
-pub fn output(mut cmd: Command, stdin: Option<&[u8]>, timeout: Duration) -> Result<Output> {
-    let tag = current_tag();
-    if tag.as_ref().is_some_and(|t| registry().canceled.contains(t)) {
-        return Err(Canceled.into());
-    }
-    let program = cmd.get_program().to_string_lossy().into_owned();
-    cmd.env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1").env("GCM_INTERACTIVE", "never");
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
-    }
-    let priority = PRIORITY.with(Cell::get);
-    if priority != Priority::Normal {
-        // SAFETY: `lower` only makes system calls, which is all a child may do before exec.
-        unsafe {
-            cmd.pre_exec(move || {
-                lower(priority);
-                Ok(())
-            });
-        }
-    }
-    cmd.process_group(0)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().with_context(|| format!("starting {program}"))?;
-    let pid = child.id();
-    registry().running.insert(pid, tag.clone());
-    let _unregister = Unregister(pid);
-
-    let writer = stdin.map(|data| {
-        let mut pipe = child.stdin.take().expect("piped stdin");
-        let data = data.to_vec();
-        std::thread::spawn(move || {
-            let _ = pipe.write_all(&data);
-        })
-    });
-    let read = |mut pipe: Box<dyn std::io::Read + Send>| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            buf
-        })
-    };
-    let out = read(Box::new(child.stdout.take().expect("piped stdout")));
-    let err = read(Box::new(child.stderr.take().expect("piped stderr")));
-
+pub fn output(cmd: Command, stdin: Option<&[u8]>, timeout: Duration) -> Result<Output> {
+    let mut run = Running::start(cmd, stdin)?;
+    let out = read_all(Box::new(run.child.stdout.take().expect("piped stdout")));
     let start = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = run.poll(start, timeout)? {
             break status;
-        }
-        if tag.as_ref().is_some_and(|t| registry().canceled.contains(t)) {
-            kill_group(pid);
-            let _ = child.wait();
-            return Err(Canceled.into());
-        }
-        if start.elapsed() > timeout {
-            kill_group(pid);
-            let _ = child.wait();
-            return Err(anyhow!("{program} took longer than {} and was stopped", human(timeout)));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    // A cancel can kill the command just before the loop above sees the flag.
-    if tag.as_ref().is_some_and(|t| registry().canceled.contains(t)) {
-        return Err(Canceled.into());
-    }
-    if let Some(w) = writer {
-        let _ = w.join();
-    }
+    let stderr = run.finish()?;
     let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
     Ok(Output { status, stdout, stderr })
+}
+
+/// Like [`output`], but hands each line of the command's output to `on_line` as it comes,
+/// on the calling thread, without its line break. Returns the exit status and what the
+/// command wrote to stderr.
+pub fn lines(
+    cmd: Command,
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+    mut on_line: impl FnMut(&str),
+) -> Result<(ExitStatus, Vec<u8>)> {
+    let mut run = Running::start(cmd, stdin)?;
+    let stdout = run.child.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // Whole lines only, so a character is never split between two reads.
+    let reader = std::thread::spawn(move || {
+        let mut stdout = std::io::BufReader::new(stdout);
+        loop {
+            let mut line = Vec::new();
+            match stdout.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut take = |line: Vec<u8>| {
+        let line = String::from_utf8_lossy(&line);
+        on_line(line.trim_end_matches(['\n', '\r']));
+    };
+    let start = Instant::now();
+    let status = loop {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(line) => take(line),
+            Err(RecvTimeoutError::Timeout) => {}
+            // The output is closed but the command may still be running.
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(50)),
+        }
+        if let Some(status) = run.poll(start, timeout)? {
+            break status;
+        }
+    };
+    let stderr = run.finish()?;
+    let _ = reader.join();
+    for line in rx.try_iter() {
+        take(line);
+    }
+    Ok((status, stderr))
+}
+
+/// A started command: registered so [`cancel`] and [`kill_all`] can stop it, with its
+/// input being written and its stderr being read.
+struct Running {
+    child: Child,
+    pid: u32,
+    tag: Option<String>,
+    program: String,
+    writer: Option<std::thread::JoinHandle<()>>,
+    stderr: std::thread::JoinHandle<Vec<u8>>,
+    _unregister: Unregister,
+}
+
+impl Running {
+    fn start(mut cmd: Command, stdin: Option<&[u8]>) -> Result<Self> {
+        let tag = current_tag();
+        if tag.as_ref().is_some_and(|t| registry().canceled.contains(t)) {
+            return Err(Canceled.into());
+        }
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        cmd.env("GIT_TERMINAL_PROMPT", "0").env("GH_PROMPT_DISABLED", "1").env("GCM_INTERACTIVE", "never");
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        }
+        let priority = PRIORITY.with(Cell::get);
+        if priority != Priority::Normal {
+            // SAFETY: `lower` only makes system calls, which is all a child may do before exec.
+            unsafe {
+                cmd.pre_exec(move || {
+                    lower(priority);
+                    Ok(())
+                });
+            }
+        }
+        cmd.process_group(0)
+            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().with_context(|| format!("starting {program}"))?;
+        let pid = child.id();
+        registry().running.insert(pid, tag.clone());
+        let _unregister = Unregister(pid);
+
+        let writer = stdin.map(|data| {
+            let mut pipe = child.stdin.take().expect("piped stdin");
+            let data = data.to_vec();
+            std::thread::spawn(move || {
+                let _ = pipe.write_all(&data);
+            })
+        });
+        let stderr = read_all(Box::new(child.stderr.take().expect("piped stderr")));
+        Ok(Running { child, pid, tag, program, writer, stderr, _unregister })
+    }
+
+    fn canceled(&self) -> bool {
+        self.tag.as_ref().is_some_and(|t| registry().canceled.contains(t))
+    }
+
+    /// The exit status once the command has ended. Stops it (and fails) on cancel or timeout.
+    fn poll(&mut self, start: Instant, timeout: Duration) -> Result<Option<ExitStatus>> {
+        if let Some(status) = self.child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if self.canceled() {
+            kill_group(self.pid);
+            let _ = self.child.wait();
+            return Err(Canceled.into());
+        }
+        if start.elapsed() > timeout {
+            kill_group(self.pid);
+            let _ = self.child.wait();
+            return Err(anyhow!("{} took longer than {} and was stopped", self.program, human(timeout)));
+        }
+        Ok(None)
+    }
+
+    /// After the command ended: what it wrote to stderr.
+    fn finish(self) -> Result<Vec<u8>> {
+        // A cancel can kill the command just before `poll` sees the flag.
+        if self.canceled() {
+            return Err(Canceled.into());
+        }
+        if let Some(w) = self.writer {
+            let _ = w.join();
+        }
+        Ok(self.stderr.join().unwrap_or_default())
+    }
+}
+
+fn read_all(mut pipe: Box<dyn std::io::Read + Send>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    })
 }
 
 struct Unregister(u32);
@@ -325,6 +413,33 @@ mod tests {
             (with_priority(Priority::Low, nice), nice())
         }));
         assert_eq!((inner, after), (base.max(10).to_string(), base.to_string()));
+    }
+
+    #[test]
+    fn hands_over_each_line_as_it_comes() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "read x; echo \"$x\"; echo 'café 🎉'; sleep 1; printf 'last'; echo oops >&2"]);
+        let start = Instant::now();
+        let mut got = Vec::new();
+        let (status, stderr) = lines(cmd, Some(b"first\n"), Duration::from_secs(5), |l| {
+            got.push((l.to_string(), start.elapsed()));
+        })
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(stderr, b"oops\n");
+        let text: Vec<&str> = got.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(text, ["first", "café 🎉", "last"]);
+        assert!(got[1].1 < Duration::from_millis(800), "a line comes before the command ends: {got:?}");
+    }
+
+    #[test]
+    fn stops_a_streaming_command_that_runs_too_long() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo started; sleep 5"]);
+        let mut got = Vec::new();
+        let err = lines(cmd, None, Duration::from_millis(300), |l| got.push(l.to_string())).unwrap_err();
+        assert!(err.to_string().contains("took longer"), "{err}");
+        assert_eq!(got, ["started"]);
     }
 
     #[test]

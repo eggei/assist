@@ -18,9 +18,11 @@ pub struct Config {
     /// How often to look for merged PRs and delete what assist kept for them.
     pub cleanup_minutes: u64,
     /// The model behind Review Assist: the deep review of each PR head, and the questions
-    /// the review session escalates to it.
+    /// the review session escalates to it. And the effort it runs at; empty leaves the
+    /// CLI's default.
     #[serde(alias = "smart_model")]
     pub assist_model: String,
+    pub assist_effort: String,
     /// The model that runs the per-PR review session (answers questions, proposes actions),
     /// and the effort it runs at.
     pub fast_model: String,
@@ -98,6 +100,7 @@ impl Default for Config {
             status_seconds: crate::source::status::DEFAULT_SECONDS,
             cleanup_minutes: 60,
             assist_model: "opus".into(),
+            assist_effort: "high".into(),
             fast_model: "opus".into(),
             fast_effort: "low".into(),
             auto_review_requested: true,
@@ -124,6 +127,13 @@ impl Default for Config {
     }
 }
 
+fn label(model: &str, effort: &str) -> String {
+    match effort.trim() {
+        "" => model.to_string(),
+        e => format!("{model} · {e}"),
+    }
+}
+
 pub fn home() -> PathBuf {
     if let Ok(p) = std::env::var("ASSIST_HOME") {
         return PathBuf::from(p);
@@ -138,10 +148,12 @@ pub fn config_path() -> PathBuf {
 impl Config {
     /// The review session's model as shown in the UI, e.g. "opus · low".
     pub fn fast_label(&self) -> String {
-        match self.fast_effort.trim() {
-            "" => self.fast_model.clone(),
-            e => format!("{} · {e}", self.fast_model),
-        }
+        label(&self.fast_model, &self.fast_effort)
+    }
+
+    /// Review Assist's model as shown in the UI, e.g. "opus · high".
+    pub fn assist_label(&self) -> String {
+        label(&self.assist_model, &self.assist_effort)
     }
 
     /// How many reviews may run at once. None starts every queued review right away.
@@ -255,6 +267,17 @@ mod tests {
         let mut slow: Config = toml::from_str("status_seconds = 120\n").unwrap();
         slow.clamp_status_seconds();
         assert_eq!(slow.status_seconds, 120);
+    }
+
+    #[test]
+    fn review_assist_runs_on_opus_at_high_effort_unless_set() {
+        let cfg = Config::default();
+        assert_eq!(cfg.assist_label(), "opus · high");
+        // A config saved before the setting existed gets the default.
+        let old: Config = toml::from_str("assist_model = \"opus\"\nfast_effort = \"low\"\n").unwrap();
+        assert_eq!(old.assist_effort, "high");
+        let cli_default: Config = toml::from_str("assist_model = \"sonnet\"\nassist_effort = \"\"\n").unwrap();
+        assert_eq!(cli_default.assist_label(), "sonnet");
     }
 
     #[test]

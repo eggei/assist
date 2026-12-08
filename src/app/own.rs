@@ -14,6 +14,14 @@ use crate::source::{MergeMethod, PrComment};
 pub const FIX_MODEL: &str = "opus";
 pub const FIX_EFFORT: &str = "high";
 
+/// What a fix in Claude Code is about, as the status line and the chat tell it.
+pub(super) struct FixTask {
+    /// "fixing CI": what Opus is doing.
+    pub doing: String,
+    /// "to fix CI, push, …": what it was asked, after "Asked Opus … in Claude Code".
+    pub asked: String,
+}
+
 impl Workspace {
     /// "Got it": what your PR shows now is no longer news.
     pub fn mark_seen(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -56,14 +64,7 @@ impl Workspace {
     /// CI, push, and watch CI until it's green. A PR that hasn't been reviewed has no
     /// session yet, so a new one starts in a checkout of the PR head.
     pub fn fix_ci(&mut self, key: &str, cx: &mut Context<Self>) {
-        if self.chat_busy.contains_key(key) {
-            self.status =
-                "The session is still answering here. Wait for it, or Stop it, before fixing CI in Claude Code.".into();
-            cx.notify();
-            return;
-        }
-        let cfg = self.cfg.clone();
-        let Some(rec) = self.rec_mut(key) else { return };
+        let Some(rec) = self.rec(key) else { return };
         let own = rec.info.own.clone().unwrap_or_default();
         let checks = if own.failed_checks.is_empty() {
             "(see `gh pr checks`)".to_string()
@@ -71,8 +72,28 @@ impl Workspace {
             own.failed_checks.join(", ")
         };
         let number = rec.info.number.map(|n| n.to_string()).unwrap_or_default();
-        let prompt = cfg
+        let prompt = self
+            .cfg
             .render_prompt(prompts::FIX_CI, &[("branch", &rec.info.branch), ("number", &number), ("checks", &checks)]);
+        let task =
+            FixTask { doing: "fixing CI".into(), asked: "to fix CI, push, and watch CI until it's green".into() };
+        self.open_fix(key, prompt, task, cx);
+    }
+
+    /// Opens the PR's session in Claude Code on Opus at high effort with `prompt` as its
+    /// first message (see [`Workspace::fix_ci`]). A PR that hasn't been reviewed has no
+    /// session yet, so a new one starts in a checkout of the PR head.
+    pub(super) fn open_fix(&mut self, key: &str, prompt: String, task: FixTask, cx: &mut Context<Self>) {
+        if self.chat_busy.contains_key(key) {
+            self.status = format!(
+                "The session is still answering here. Wait for it, or Stop it, before {} in Claude Code.",
+                task.doing
+            );
+            cx.notify();
+            return;
+        }
+        let cfg = self.cfg.clone();
+        let Some(rec) = self.rec_mut(key) else { return };
         let reviewed = rec.review.is_some();
         // The PR's own session when there is one. A session started here without a review
         // isn't remembered: the review's session lives in another checkout.
@@ -110,7 +131,7 @@ impl Workspace {
             this.update(cx, |this, cx| {
                 match res {
                     Ok(app) => {
-                        this.status = format!("{key}: Opus is fixing CI in Claude Code, in {app}.");
+                        this.status = format!("{key}: Opus is {} in Claude Code, in {app}.", task.doing);
                         if let Some(r) = this.rec_mut(&key) {
                             if reviewed {
                                 r.session_started = true;
@@ -119,8 +140,9 @@ impl Workspace {
                             r.chat.push(ChatMsg {
                                 role: Role::Note,
                                 text: format!(
-                                    "Asked Opus ({FIX_EFFORT} effort) in Claude Code, in {app}, to fix CI, push, \
-                                     and watch CI until it's green. It works there; this panel doesn't show it."
+                                    "Asked Opus ({FIX_EFFORT} effort) in Claude Code, in {app}, {}. It works \
+                                     there; this panel doesn't show it.",
+                                    task.asked
                                 ),
                                 context: None,
                                 at: Utc::now(),
@@ -129,7 +151,7 @@ impl Workspace {
                         this.save(&key);
                     }
                     Err(e) => {
-                        log::warn!("fixing CI of {key} in a terminal: {e:#}");
+                        log::warn!("{} on {key} in a terminal: {e:#}", task.doing);
                         this.status = format!("Couldn't open Claude Code ({e:#}). Set terminal_app in config.toml.");
                     }
                 }

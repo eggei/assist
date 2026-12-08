@@ -12,6 +12,28 @@ use crate::model::*;
 use crate::process;
 use crate::source;
 
+/// An answer while it's written: what shows of it so far. Not saved; the finished answer
+/// takes its place in the chat.
+pub struct Streaming {
+    /// Tells this answer from later ones, so a late update to it is dropped.
+    id: u64,
+    pub role: Role,
+    /// Empty until the first words arrive.
+    pub text: String,
+    context: Option<String>,
+}
+
+/// Hands the answer so far from a job's thread to [`Workspace::start_stream`].
+type StreamTx = futures::channel::mpsc::UnboundedSender<String>;
+
+/// For `on_text`: sends each answer so far to the chat. Fails quietly once the chat stopped
+/// listening.
+fn stream_to(tx: StreamTx) -> impl FnMut(&str) {
+    move |text| {
+        let _ = tx.unbounded_send(text.to_string());
+    }
+}
+
 /// Where in the app a question was asked. The session is told, so it knows what "this" is.
 pub enum Asked {
     Chat,
@@ -54,6 +76,46 @@ impl Workspace {
         process::cancel(&chat_tag(key));
         cx.notify();
     }
+
+    /// Shows an answer `role` is writing, below the chat. Send the answer so far to the
+    /// returned sender; [`Self::end_stream`] takes it away.
+    fn start_stream(&mut self, key: &str, role: Role, context: Option<String>, cx: &mut Context<Self>) -> StreamTx {
+        use futures::StreamExt as _;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.chat_stream.insert(key.to_string(), Streaming { id, role, text: String::new(), context });
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+        let key = key.to_string();
+        cx.spawn(async move |this, cx| {
+            while let Some(mut text) = rx.next().await {
+                // Each update holds the whole answer so far: only the latest matters.
+                while let Ok(t) = rx.try_recv() {
+                    text = t;
+                }
+                let shown = this.update(cx, |this, cx| match this.chat_stream.get_mut(&key) {
+                    Some(s) if s.id == id => {
+                        s.text = text;
+                        cx.notify();
+                        true
+                    }
+                    _ => false,
+                });
+                if !matches!(shown, Ok(true)) {
+                    break;
+                }
+                // At most about twenty redraws a second.
+                cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .detach();
+        tx
+    }
+
+    /// Takes away the answer being written. Returns what it showed so far, if anything,
+    /// with its role and context.
+    fn end_stream(&mut self, key: &str) -> Option<(Role, String, Option<String>)> {
+        self.chat_stream.remove(key).filter(|s| !s.text.trim().is_empty()).map(|s| (s.role, s.text, s.context))
+    }
     // ---------- the review session ----------
 
     pub fn item_input(
@@ -92,8 +154,17 @@ impl Workspace {
     }
 
     pub fn item_context(&self, key: &str, item_id: &str) -> Option<String> {
-        let it = self.rec(key)?.review.as_ref()?.walkthrough.iter().find(|i| i.id == item_id)?;
+        let it = self.rec(key)?.item(item_id)?;
         Some(format!("{}: {} ({}:{})", it.id, it.title, it.file, it.line_start))
+    }
+
+    /// The walkthrough item a question was asked from, if it was.
+    fn asked_item(&self, key: &str, asked: &Asked) -> Option<&WalkItem> {
+        let Asked::Item(label) = asked else { return None };
+        let rec = self.rec(key)?;
+        let mut items =
+            rec.review.iter().flat_map(|r| &r.walkthrough).chain(rec.rounds.iter().flat_map(|r| &r.walkthrough));
+        items.find(|i| self.item_context(key, &i.id).as_ref() == Some(label))
     }
 
     /// The lines a question is about, if it's about some: the lines picked, or the
@@ -101,9 +172,8 @@ impl Workspace {
     fn asked_lines(&self, key: &str, asked: &Asked) -> Option<LineRef> {
         match asked {
             Asked::Lines(q) => Some(q.clone()),
-            Asked::Item(label) => {
-                let items = &self.rec(key)?.review.as_ref()?.walkthrough;
-                let it = items.iter().find(|i| self.item_context(key, &i.id).as_ref() == Some(label))?;
+            Asked::Item(_) => {
+                let it = self.asked_item(key, asked)?;
                 let (start, end) = (it.line_start.min(it.line_end), it.line_start.max(it.line_end));
                 Some(LineRef { path: it.file.clone(), start, end, modified: true, code: String::new() })
             }
@@ -120,6 +190,7 @@ impl Workspace {
         }
         let cfg = self.cfg.clone();
         let anchor = self.asked_lines(key, &asked);
+        let from_item = self.asked_item(key, &asked).map(|i| i.id.clone());
         let Some(rec) = self.rec_mut(key) else { return };
         if rec.review.is_none() {
             rec.chat.push(ChatMsg {
@@ -139,6 +210,7 @@ impl Workspace {
         let rec_snapshot = rec.clone();
         let key = key.to_string();
         self.chat_busy.insert(key.clone(), format!("{} is thinking…", cfg.fast_model));
+        let tx = self.start_stream(&key, Role::Assistant, context.clone(), cx);
         self.save(&key);
         cx.notify();
 
@@ -148,7 +220,7 @@ impl Workspace {
                 let wt = source::session_worktree(&r2)?;
                 // A session opened in Claude Code but closed before it said anything was never saved.
                 let started = started && agent::session_exists(&s2);
-                let a = agent::ask_session(&c2, &r2, &s2, started, &wt, &m2)?;
+                let a = agent::ask_session(&c2, &r2, &s2, started, &wt, &m2, &mut stream_to(tx))?;
                 Ok::<_, anyhow::Error>((wt, a))
             })
             .await;
@@ -160,55 +232,66 @@ impl Workspace {
                 }
             };
             let escalate = answer.escalate.clone();
-            this.update(cx, |this, cx| {
-                if let Some(r) = this.rec_mut(&key) {
-                    r.session_started = true;
-                }
-                this.take_answer(&key, answer, context.clone(), anchor.as_ref(), cx);
-                if !escalate.is_empty() {
-                    this.chat_busy.insert(key.clone(), "Asking Review Assist…".into());
+            let assist_tx = this
+                .update(cx, |this, cx| {
+                    this.end_stream(&key);
                     if let Some(r) = this.rec_mut(&key) {
-                        r.chat.push(ChatMsg {
-                            role: Role::Note,
-                            text: format!("Escalated to Review Assist: {escalate}"),
-                            context: context.clone(),
-                            at: Utc::now(),
-                        });
+                        r.session_started = true;
                     }
-                }
-                cx.notify();
-            })
-            .ok();
-            if escalate.is_empty() {
+                    this.take_answer(&key, answer, context.clone(), anchor.as_ref(), from_item.as_deref(), cx);
+                    if !escalate.is_empty() {
+                        this.chat_busy.insert(key.clone(), "Asking Review Assist…".into());
+                        if let Some(r) = this.rec_mut(&key) {
+                            r.chat.push(ChatMsg {
+                                role: Role::Note,
+                                text: format!("Escalated to Review Assist: {escalate}"),
+                                context: context.clone(),
+                                at: Utc::now(),
+                            });
+                        }
+                    }
+                    cx.notify();
+                    (!escalate.is_empty()).then(|| this.start_stream(&key, Role::Assist, context.clone(), cx))
+                })
+                .ok()
+                .flatten();
+            let Some(tx) = assist_tx else {
                 this.update(cx, |this, cx| {
                     this.chat_busy.remove(&key);
                     cx.notify();
                 })
                 .ok();
                 return;
-            }
+            };
             let assist_session = rec_snapshot.review.as_ref().map(|r| r.assist_session_id.clone()).unwrap_or_default();
             let (c3, wt3, q) = (cfg.clone(), wt.clone(), escalate.clone());
-            let assist =
-                process::job(Some(chat_tag(&key)), move || agent::ask_assist(&c3, &assist_session, &wt3, &q)).await;
-            let assist_text = match assist {
+            let assist = process::job(Some(chat_tag(&key)), move || {
+                agent::ask_assist(&c3, &assist_session, &wt3, &q, &mut stream_to(tx))
+            })
+            .await;
+            let (assist_text, tx) = match assist {
                 Ok((t, cost)) => {
-                    this.update(cx, |this, cx| {
-                        this.spent += cost;
-                        if let Some(r) = this.rec_mut(&key) {
-                            r.chat.push(ChatMsg {
-                                role: Role::Assist,
-                                text: t.clone(),
-                                context: context.clone(),
-                                at: Utc::now(),
-                            });
-                        }
-                        this.chat_busy.insert(key.clone(), format!("{} is writing the answer…", this.cfg.fast_model));
-                        this.save(&key);
-                        cx.notify();
-                    })
-                    .ok();
-                    t
+                    let tx = this
+                        .update(cx, |this, cx| {
+                            this.spent += cost;
+                            this.end_stream(&key);
+                            if let Some(r) = this.rec_mut(&key) {
+                                r.chat.push(ChatMsg {
+                                    role: Role::Assist,
+                                    text: t.clone(),
+                                    context: context.clone(),
+                                    at: Utc::now(),
+                                });
+                            }
+                            this.chat_busy
+                                .insert(key.clone(), format!("{} is writing the answer…", this.cfg.fast_model));
+                            this.save(&key);
+                            cx.notify();
+                            this.start_stream(&key, Role::Assistant, context.clone(), cx)
+                        })
+                        .ok();
+                    let Some(tx) = tx else { return };
+                    (t, tx)
                 }
                 Err(e) => {
                     this.update(cx, |this, cx| this.chat_error(&key, e, cx)).ok();
@@ -218,13 +301,16 @@ impl Workspace {
             let (c4, r4, wt4) = (cfg.clone(), rec_snapshot.clone(), wt.clone());
             let follow = cfg.render_prompt(prompts::RELAY, &[("answer", &assist_text)]);
             let second = process::job(Some(chat_tag(&key)), move || {
-                agent::ask_session(&c4, &r4, &session_id, true, &wt4, &follow)
+                agent::ask_session(&c4, &r4, &session_id, true, &wt4, &follow, &mut stream_to(tx))
             })
             .await;
             this.update(cx, |this, cx| {
                 this.chat_busy.remove(&key);
                 match second {
-                    Ok(a) => this.take_answer(&key, a, context.clone(), anchor.as_ref(), cx),
+                    Ok(a) => {
+                        this.end_stream(&key);
+                        this.take_answer(&key, a, context.clone(), anchor.as_ref(), from_item.as_deref(), cx)
+                    }
                     Err(e) => this.chat_error(&key, e, cx),
                 }
                 cx.notify();
@@ -236,8 +322,13 @@ impl Workspace {
 
     pub(super) fn chat_error(&mut self, key: &str, e: anyhow::Error, cx: &mut Context<Self>) {
         self.chat_busy.remove(key);
+        // What showed of an answer cut short stays, above the reason.
+        let partial = self.end_stream(key);
         let text = if process::is_canceled(&e) { "Stopped.".to_string() } else { format!("Error: {e}") };
         if let Some(r) = self.rec_mut(key) {
+            if let Some((role, text, context)) = partial {
+                r.chat.push(ChatMsg { role, text, context, at: Utc::now() });
+            }
             r.chat.push(ChatMsg { role: Role::Note, text, context: None, at: Utc::now() });
         }
         self.save(key);
@@ -245,13 +336,15 @@ impl Workspace {
     }
 
     /// Takes the session's answer and its actions. `anchor` is the lines the question was
-    /// asked about: a line comment that doesn't say where it goes goes there.
+    /// asked about: a line comment that doesn't say where it goes goes there. `from_item`
+    /// is the walkthrough item it was asked from, which shows the line comments it adds.
     pub(super) fn take_answer(
         &mut self,
         key: &str,
         a: agent::Answer,
         context: Option<String>,
         anchor: Option<&LineRef>,
+        from_item: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         self.spent += a.cost;
@@ -262,6 +355,7 @@ impl Workspace {
         let mut ids = Vec::new();
         for mut act in a.actions {
             actions::default_anchor(&mut act, anchor);
+            act.from_item = from_item.map(String::from);
             ids.push(act.id.clone());
             r.actions.push(act);
         }
@@ -320,13 +414,7 @@ impl Workspace {
         }
         if !act.is_remote() {
             let item_id = act.item_id.clone();
-            let status = |r: &PrRecord| {
-                let rv = r.review.as_ref()?;
-                rv.walkthrough
-                    .iter()
-                    .find(|i| i.id.eq_ignore_ascii_case(item_id.trim()))
-                    .map(|i| (i.id.clone(), i.status))
-            };
+            let status = |r: &PrRecord| r.item(&item_id).map(|i| (i.id.clone(), i.status));
             let before = status(r);
             // Line comments are checked against the diff the Files tab shows, where they appear.
             let files = self.diffs.get(key).filter(|d| d.sha == r.info.head_sha).map(|d| d.files.as_slice());
@@ -729,5 +817,129 @@ mod launch_tests {
             .unwrap();
         let args = String::from_utf8(out.stdout).unwrap();
         assert!(args.ends_with("[Asked about a.rs:3]\nwhy's it\n`$(rm -rf ~)`"), "{args}");
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+
+    use crate::app::Workspace;
+    use crate::model::*;
+
+    fn workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(size(px(1400.), px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        (ws, VisualTestContext::from_window(window.into(), cx))
+    }
+
+    fn texts(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|w, _| {
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .filter(|t| t.visible())
+                .map(|t| t.text().to_string())
+                .collect()
+        })
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+    }
+
+    /// A typing state until the first words, then the words as they come; the finished answer
+    /// takes their place, and an update that comes late is dropped.
+    #[gpui::test]
+    fn an_answer_shows_while_it_is_written(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace(cx);
+        let info = crate::actions::tests::info(11);
+        let key = info.key();
+        let tx = cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.insert(key.clone(), PrRecord::new(info));
+                ws.selected = Some(key.clone());
+                ws.start_stream(&key, Role::Assistant, None, cx)
+            })
+        });
+        draw(&mut cx);
+        assert!(cx.debug_bounds("chat-typing").is_some(), "a typing state before the first words");
+
+        tx.unbounded_send("The first".into()).unwrap();
+        draw(&mut cx);
+        assert!(cx.debug_bounds("chat-typing").is_none());
+        assert!(texts(&mut cx).iter().any(|t| t.contains("The first")), "{:?}", texts(&mut cx));
+
+        // Updates come at most every 50 ms, and only the latest of those waiting shows.
+        tx.unbounded_send("The first words".into()).unwrap();
+        tx.unbounded_send("The first words of it".into()).unwrap();
+        cx.executor().advance_clock(Duration::from_millis(60));
+        draw(&mut cx);
+        let shown =
+            |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.chat_stream.get(&key).map(|s| s.text.clone()));
+        assert_eq!(shown(&mut cx).as_deref(), Some("The first words of it"));
+
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.end_stream(&key);
+                let r = ws.rec_mut(&key).unwrap();
+                r.chat.push(ChatMsg {
+                    role: Role::Assistant,
+                    text: "The whole answer.".into(),
+                    context: None,
+                    at: chrono::Utc::now(),
+                });
+                cx.notify();
+            })
+        });
+        let _ = tx.unbounded_send("The first words of it, late".into());
+        cx.executor().advance_clock(Duration::from_millis(60));
+        draw(&mut cx);
+        assert_eq!(shown(&mut cx), None);
+        let t = texts(&mut cx);
+        assert!(t.iter().any(|t| t.contains("The whole answer.")), "{t:?}");
+        assert!(!t.iter().any(|t| t.contains("late")), "{t:?}");
+    }
+
+    /// Stopped or failed, what showed of the answer stays in the chat, above why it stopped.
+    #[gpui::test]
+    fn an_answer_cut_short_keeps_what_showed(cx: &mut TestAppContext) {
+        let (ws, mut cx) = workspace(cx);
+        let info = crate::actions::tests::info(12);
+        let key = info.key();
+        let tx = cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.insert(key.clone(), PrRecord::new(info));
+                ws.start_stream(&key, Role::Assist, Some("W2".into()), cx)
+            })
+        });
+        tx.unbounded_send("Half an".into()).unwrap();
+        cx.run_until_parked();
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.chat_error(&key, crate::process::Canceled.into(), cx)));
+        let chat = ws.read_with(&cx, |ws, _| {
+            ws.rec(&key).unwrap().chat.iter().map(|m| (m.role, m.text.clone(), m.context.clone())).collect::<Vec<_>>()
+        });
+        assert_eq!(
+            chat,
+            vec![(Role::Assist, "Half an".into(), Some("W2".into())), (Role::Note, "Stopped.".into(), None)]
+        );
+        assert!(ws.read_with(&cx, |ws, _| ws.chat_stream.is_empty()));
     }
 }

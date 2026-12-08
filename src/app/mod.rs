@@ -10,6 +10,7 @@
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
+//! - `threads`: the comment threads in the Overview's Conversation
 
 mod composer;
 mod feedback;
@@ -22,6 +23,7 @@ mod review_draft;
 mod session;
 mod settings;
 mod status;
+mod threads;
 mod unsent;
 
 pub use composer::{Composer, ComposerPlace, LinePick, PlusDrag};
@@ -32,7 +34,8 @@ pub use find::{
 };
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
-pub use session::Asked;
+pub use session::{Asked, Streaming};
+pub use threads::{ReplyBox, ThreadsUi};
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -81,8 +84,15 @@ pub struct Workspace {
     conv_loading: HashSet<String>,
     /// PR key -> what the review session is doing right now.
     pub chat_busy: HashMap<String, String>,
+    /// PR key -> the answer being written, shown below the chat until it's done.
+    pub chat_stream: HashMap<String, Streaming>,
     pub running_reviews: HashSet<String>,
-    queue: VecDeque<String>,
+    pub(super) queue: VecDeque<String>,
+    /// PRs whose queued or running job walks through new commits rather than reviewing
+    /// the whole PR (see `Workspace::request_round`).
+    pub round_jobs: HashSet<String>,
+    /// PR key -> the walkthrough picked in the Walkthrough tab. None (or gone) shows the latest.
+    pub walk_shown: HashMap<String, Walk>,
     /// Repos that have had at least one listing of each scope this run.
     known_repos: HashSet<(PathBuf, source::Scope)>,
     /// Kept PRs missing from the open list, and when their fate (merged/closed/still open)
@@ -174,6 +184,8 @@ pub struct Workspace {
     pub fb: FeedbackUi,
     /// The find bar (Cmd+F).
     pub finder: Finder,
+    /// The Conversation's comment threads.
+    pub threads: ThreadsUi,
     subs: Vec<Subscription>,
 }
 
@@ -327,8 +339,11 @@ impl Workspace {
             conversations: HashMap::new(),
             conv_loading: HashSet::new(),
             chat_busy: HashMap::new(),
+            chat_stream: HashMap::new(),
             running_reviews: HashSet::new(),
             queue: VecDeque::new(),
+            round_jobs: HashSet::new(),
+            walk_shown: HashMap::new(),
             known_repos: HashSet::new(),
             gone_checked: HashMap::new(),
             gone_checking: HashSet::new(),
@@ -382,6 +397,7 @@ impl Workspace {
             unsent_saving: false,
             fb,
             finder,
+            threads: ThreadsUi::default(),
             subs,
         };
         window.focus(&this.focus, cx);
@@ -819,6 +835,10 @@ impl Workspace {
             self.save(k);
         }
         self.queue.extend(out.queue);
+        for k in out.rounds {
+            self.round_jobs.insert(k.clone());
+            self.queue.push_back(k);
+        }
         // The PR you're looking at stays, kept or not, until you look elsewhere.
         for k in &out.forget {
             if self.selected.as_ref() != Some(k) {
@@ -911,6 +931,7 @@ impl Workspace {
         self.diffs.remove(key);
         self.diff_errors.remove(key);
         self.conversations.remove(key);
+        self.forget_threads(key);
         let prefix = format!("{key}|");
         self.item_inputs.retain(|k, _| !k.starts_with(&prefix));
         self.snippets.retain(|k, _| !k.starts_with(&prefix));
@@ -1074,14 +1095,23 @@ impl Workspace {
         Some((state, n))
     }
 
-    /// Opens the walkthrough at its first open item.
+    /// Opens the walkthrough at its first open item: in the latest walkthrough, or else in
+    /// the newest one before it that still has one.
     pub fn start_walkthrough(&mut self, key: &str, cx: &mut Context<Self>) {
         self.tab = Tab::Walkthrough;
-        self.focused_item = self
-            .rec(key)
-            .and_then(|r| r.review.as_ref())
-            .and_then(|r| r.walkthrough.iter().find(|i| i.status == ItemStatus::Open))
-            .map(|i| i.id.clone());
+        self.walk_shown.remove(key);
+        self.focused_item = None;
+        if let Some(rec) = self.rec(key) {
+            let first_open = rec.current_walks().into_iter().find_map(|w| {
+                rec.walk_items(w).iter().find(|i| i.status == ItemStatus::Open).map(|i| (w, i.id.clone()))
+            });
+            if let Some((w, id)) = first_open {
+                if Some(w) != rec.latest_walk() {
+                    self.walk_shown.insert(key.to_string(), w);
+                }
+                self.focused_item = Some(id);
+            }
+        }
         cx.notify();
     }
 

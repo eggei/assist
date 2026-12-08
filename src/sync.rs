@@ -31,6 +31,9 @@ pub struct Merged {
     pub save: Vec<String>,
     /// PRs to review now. Their status is already `Queued`.
     pub queue: Vec<String>,
+    /// Reviewed PRs whose new commits to walk through now (see `PrRecord::rounds`). Their
+    /// status is already `Queued`.
+    pub rounds: Vec<String>,
     /// PRs that were only ever listed and left the list: drop them from memory.
     pub forget: Vec<String>,
     /// Kept PRs missing from the list. They may have been merged or closed.
@@ -38,7 +41,9 @@ pub struct Merged {
 }
 
 /// Only PRs that ask for your review are reviewed automatically: when they first show up
-/// asking, or when an existing PR starts asking. `list` holds what the poll covered; PRs
+/// asking, or when an existing PR starts asking. The same goes for walking through the new
+/// commits of a PR that has a review: when its head moves while it asks for you, or when it
+/// asks again after new commits. `list` holds what the poll covered; PRs
 /// outside it are left alone except that (for the same source) they no longer ask for your review.
 pub fn merge(prs: &mut Prs, poll: &Poll, list: Vec<PrInfo>) -> Merged {
     let mut out = Merged::default();
@@ -48,6 +53,7 @@ pub fn merge(prs: &mut Prs, poll: &Poll, list: Vec<PrInfo>) -> Merged {
         out.listed.push(key.clone());
         if let Some(rec) = prs.get_mut(&key) {
             let newly_requested = info.review_requested && !rec.info.review_requested;
+            let moved = rec.info.head_sha != info.head_sha;
             let mut changed = rec.info.head_sha != info.head_sha
                 || rec.info.title != info.title
                 || rec.info.review_requested != info.review_requested
@@ -77,6 +83,16 @@ pub fn merge(prs: &mut Prs, poll: &Poll, list: Vec<PrInfo>) -> Merged {
             if poll.auto_review && newly_requested && rec.review.is_none() && rec.status == ReviewStatus::NotReviewed {
                 rec.status = ReviewStatus::Queued;
                 out.queue.push(key.clone());
+            }
+            if poll.auto_review
+                && rec.info.review_requested
+                && (moved || newly_requested)
+                && rec.review.is_some()
+                && rec.status == ReviewStatus::Reviewed
+                && rec.is_stale()
+            {
+                rec.status = ReviewStatus::Queued;
+                out.rounds.push(key.clone());
             }
             if changed {
                 out.save.push(key);
@@ -125,6 +141,9 @@ pub struct Applied {
     pub changed: bool,
     /// It started asking for your review and is now `Queued` for one.
     pub queued: bool,
+    /// It has a review and new commits to walk through (see `PrRecord::rounds`), and is now
+    /// `Queued` for that.
+    pub round: bool,
     /// It's merged or closed: check it the way a PR that left the list is checked.
     pub gone: bool,
 }
@@ -138,6 +157,7 @@ pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> App
     }
     let before = rec.info.clone();
     let newly_requested = st.review_requested && !rec.info.review_requested;
+    let moved = rec.info.head_sha != st.head_sha;
     let info = &mut rec.info;
     info.title.clone_from(&st.title);
     info.head_sha.clone_from(&st.head_sha);
@@ -160,6 +180,16 @@ pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> App
             rec.status = ReviewStatus::Queued;
             out.queued = true;
         }
+    }
+    if auto_review
+        && rec.info.review_requested
+        && (moved || newly_requested)
+        && rec.review.is_some()
+        && rec.status == ReviewStatus::Reviewed
+        && rec.is_stale()
+    {
+        rec.status = ReviewStatus::Queued;
+        out.round = true;
     }
     if rec.info.reviewed.is_some() && !rec.kept {
         rec.kept = true;
@@ -346,6 +376,39 @@ mod tests {
     }
 
     #[test]
+    fn new_commits_on_a_reviewed_pr_are_walked_through_only_while_it_asks_for_you() {
+        let mut prs = Prs::new();
+        merge(&mut prs, &poll(true), vec![requested(8), info(9)]);
+        for rec in prs.values_mut() {
+            rec.set_review(crate::actions::tests::reviewed().review.unwrap());
+            rec.status = ReviewStatus::Reviewed;
+        }
+        let pushed = |info: PrInfo| PrInfo { head_sha: "b".repeat(40), ..info };
+
+        // Both get new commits; only the one that asks for you is walked through.
+        let m = merge(&mut prs, &poll(true), vec![pushed(requested(8)), pushed(info(9))]);
+        assert_eq!(m.rounds, vec![requested(8).key()]);
+        assert!(m.queue.is_empty(), "not a full review");
+        assert_eq!(prs[&requested(8).key()].status, ReviewStatus::Queued);
+        assert_eq!(prs[&info(9).key()].status, ReviewStatus::Reviewed);
+
+        // The same head on the next poll isn't new again.
+        prs.get_mut(&requested(8).key()).unwrap().status = ReviewStatus::Reviewed;
+        let m = merge(&mut prs, &poll(true), vec![pushed(requested(8)), pushed(info(9))]);
+        assert!(m.rounds.is_empty());
+
+        // Asked again after its new commits: walked through then.
+        let m = merge(&mut prs, &poll(true), vec![pushed(requested(8)), pushed(requested(9))]);
+        assert_eq!(m.rounds, vec![requested(9).key()]);
+
+        // Off with auto-review.
+        let off = Poll { auto_review: false, ..poll(true) };
+        let again = |info: PrInfo| PrInfo { head_sha: "c".repeat(40), ..info };
+        let m = merge(&mut prs, &off, vec![again(requested(8))]);
+        assert!(m.rounds.is_empty());
+    }
+
+    #[test]
     fn auto_review_off_queues_nothing() {
         let mut prs = Prs::new();
         let p = Poll { auto_review: false, ..poll(false) };
@@ -461,6 +524,37 @@ mod tests {
         assert!(rec.kept && rec.unseen);
         assert_eq!(rec.status, ReviewStatus::Queued);
         assert_eq!(apply_status(&mut rec, &st, true), Applied::default(), "still asking isn't news");
+    }
+
+    /// The 30-second status check sees new commits before the next poll does, so it has to
+    /// start the walkthrough of them too, by the same rules as `merge`.
+    #[test]
+    fn new_commits_seen_by_a_status_check_are_walked_through_while_it_asks_for_you() {
+        let reviewed = |n: u64, asking: bool| {
+            let mut rec = PrRecord::new(PrInfo { review_requested: asking, ..info(n) });
+            rec.set_review(crate::actions::tests::reviewed().review.unwrap());
+            rec.status = ReviewStatus::Reviewed;
+            rec
+        };
+        let pushed = |rec: &PrRecord| PrStatus { head_sha: "b".repeat(40), ..status(rec) };
+
+        let mut asking = reviewed(8, true);
+        let st = pushed(&asking);
+        let applied = apply_status(&mut asking, &st, true);
+        assert!(applied.round && !applied.queued, "a walkthrough of the new commits, not a full review");
+        assert_eq!(asking.status, ReviewStatus::Queued);
+        asking.status = ReviewStatus::Reviewed;
+        assert!(!apply_status(&mut asking, &st, true).round, "the same head isn't new again");
+
+        let mut not_asking = reviewed(9, false);
+        let st = pushed(&not_asking);
+        assert!(!apply_status(&mut not_asking, &st, true).round);
+        let st = PrStatus { review_requested: true, ..st };
+        assert!(apply_status(&mut not_asking, &st, true).round, "asked again after its new commits");
+
+        let mut off = reviewed(10, true);
+        let st = pushed(&off);
+        assert!(!apply_status(&mut off, &st, false).round, "off with auto-review");
     }
 
     #[test]

@@ -40,7 +40,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | Path | Contents |
 |---|---|
 | `config.toml` | settings (below) |
-| `prs/<key>.json` | one record per kept PR: review, walkthrough state, chat, actions, draft review |
+| `prs/<key>.json` | one record per kept PR: review, walkthroughs of later commits, walkthrough state, chat, actions, draft review |
 | `worktrees/<key>@<sha>` | detached worktree at the PR head, where the agents read code |
 | `diffs/` | cached diffs |
 | `images/` | downloaded images from descriptions and comments |
@@ -56,9 +56,10 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `status_seconds` | 30 | how often to check where the listed PRs stand (reviews, CI, new commits and comments). One GraphQL request covers every PR of a project. Never below 15, and raised further when there are so many PRs that checks would use more than a quarter of GitHub's 5,000 points an hour; **Settings → PR status** shows the current minimum |
 | `cleanup_minutes` | 60 | how often to look for merged PRs |
 | `assist_model` | `opus` | Review Assist and escalations |
+| `assist_effort` | `high` | Review Assist's effort: `low` to `max`, empty for the CLI's default |
 | `fast_model` | `opus` | the review session (a config that says `haiku` runs on Opus instead) |
 | `fast_effort` | `low` | the review session's effort: `low` to `max`, empty for the CLI's default |
-| `auto_review_requested` | `true` | review PRs that ask for you automatically |
+| `auto_review_requested` | `true` | review PRs that ask for you automatically, and walk through new commits on ones already reviewed |
 | `use_gh` | `true` | list PRs with gh; false uses remote branches |
 | `claude_bin` | `claude` | path or name of the Claude Code CLI |
 | `terminal_app` | `""` | terminal app for **Open in Claude Code**, e.g. `"Ghostty"` or `"iTerm"`; empty uses the one that's running (Ghostty, then iTerm), else Terminal |
@@ -70,7 +71,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `hidden_prs` | `[]` | PRs you hid from the list (**Hide** on a row, or right-click it); they wait under **Hidden** at the bottom and don't count in the notch |
 | `[prompts]` | | edited prompts only |
 
-**Settings** at the top right sets how many reviews run at once, or turns the limit off.
+**Settings** at the top right sets how many reviews run at once, or turns the limit off, and shows the model and effort each role runs on.
 
 `worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.
 
