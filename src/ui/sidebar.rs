@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -360,37 +359,13 @@ impl Workspace {
                     this.request_review(&k_review, cx);
                 }))
         });
-        // Hide or bring back the PR: a quiet word on the row while the pointer is over it,
-        // and the same in the row's right-click menu.
-        let hidden = self.is_hidden(rec);
-        let hide_label = if hidden { "Unhide" } else { "Hide" };
-        let group = sid(format!("row-{key}"));
-        let k_hide = key.clone();
-        let hide = div()
-            .id(sid(format!("hide-{key}")))
-            .debug_selector({
-                let key = key.clone();
-                move || format!("hide-{key}")
-            })
-            .flex_none()
-            .text_xs()
-            .text_color(p.faint)
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
-            .hover(|s| s.text_color(p.fg))
-            .child(hide_label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.set_hidden(&k_hide, !hidden, cx);
-            }));
-        let ws = cx.entity().downgrade();
+        // Go to PR, Review and Hide live in the row's right-click menu (see `app::row_menu`).
         let k_menu = key.clone();
         let (row_selector, title_selector, meta_selector) =
             (format!("row-{key}"), format!("row-title-{key}"), format!("row-meta-{key}"));
         v_flex()
             .id(sid(format!("row-{key}")))
             .debug_selector(move || row_selector)
-            .group(group)
             .when(!in_stack, |d| d.mx_1())
             .rounded(px(4.))
             .px_2()
@@ -416,8 +391,7 @@ impl Workspace {
                             .truncate()
                             .when(rec.unseen, |d| d.font_weight(FontWeight::BOLD))
                             .child(rec.info.title.clone()),
-                    )
-                    .child(hide),
+                    ),
             )
             // The lines under the title start past the avatar, in line with the PR's number.
             .child(
@@ -430,12 +404,13 @@ impl Workspace {
                         .child(meta_line(p, meta)),
                 ),
             )
-            .context_menu(move |menu, _, _| {
-                let (ws, key) = (ws.clone(), k_menu.clone());
-                menu.item(PopupMenuItem::new(hide_label).on_click(move |_, _, cx| {
-                    let _ = ws.update(cx, |this, cx| this.set_hidden(&key, !hidden, cx));
-                }))
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_row_menu(&k_menu, e.position, window, cx);
+                }),
+            )
     }
 }
 
