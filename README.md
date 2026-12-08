@@ -70,8 +70,29 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right) |
 | `hidden_prs` | `[]` | PRs you hid from the list (**Hide** on a row, or right-click it); they wait under **Hidden** at the bottom and don't count in the notch |
 | `[prompts]` | | edited prompts only |
+| `[shortcuts]` | | keyboard shortcuts with other keys than their defaults (below) |
 
 **Settings** at the top right sets how many reviews run at once, or turns the limit off, and shows the model and effort each role runs on.
+
+### Keyboard shortcuts
+
+In every chat and comment box, Enter sends and Shift+Enter starts a new line. The Review tab's final comment is the exception: Enter starts a new line there, since it goes out with your review.
+
+| Shortcut | Name in `[shortcuts]` | Default | |
+|---|---|---|---|
+| Approve | `approve` | Cmd+Enter | in the Review tab's final comment, approves the PR like the Approve button |
+| Ask the review session | `ask_session` | Cmd+Shift+C | anywhere in a PR, puts the cursor in the review session's box; text you selected first is quoted in the message |
+| Ask in Claude Code | `ask_in_claude_code` | Cmd+Enter | in the review session's box, asks it in Claude Code like the Claude Code button |
+
+**Settings** lists them: **Record** takes the next key combination you press (Esc cancels), **Remove** leaves a shortcut without keys, and **Reset** brings back its default. It also says when two shortcuts, or a shortcut and one of assist's fixed keys (Cmd+F, Cmd+C and the like), share keys where both work. Changes work right away. In `config.toml` a shortcut's keys are written like `ask_session = "alt-cmd-k"` (modifiers `cmd`, `ctrl`, `alt`, `shift`), and an empty value removes it:
+
+```toml
+[shortcuts]
+ask_session = "alt-cmd-k"
+approve = ""
+```
+
+Highlighting text in the Overview shows a small toolbar above it. **Ask** quotes the text in the review session's box, like Cmd+Shift+C. **Comment** (on someone else's GitHub PR) opens a line comment when the text is code from the diff, and otherwise quotes it in your review's final comment.
 
 `worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.
 

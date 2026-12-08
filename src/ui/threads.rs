@@ -4,7 +4,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffHunkSeparator};
-use gpui_kit::component::input::Input;
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -131,15 +131,18 @@ impl Workspace {
             .gap_1()
             .pl_3()
             .child(
-                h_flex().gap_2().child(div().flex_1().child(Input::new(&b.input).small().disabled(b.posting))).child(
-                    Button::new(sid(format!("reply-close-{root}")))
-                        .label("×")
-                        .xsmall()
-                        .ghost()
-                        .tooltip("Close")
-                        .disabled(b.posting)
-                        .on_click(cx.listener(move |this, _, _, cx| this.close_reply(&k, &id, cx))),
-                ),
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Textarea::new(&b.input).small().disabled(b.posting)))
+                    .child(
+                        Button::new(sid(format!("reply-close-{root}")))
+                            .label("×")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Close")
+                            .disabled(b.posting)
+                            .on_click(cx.listener(move |this, _, _, cx| this.close_reply(&k, &id, cx))),
+                    ),
             )
             .when_some(note, |d, n| d.child(n.text_xs()))
             .into_any_element()
@@ -398,6 +401,12 @@ mod tests {
         draw(&mut cx);
         assert!(ws.read_with(&cx, |ws, _| ws.reply_box(&key, "1").is_some()));
         assert!(top(&mut cx, "reply-1").is_none(), "the box is open");
+        // It has the cursor, and Shift+Enter starts a new line there (Enter would post it).
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("second");
+        let typed = ws.read_with(&cx, |ws, cx| ws.reply_box(&key, "1").unwrap().input.read(cx).value().to_string());
+        assert_eq!(typed, "first\nsecond");
 
         // A click on the folded line opens the resolved thread.
         let fold = cx.debug_bounds("thread-fold-5").unwrap();

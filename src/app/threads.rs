@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::diff::{DiffFile, DiffState};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use super::own::FixTask;
@@ -21,7 +21,7 @@ pub struct ThreadsUi {
     /// as one line.
     unfolded: HashSet<String>,
     /// Open reply boxes, by `<pr>|<first comment's id>`.
-    replies: HashMap<String, Entity<InputState>>,
+    replies: HashMap<String, Entity<TextareaState>>,
     /// Replies being posted, by the same key.
     posting: HashSet<String>,
     /// Why a reply didn't go out, by the same key.
@@ -31,7 +31,7 @@ pub struct ThreadsUi {
 /// A thread's reply box, while it's open: the box, whether the reply is being posted, and
 /// why the last try failed.
 pub struct ReplyBox {
-    pub input: Entity<InputState>,
+    pub input: Entity<TextareaState>,
     pub posting: bool,
     pub error: Option<String>,
 }
@@ -73,6 +73,13 @@ impl Workspace {
         Some((state, lines.len()))
     }
 
+    /// The diff views of the code the PR's comment threads are on, so text selected in
+    /// them can be quoted (see `Workspace::ask_session_with_selection`).
+    pub(super) fn thread_snippets<'a>(&'a self, key: &str) -> impl Iterator<Item = &'a Entity<DiffState>> {
+        let prefix = format!("{key}|");
+        self.threads.snippets.iter().filter(move |(k, _)| k.starts_with(&prefix)).map(|(_, s)| s)
+    }
+
     /// The reply box under a thread, if it's open.
     pub fn reply_box(&self, key: &str, root: &str) -> Option<ReplyBox> {
         let k = format!("{key}|{root}");
@@ -83,18 +90,24 @@ impl Workspace {
         })
     }
 
-    /// Opens a reply box under the thread `root` starts, focused. Enter posts it.
+    /// Opens a reply box under the thread `root` starts, focused. Enter posts it, and
+    /// Shift+Enter starts a new line.
     pub fn open_reply(&mut self, key: &str, root: &str, window: &mut Window, cx: &mut Context<Self>) {
         let k = format!("{key}|{root}");
         if let Some(input) = self.threads.replies.get(&k) {
             input.update(cx, |s, cx| s.focus(window, cx));
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Reply…  (Enter to send)"));
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("Reply…  (Enter to send, Shift+Enter for a new line)")
+        });
         input.update(cx, |s, cx| s.focus(window, cx));
         let (pr, id) = (key.to_string(), root.to_string());
         let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
+            if sends(ev) {
                 let text = input.read(cx).value().to_string();
                 this.send_reply(&pr, &id, text, cx);
             }

@@ -7,6 +7,8 @@
 //! - `review_draft`: your review in the Review tab, and submitting it to GitHub
 //! - `prompt_editor`: the prompt editor
 //! - `settings`: the settings view
+//! - `shortcuts`: keyboard shortcuts: their keys in the keymap, what they do, recording them
+//! - `selection`: the toolbar over text highlighted in the Overview (Ask, Comment)
 //! - `unsent`: text typed but not sent yet, kept across PR switches and restarts
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
@@ -20,8 +22,10 @@ mod own;
 mod prompt_editor;
 mod review;
 mod review_draft;
+mod selection;
 mod session;
 mod settings;
+pub mod shortcuts;
 mod status;
 mod threads;
 mod unsent;
@@ -34,7 +38,9 @@ pub use find::{
 };
 pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
+pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession};
 pub use threads::{ReplyBox, ThreadsUi};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -44,7 +50,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use gpui_kit::component::Theme;
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffSide, DiffState};
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 
 use crate::cleanup;
@@ -117,8 +123,8 @@ pub struct Workspace {
     /// A scheduled status check is running (see `status.rs`).
     status_checking: bool,
     last_sweep: Option<Instant>,
-    pub chat_input: Entity<InputState>,
-    pub item_inputs: HashMap<String, Entity<InputState>>,
+    pub chat_input: Entity<TextareaState>,
+    pub item_inputs: HashMap<String, Entity<TextareaState>>,
     /// The prompt editor is open in place of the PR.
     pub show_prompts: bool,
     /// The settings are open in place of the PR.
@@ -184,6 +190,13 @@ pub struct Workspace {
     pub fb: FeedbackUi,
     /// The find bar (Cmd+F).
     pub finder: Finder,
+    /// The keyboard shortcut waiting in Settings for its new keys, and why the last key
+    /// pressed for it wasn't taken.
+    pub recording: Option<crate::shortcuts::Shortcut>,
+    pub record_note: Option<String>,
+    /// The toolbar over text highlighted in the Overview, and where the last press there began.
+    pub selection_bar: Option<SelectionBar>,
+    pub overview_press: Option<Point<Pixels>>,
     /// The Conversation's comment threads.
     pub threads: ThreadsUi,
     subs: Vec<Subscription>,
@@ -224,6 +237,12 @@ impl ListMode {
 /// The diff lines a walkthrough item's snippet shows.
 pub fn snippet_lines(files: &[FilePatch], item: &WalkItem) -> Vec<diff::DLine> {
     diff::snippet(files, &item.file, item.line_start, item.line_end, 3, 40)
+}
+
+/// Enter on its own sends what a chat or comment box holds. Shift+Enter has already put a
+/// new line in it, and Cmd+Enter is left to the keyboard shortcuts.
+pub fn sends(ev: &InputEvent) -> bool {
+    matches!(ev, InputEvent::PressEnter { secondary: false, shift: false })
 }
 
 /// The job tag of the PR list's polls, so a cancel stops their gh and git commands.
@@ -274,8 +293,12 @@ impl Workspace {
             }));
         }
 
-        let chat_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Ask the review session…  (Enter to send)"));
+        let chat_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+                .placeholder("Ask the review session…  (Enter to send)")
+        });
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe_in(&chat_input, window, |this, input, ev: &InputEvent, window, cx| {
@@ -283,7 +306,7 @@ impl Workspace {
                 let text = input.read(cx).value().to_string();
                 this.note_unsent(&key, |u| u.chat = text, cx);
             }
-            if let InputEvent::PressEnter { .. } = ev {
+            if sends(ev) {
                 let text = input.read(cx).value().to_string();
                 if text.trim().is_empty() {
                     return;
@@ -297,6 +320,17 @@ impl Workspace {
 
         let (finder, find_sub) = Self::new_finder(window, cx);
         subs.push(find_sub);
+
+        // Keyboard shortcuts, with the keys config.toml gives them. Recording new keys in
+        // Settings sees each key before the keymap does.
+        shortcuts::bind(&cfg.shortcuts, cx);
+        let ws = cx.entity().downgrade();
+        subs.push(cx.intercept_keystrokes(move |ev, _, cx| {
+            let taken = ws.update(cx, |this, cx| this.intercept_key(&ev.keystroke, cx)).unwrap_or(false);
+            if taken {
+                cx.stop_propagation();
+            }
+        }));
 
         // Follow the system's light or dark appearance as it changes.
         subs.push(cx.observe_window_appearance(window, |_, window, cx| {
@@ -397,6 +431,10 @@ impl Workspace {
             unsent_saving: false,
             fb,
             finder,
+            recording: None,
+            record_note: None,
+            selection_bar: None,
+            overview_press: None,
             threads: ThreadsUi::default(),
             subs,
         };

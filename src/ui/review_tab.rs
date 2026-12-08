@@ -9,8 +9,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::{ComposerPlace, Workspace};
+use crate::app::{ComposerPlace, Workspace, shortcuts};
 use crate::model::*;
+use crate::shortcuts::Shortcut;
 
 impl Workspace {
     pub(super) fn render_review(
@@ -130,7 +131,11 @@ impl Workspace {
 
         // The final comment and the verdict.
         let input = self.review_input(&key, window, cx);
-        let mut verdict = v_flex().gap_2().child(heading(p, "Final comment")).child(Textarea::new(&input));
+        // Its key context lets the Approve shortcut work while you type here.
+        let mut verdict = v_flex()
+            .gap_2()
+            .child(heading(p, "Final comment"))
+            .child(div().key_context(shortcuts::FINAL_COMMENT).child(Textarea::new(&input)));
 
         let own = self.is_own_pr(&key);
         let submitting = self.submitting.get(&key).copied();
@@ -151,7 +156,10 @@ impl Workspace {
                 .disabled(refusal.is_some() || submitting.is_some())
                 .on_click(cx.listener(move |this, _, _, cx| this.submit_review(&k, event, cx)));
             b = match event {
-                ReviewEvent::Approve => b.primary(),
+                ReviewEvent::Approve => match self.shortcut(Shortcut::Approve) {
+                    Some(c) => b.primary().tooltip(format!("Approve ({} in the final comment)", c.symbols())),
+                    None => b.primary(),
+                },
                 ReviewEvent::RequestChanges => b.danger(),
                 ReviewEvent::Comment => b.ghost(),
             };

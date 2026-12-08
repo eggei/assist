@@ -41,6 +41,9 @@ pub struct Config {
     pub agent_timeout_minutes: u64,
     /// Edited prompt templates by key (see prompts.rs). Missing keys use the default.
     pub prompts: BTreeMap<String, String>,
+    /// Keyboard shortcuts with keys other than their defaults, by name (see shortcuts.rs),
+    /// e.g. `ask_session = "cmd-k"`. An empty value removes the shortcut.
+    pub shortcuts: BTreeMap<String, String>,
     /// The project picked in the top right. None shows every watched repo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_repo: Option<PathBuf>,
@@ -109,6 +112,7 @@ impl Default for Config {
             terminal_app: String::new(),
             agent_timeout_minutes: 60,
             prompts: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
             active_repo: None,
             max_parallel_reviews: 2,
             limit_parallel_reviews: true,
