@@ -1230,6 +1230,7 @@ mod tests {
             lines: LineRef { path: "src/a.rs".into(), start, end, modified, code: String::new() },
             body: format!("about {id}"),
             head_sha: "abc".into(),
+            item: None,
         };
         let v = review_payload(
             "abc",

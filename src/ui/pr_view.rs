@@ -135,18 +135,34 @@ impl Workspace {
             .border_b_1()
             .border_color(p.border)
             .child(
+                // The title wraps instead of being cut off; the label and the buttons stay on
+                // its first line (the label at the title's size, so the two line up).
                 h_flex()
                     .gap_2()
-                    .child(div().text_color(p.muted).child(rec.info.label()))
+                    .items_start()
                     .child(
-                        div().flex_1().min_w_0().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(sel(
-                            "pr-title",
-                            rec.review
-                                .as_ref()
-                                .map(|r| r.title.clone())
-                                .filter(|t| !t.trim().is_empty())
-                                .unwrap_or_else(|| rec.info.title.clone()),
-                        )),
+                        div()
+                            .flex_none()
+                            .text_lg()
+                            .text_color(p.muted)
+                            .debug_selector(|| "pr-label".into())
+                            .child(rec.info.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .debug_selector(|| "pr-title".into())
+                            .child(sel(
+                                "pr-title",
+                                rec.review
+                                    .as_ref()
+                                    .map(|r| r.title.clone())
+                                    .filter(|t| !t.trim().is_empty())
+                                    .unwrap_or_else(|| rec.info.title.clone()),
+                            )),
                     )
                     .child(
                         Button::new("review")
@@ -752,26 +768,20 @@ impl Workspace {
         let off_diff = !is_step && anchor.is_some_and(|a| !a.in_diff());
         let input = self.item_input(key, &item.id, window, cx);
         let ctx = self.item_context(key, &item.id);
-        // The latest answer given for a question asked from this item.
-        let last_answer = self.rec(key).and_then(|r| {
-            r.chat.iter().rev().find(|m| matches!(m.role, Role::Assistant) && m.context == ctx).map(|m| m.text.clone())
-        });
+        // Questions asked here are answered in the review session's chat, not under the item.
         let busy_here = self.chat_busy.contains_key(key)
             && self
                 .rec(key)
                 .and_then(|r| r.chat.iter().rev().find(|m| m.role == Role::User))
                 .is_some_and(|m| m.context == ctx);
 
-        // Your draft comments on these lines, and the composer if it was opened here.
+        // The draft comments written from this item, and the composer if it was opened here.
+        // Other comments on these lines show in Files and Review, not here.
         let place = ComposerPlace::Item(item.id.clone());
         let ws = cx.entity().downgrade();
         let composer = self.composer.clone().filter(|c| c.is_at(key, &place));
-        let (lo, hi) = (item.line_start.saturating_sub(3), item.line_end + 3);
-        let near = |l: &LineRef| (l.path == item.file || l.path.ends_with(&item.file)) && l.start <= hi && lo <= l.end;
-        let drafts: Vec<DraftComment> = self
-            .rec(key)
-            .map(|r| r.draft.comments.iter().filter(|c| near(&c.lines)).cloned().collect())
-            .unwrap_or_default();
+        let drafts: Vec<DraftComment> =
+            self.rec(key).map(|r| r.draft.written_from(&item.id).cloned().collect()).unwrap_or_default();
 
         // Its text, with find matches marked, in reading order.
         let scroll = self.finder.walk_scroll.clone();
@@ -829,8 +839,6 @@ impl Workspace {
                 .into_any_element(),
         };
 
-        let answer = last_answer.map(|a| self.md_view(p, Pane::Main, &scroll, sid(format!("ans-{}", item.id)), &a, cx));
-
         let (k_jump, file, line) = (key.to_string(), item.file.clone(), item.line_start);
         let (k_res, id_res) = (key.to_string(), item.id.clone());
         let (k_dis, id_dis) = (key.to_string(), item.id.clone());
@@ -849,8 +857,23 @@ impl Workspace {
             .border_color(if focused { p.fg } else { gpui_kit::transparent_black() })
             .when(done, |d| d.opacity(0.55))
             .child(
+                // A handled item folds back to one line on a click on its header. The
+                // feedback link stops its own click, so it doesn't fold the item too.
                 h_flex()
+                    .id(sid(format!("item-head-{}", item.id)))
+                    .debug_selector({
+                        let id = item.id.clone();
+                        move || format!("item-head-{id}")
+                    })
                     .gap_2()
+                    .when(done, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                            if is_plain_click(e) {
+                                this.expanded_items.remove(&fold);
+                                cx.notify();
+                            }
+                        }))
+                    })
                     .child(div().text_xs().text_color(p.faint).child(item_number(item)))
                     .child(state(kind_word(item.kind), kc))
                     .child(
@@ -863,7 +886,8 @@ impl Workspace {
                     )
                     .when(off_diff, |d| d.child(state("not in the diff", p.yellow)))
                     .children(status_word(p, item))
-                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx)),
+                    .child(self.feedback_button(p, key, Block::Item(item.id.clone()), cx))
+                    .when(done, |d| d.child(div().text_xs().text_color(p.muted).child("▾"))),
             )
             .child(div().max_w(px(720.)).child(detail))
             .children(self.feedback_card(p, key, &Block::Item(item.id.clone()), cx))
@@ -893,7 +917,6 @@ impl Workspace {
                     .map(|c| comments::draft_card(p, &ws, key, c, place.clone(), true)),
             )
             .when_some(composer.as_ref(), |d, c| d.child(comments::composer_card(p, &ws, c)))
-            .when_some(answer, |d, a| d.child(div().p_2().rounded(px(4.)).bg(p.elevated).child(a)))
             .child(
                 h_flex()
                     .gap_2()
@@ -940,14 +963,6 @@ impl Workspace {
                                 this.add_action(&k_re, ActionKind::ReopenItem, String::new(), id_re.clone(), cx)
                             }),
                         ))
-                        .child(
-                            Button::new(sid(format!("fold-{}", item.id))).label("Collapse").xsmall().ghost().on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.expanded_items.remove(&fold);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
                     }),
             );
 
@@ -1204,6 +1219,18 @@ fn item_frame(p: &Pal, ix: usize) -> Div {
     v_flex().when(ix > 0, |d| d.pt_4().border_t_1().border_color(p.border))
 }
 
+/// A single left click that didn't move: not a drag that selected text in the title, and
+/// not the double or triple click that selects a word or the line.
+fn is_plain_click(e: &ClickEvent) -> bool {
+    match e {
+        ClickEvent::Mouse(m) => {
+            let moved = m.up.position - m.down.position;
+            e.standard_click() && e.click_count() == 1 && moved.x.abs() < px(4.) && moved.y.abs() < px(4.)
+        }
+        _ => e.standard_click(),
+    }
+}
+
 /// The PR header's meta line: who wants to merge what, then the stack and where the
 /// review stands. Only states that aren't the default get color.
 fn header_meta(p: &Pal, rec: &PrRecord) -> Vec<Part> {
@@ -1248,4 +1275,91 @@ fn tree_row(p: &Pal, id: SharedString, depth: usize) -> Stateful<Div> {
 /// The chevron's place in a tree row, left empty on files so names line up as in Zed.
 fn tree_slot() -> Div {
     h_flex().w(px(TREE_INDENT)).flex_none().justify_center()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
+
+    use crate::app::{Tab, Workspace};
+    use crate::model::{ItemStatus, PrRecord};
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+        }
+    }
+
+    /// The real workspace in a test window, showing `rec` on `tab`.
+    fn show(cx: &mut TestAppContext, rec: PrRecord, tab: Tab) -> (Entity<Workspace>, VisualTestContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        let key = rec.info.key();
+        vcx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
+                ws.prs.insert(key.clone(), rec);
+                ws.selected = Some(key);
+                ws.tab = tab;
+            })
+        });
+        draw(&mut vcx);
+        (ws, vcx)
+    }
+
+    /// A handled item opened up folds back on a click on its header, but not on a drag that
+    /// selects its title.
+    #[gpui::test]
+    fn a_click_on_a_handled_items_header_folds_it(cx: &mut TestAppContext) {
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().walkthrough[0].status = ItemStatus::Resolved;
+        let open = format!("{}|W1", rec.info.key());
+        let (ws, mut vcx) = show(cx, rec, Tab::Walkthrough);
+        let cx = &mut vcx;
+        let o = open.clone();
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.expanded_items.insert(o)));
+        draw(cx);
+        let is_open = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.expanded_items.contains(&open));
+
+        let head = cx.debug_bounds("item-head-W1").expect("the open item's header is drawn");
+        let (left, y, m) = (head.origin.x + px(2.), head.center().y, Modifiers::default());
+        cx.simulate_mouse_down(point(left, y), MouseButton::Left, m);
+        cx.simulate_mouse_move(point(head.center().x, y), Some(MouseButton::Left), m);
+        cx.simulate_mouse_up(point(head.center().x, y), MouseButton::Left, m);
+        draw(cx);
+        assert!(is_open(cx), "selecting the title doesn't fold the item");
+
+        cx.simulate_click(point(left, y), m);
+        draw(cx);
+        assert!(!is_open(cx), "a click on the header folds it");
+        assert!(cx.debug_bounds("item-head-W1").is_none(), "folded to one line");
+    }
+
+    /// The suggested title is never cut off: a long one wraps onto more lines.
+    #[gpui::test]
+    fn a_long_title_wraps_instead_of_being_cut_off(cx: &mut TestAppContext) {
+        let mut rec = crate::actions::tests::reviewed();
+        rec.review.as_mut().unwrap().title = "Make the walkthrough easier to follow ".repeat(12);
+        let (_, mut vcx) = show(cx, rec, Tab::Overview);
+        let short = vcx.debug_bounds("pr-label").expect("the PR label is drawn");
+        let title = vcx.debug_bounds("pr-title").expect("the title is drawn");
+        assert!(title.size.height > short.size.height * 2.5, "{title:?} wraps onto several lines");
+        let window = vcx.update(|w, _| w.viewport_size());
+        assert!(title.right() <= window.width, "{title:?} stays in the window ({window:?})");
+    }
 }

@@ -135,6 +135,7 @@ fn draft_comment(rec: &PrRecord, act: &PrAction, target: CommentTarget) -> Resul
         lines: LineRef { code, ..lines },
         body: body.to_string(),
         head_sha: rec.info.head_sha.clone(),
+        item: act.from_item.clone(),
     })
 }
 
@@ -313,6 +314,13 @@ pub(crate) mod tests {
         let c = &rec.draft.comments[1];
         assert_eq!((c.lines.path.as_str(), c.lines.modified, c.lines.code.as_str()), ("src/a.rs", false, "    old();"));
         assert_eq!(rec.actions[1].describe(), "Line comment on src/a.rs:11 (old version): Why drop this?");
+        assert_eq!(c.item, None, "asked from the chat, so no item shows it");
+
+        // Asked from a walkthrough item's Ask box: that item shows it.
+        let mut act = line_comment("src/a.rs", 12, 12, true, "From W1");
+        act.from_item = Some("w1".into());
+        apply_comment(&mut rec, act, false);
+        assert_eq!(rec.draft.comments[2].item.as_deref(), Some("w1"));
     }
 
     #[test]

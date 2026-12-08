@@ -620,6 +620,10 @@ pub struct PrAction {
     #[serde(default)]
     pub error: String,
     pub at: DateTime<Utc>,
+    /// The walkthrough item whose Ask box the question came from, so a line comment the
+    /// session adds shows under that item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_item: Option<String>,
 }
 
 impl PrAction {
@@ -633,6 +637,7 @@ impl PrAction {
             status: ActionStatus::Pending,
             error: String::new(),
             at: Utc::now(),
+            from_item: None,
         }
     }
 
@@ -698,6 +703,10 @@ pub struct DraftComment {
     pub body: String,
     /// The PR head the line numbers belong to.
     pub head_sha: String,
+    /// The walkthrough item it was written from (in its snippet or through its Ask box).
+    /// Only that item shows it; the Files and Review tabs show every comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// Your review as you write it in the Review tab, until you submit it.
@@ -713,6 +722,11 @@ pub struct ReviewDraft {
 impl ReviewDraft {
     pub fn is_empty(&self) -> bool {
         self.comments.is_empty() && self.body.trim().is_empty()
+    }
+
+    /// The line comments written from one walkthrough item, whatever lines they're on.
+    pub fn written_from<'a>(&'a self, item_id: &'a str) -> impl Iterator<Item = &'a DraftComment> {
+        self.comments.iter().filter(move |c| c.item.as_deref() == Some(item_id))
     }
 }
 
@@ -1488,5 +1502,38 @@ mod tests {
         let back: PrAction = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.lines, c.lines);
         assert_eq!(back.describe(), "Line comment on a.rs:3 (old version): Nit");
+        assert_eq!(back.from_item, None);
+        assert!(!serde_json::to_string(&a).unwrap().contains("from_item"));
+    }
+
+    #[test]
+    fn an_item_shows_only_the_comments_written_from_it() {
+        let comment = |id: &str, item: Option<&str>| DraftComment {
+            id: id.into(),
+            lines: LineRef { path: "src/a.rs".into(), start: 10, end: 12, modified: true, code: String::new() },
+            body: "x".into(),
+            head_sha: "abc".into(),
+            item: item.map(String::from),
+        };
+        // All on the same lines, so matching by place would show every one under W1.
+        let draft = ReviewDraft {
+            comments: vec![
+                comment("mine", Some("W1")),
+                comment("other-item", Some("W2")),
+                comment("from-files", None),
+                comment("mine-too", Some("W1")),
+            ],
+            body: String::new(),
+        };
+        let ids = |item: &str| draft.written_from(item).map(|c| c.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids("W1"), ["mine", "mine-too"]);
+        assert_eq!(ids("W2"), ["other-item"]);
+        assert!(ids("W3").is_empty());
+
+        // Comments saved before items were remembered belong to no item.
+        let old = r#"{"id":"a","lines":{"path":"a.rs","start":1,"end":1,"modified":true},"body":"b","head_sha":"c"}"#;
+        let c: DraftComment = serde_json::from_str(old).unwrap();
+        assert_eq!(c.item, None);
+        assert!(!serde_json::to_string(&c).unwrap().contains("\"item\""));
     }
 }
