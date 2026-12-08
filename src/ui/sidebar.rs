@@ -9,6 +9,7 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::avatars::AVATAR;
 use super::theme::*;
 use crate::app::{ListMode, Workspace};
 use crate::model::*;
@@ -17,6 +18,14 @@ impl Workspace {
     // ---------------- left: PR list ----------------
 
     pub(super) fn render_sidebar(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Every author's avatar, including the PR the header shows. Branches have no GitHub login.
+        let authors: Vec<(String, Option<String>)> = self
+            .prs
+            .values()
+            .filter(|r| r.info.source == SourceKind::Gh)
+            .map(|r| (r.info.author.clone(), r.info.author_avatar.clone()))
+            .collect();
+        self.ensure_avatars(authors.iter().map(|(login, url)| (login.as_str(), url.as_deref())), cx);
         let mut list = v_flex().id("pr-list").flex_1().min_h_0().overflow_y_scroll().py_1();
         if self.loading_other() {
             list = list.child(self.render_loading_other(p, cx));
@@ -376,8 +385,11 @@ impl Workspace {
             }));
         let ws = cx.entity().downgrade();
         let k_menu = key.clone();
+        let (row_selector, title_selector, meta_selector) =
+            (format!("row-{key}"), format!("row-title-{key}"), format!("row-meta-{key}"));
         v_flex()
             .id(sid(format!("row-{key}")))
+            .debug_selector(move || row_selector)
             .group(group)
             .when(!in_stack, |d| d.mx_1())
             .rounded(px(4.))
@@ -390,12 +402,15 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
+                    // Who wrote it, at a glance. It sits on the title's line, so the row keeps its height.
+                    .child(self.avatar(p, &rec.info.author, rec.info.source == SourceKind::Gh, AVATAR))
                     // The PR's number, quiet, so you can match it with GitHub and the terminal.
                     .children(
                         rec.info.number.map(|n| div().flex_none().text_xs().text_color(p.faint).child(format!("#{n}"))),
                     )
                     .child(
                         div()
+                            .debug_selector(move || title_selector)
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -404,9 +419,17 @@ impl Workspace {
                     )
                     .child(hide),
             )
-            .children(news)
-            .children(review_button.map(|b| h_flex().child(b)))
-            .child(div().text_xs().text_color(p.muted).truncate().child(meta_line(p, meta)))
+            // The lines under the title start past the avatar, in line with the PR's number.
+            .child(
+                v_flex().pl(px(AVATAR + 8.)).children(news).children(review_button.map(|b| h_flex().child(b))).child(
+                    div()
+                        .debug_selector(move || meta_selector)
+                        .text_xs()
+                        .text_color(p.muted)
+                        .truncate()
+                        .child(meta_line(p, meta)),
+                ),
+            )
             .context_menu(move |menu, _, _| {
                 let (ws, key) = (ws.clone(), k_menu.clone());
                 menu.item(PopupMenuItem::new(hide_label).on_click(move |_, _, cx| {

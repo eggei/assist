@@ -44,7 +44,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `worktrees/<key>@<sha>` | detached worktree at the PR head, where the agents read code |
 | `worktrees/<key>@babysit` | babysit's own detached worktree of your PR, where it fixes CI ([below](#babysit)) |
 | `diffs/` | cached diffs |
-| `images/` | downloaded images from descriptions and comments |
+| `images/` | downloaded images from descriptions and comments, and people's GitHub avatars (one per person, fetched again after a week) |
 | `guidance.json` | prompt guidance learned from your feedback, with every version (development only, see [docs/prompt-feedback.md](docs/prompt-feedback.md)) |
 | `logs/assist.log` | what assist did and what went wrong |
 

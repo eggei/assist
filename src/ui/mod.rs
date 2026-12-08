@@ -2,6 +2,7 @@
 //! the PR in the middle, the review session on the right. Each area is its own file;
 //! the state they draw lives in `app`.
 
+mod avatars;
 mod comments;
 mod feedback;
 mod file_tree;

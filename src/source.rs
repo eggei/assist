@@ -306,6 +306,15 @@ fn my_review(reviews: &[GhReview], me: Option<&str>) -> Option<MyReview> {
 #[derive(Deserialize)]
 struct GhAuthor {
     login: String,
+    /// GraphQL's `avatarUrl` or REST's `avatar_url`. `gh pr list` and `gh pr view` leave it out.
+    #[serde(default, alias = "avatarUrl")]
+    avatar_url: Option<String>,
+}
+
+impl GhAuthor {
+    fn avatar(&self) -> Option<String> {
+        self.avatar_url.as_deref().and_then(crate::avatars::url)
+    }
 }
 
 pub fn gh_available() -> bool {
@@ -391,6 +400,7 @@ fn to_info(repo: &Path, name: &str, p: GhPr, review_requested: bool, listing: Li
         head_sha: p.head_ref_oid,
         title: p.title,
         body: p.body,
+        author_avatar: p.author.as_ref().and_then(GhAuthor::avatar),
         author: p.author.map(|a| a.login).unwrap_or_default(),
         url: Some(p.url),
         is_draft: p.is_draft,
@@ -683,6 +693,7 @@ fn list_git(repo: &Path) -> Result<Vec<PrInfo>> {
             title: parts[4].to_string(),
             body: format!("Commits on this branch:\n{log}"),
             author: parts[2].to_string(),
+            author_avatar: None,
             url: None,
             is_draft: false,
             review_decision: None,
@@ -943,6 +954,8 @@ pub struct PrComment {
     /// GitHub's id: the number of a comment on code, the node id of the others.
     pub id: String,
     pub author: String,
+    /// The author's GitHub avatar (see [`crate::avatars`]), when GitHub said.
+    pub avatar: Option<String>,
     /// "commented", "approved", "requested changes", "reviewed", or "on path:line".
     pub place: String,
     pub body: String,
@@ -1169,34 +1182,66 @@ fn load_conversation(pr: &PrInfo, with_resolved: bool) -> Result<Conversation> {
     )?;
     let inline: Vec<Vec<GhInline>> = serde_json::from_str(&inline_json)?;
     let me = viewer();
-    // Which threads are resolved is nice to have: without it, every thread shows open.
-    let resolved = match with_resolved.then(|| resolved_threads(pr, &n)) {
-        Some(Ok(ids)) => ids,
+    // Which threads are resolved, and who looks like what, is nice to have: without it,
+    // every thread shows open and people show by their initial.
+    let (resolved, avatars) = match with_resolved.then(|| resolved_threads(pr, &n)) {
+        Some(Ok(found)) => found,
         Some(Err(e)) => {
             log::warn!("reading which threads of {} are resolved: {e:#}", pr.label());
-            HashSet::new()
+            Default::default()
         }
-        None => HashSet::new(),
+        None => Default::default(),
     };
-    Ok(Conversation {
-        my_review: my_review(&thread.latest_reviews, me.as_deref()),
-        review_decision: thread.review_decision.clone().filter(|s| !s.is_empty()),
-        comments: merge_comments(thread, inline.into_iter().flatten().collect()),
-        resolved,
-    })
+    let my_review = my_review(&thread.latest_reviews, me.as_deref());
+    let review_decision = thread.review_decision.clone().filter(|s| !s.is_empty());
+    let mut comments = merge_comments(thread, inline.into_iter().flatten().collect());
+    add_avatars(&mut comments, avatars);
+    Ok(Conversation { my_review, review_decision, comments, resolved })
 }
 
-/// The ids of the comments that start the PR's resolved review threads. The REST API
-/// doesn't say, so this is one GraphQL call for the first 100 threads.
-fn resolved_threads(pr: &PrInfo, number: &str) -> Result<HashSet<String>> {
+/// The ids of the comments that start the PR's resolved review threads, and the avatars of
+/// the people who commented or reviewed, by login (see [`crate::avatars::key`]). The REST
+/// API says neither, so this is one GraphQL call for the first 100 threads. The two lists
+/// of authors cost no more points than the threads alone.
+fn resolved_threads(pr: &PrInfo, number: &str) -> Result<(HashSet<String>, HashMap<String, String>)> {
     let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { \
                  pullRequest(number: $n) { reviewThreads(first: 100) { nodes { isResolved \
-                 comments(first: 1) { nodes { databaseId } } } } } } }";
+                 comments(first: 1) { nodes { databaseId } } } } \
+                 comments(last: 100) { nodes { author { login avatarUrl(size: 64) } } } \
+                 reviews(last: 100) { nodes { author { login avatarUrl(size: 64) } } } } } }";
     let n = format!("n={number}");
     let q = format!("query={query}");
     let args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", &n, "-f", &q];
     let answer: serde_json::Value = serde_json::from_str(&run("gh", &args, &pr.repo_path)?)?;
-    Ok(resolved_ids(&answer))
+    Ok((resolved_ids(&answer), avatars_in(&answer)))
+}
+
+/// The avatars of the authors of the PR's comments and reviews in a GraphQL answer.
+fn avatars_in(answer: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for list in ["comments", "reviews"] {
+        let nodes = answer.pointer(&format!("/data/repository/pullRequest/{list}/nodes")).and_then(|n| n.as_array());
+        for node in nodes.into_iter().flatten() {
+            let author = node.get("author").cloned().and_then(|a| serde_json::from_value::<GhAuthor>(a).ok());
+            if let Some((a, url)) = author.and_then(|a| a.avatar().map(|url| (a, url))) {
+                out.insert(crate::avatars::key(&a.login), url);
+            }
+        }
+    }
+    out
+}
+
+/// Gives each comment its author's avatar: from `known`, or from another of their
+/// comments that came with one (REST's inline comments do).
+fn add_avatars(comments: &mut [PrComment], mut known: HashMap<String, String>) {
+    for c in comments.iter() {
+        if let Some(url) = &c.avatar {
+            known.entry(crate::avatars::key(&c.author)).or_insert_with(|| url.clone());
+        }
+    }
+    for c in comments.iter_mut().filter(|c| c.avatar.is_none()) {
+        c.avatar = known.get(&crate::avatars::key(&c.author)).cloned();
+    }
 }
 
 fn resolved_ids(answer: &serde_json::Value) -> HashSet<String> {
@@ -1262,6 +1307,7 @@ impl GhInline {
         PrComment {
             id: self.id.to_string(),
             author: self.user.as_ref().map(|a| a.login.clone()).unwrap_or_else(|| "ghost".into()),
+            avatar: self.user.as_ref().and_then(GhAuthor::avatar),
             place: format!("on {}", code.place()),
             body: self.body.trim().into(),
             at: self.created_at,
@@ -1295,6 +1341,7 @@ pub fn reply_in_conversation(pr: &PrInfo, answers: &PrComment, body: &str) -> Re
     let posted: GhIssueComment = serde_json::from_str(&out)?;
     Ok(PrComment {
         id: posted.node_id,
+        avatar: posted.user.as_ref().and_then(GhAuthor::avatar),
         author: posted.user.map(|u| u.login).unwrap_or_else(|| "ghost".into()),
         place: "commented".into(),
         body: posted.body.trim().into(),
@@ -1748,6 +1795,42 @@ mod tests {
         .unwrap();
         assert_eq!(resolved_ids(&answer), HashSet::from(["11".to_string()]));
         assert!(resolved_ids(&serde_json::json!({"data": null})).is_empty());
+    }
+
+    #[test]
+    fn each_comment_gets_its_authors_avatar_from_what_github_already_said() {
+        let thread: GhThread = serde_json::from_str(
+            r#"{"comments": [{"id": "IC_1", "author": {"login": "Ann"}, "body": "Thanks!", "createdAt": "2026-12-01T09:00:00Z"},
+                             {"id": "IC_2", "author": {"login": "cy"}, "body": "Ship it", "createdAt": "2026-12-01T09:30:00Z"},
+                             {"id": "IC_3", "author": {"login": "dee"}, "body": "Hm", "createdAt": "2026-12-01T09:40:00Z"}],
+                "reviews": [{"id": "R_1", "author": {"login": "bot"}, "body": "", "state": "APPROVED", "submittedAt": "2026-12-01T10:00:00Z"}]}"#,
+        )
+        .unwrap();
+        // REST's inline comments say what their author looks like.
+        let inline: Vec<GhInline> = serde_json::from_str(
+            r#"[{"id": 1, "user": {"login": "ann", "avatar_url": "https://avatars.githubusercontent.com/u/1?v=4"},
+                 "body": "Why a lock here?", "path": "a.rs", "line": 3, "created_at": "2026-12-01T08:00:00Z"}]"#,
+        )
+        .unwrap();
+        // So does the GraphQL call that asks which threads are resolved, for the others.
+        let answer: serde_json::Value = serde_json::from_str(
+            r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []},
+                "comments": {"nodes": [{"author": {"login": "cy", "avatarUrl": "https://avatars.githubusercontent.com/u/3?s=64&v=4"}},
+                                       {"author": {"login": "dee", "avatarUrl": "https://elsewhere.io/dee.png"}},
+                                       {"author": null}]},
+                "reviews": {"nodes": [{"author": {"login": "bot", "avatarUrl": "https://avatars.githubusercontent.com/in/9?s=64&v=4"}}]}}}}}"#,
+        )
+        .unwrap();
+        let known = avatars_in(&answer);
+        assert_eq!(known.len(), 2, "only GitHub's avatar host: {known:?}");
+        let mut all = merge_comments(thread, inline);
+        add_avatars(&mut all, known);
+        let avatar = |id: &str| all.iter().find(|c| c.id == id).and_then(|c| c.avatar.clone());
+        assert_eq!(avatar("1").as_deref(), Some("https://avatars.githubusercontent.com/u/1?s=64&v=4"));
+        assert_eq!(avatar("IC_1"), avatar("1"), "Ann's other comment, whatever the case of her login");
+        assert_eq!(avatar("IC_2").as_deref(), Some("https://avatars.githubusercontent.com/u/3?s=64&v=4"));
+        assert_eq!(avatar("R_1").as_deref(), Some("https://avatars.githubusercontent.com/in/9?s=64&v=4"));
+        assert_eq!(avatar("IC_3"), None, "not GitHub's avatar host: the initial shows");
     }
 
     #[test]

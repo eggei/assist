@@ -5,12 +5,22 @@ use std::path::PathBuf;
 use gpui_kit::*;
 
 use super::Workspace;
-use crate::{config, images, process};
+use crate::{avatars, config, images, process};
 
 pub enum ImageLoad {
     Loading,
     Ready { path: PathBuf, size: (u32, u32) },
     Failed(String),
+}
+
+/// A person's avatar (see [`crate::avatars`]). Until it's `Ready` their initial shows.
+pub enum AvatarLoad {
+    Loading,
+    Ready(PathBuf),
+    /// Nothing cached and no URL known yet.
+    Missing,
+    /// The download failed. Not tried again until the next start.
+    Failed,
 }
 
 /// An image opened over the window.
@@ -79,6 +89,86 @@ impl Workspace {
                         }
                     };
                     this.images.insert(url, state);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows the avatars of these people (login, and avatar URL if known) from the cache,
+    /// and starts downloading those it doesn't have or that are old. Each person is looked
+    /// up once, whatever PRs they're in; one with no picture and no URL is looked up again
+    /// once a URL shows up.
+    pub fn ensure_avatars<'a>(
+        &mut self,
+        people: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let new: Vec<(String, &str, Option<&str>)> = people
+            .into_iter()
+            .map(|(login, url)| (avatars::key(login), login, url))
+            .filter(|(key, _, url)| match self.avatars.get(key) {
+                None => !key.is_empty(),
+                Some(AvatarLoad::Missing) => url.is_some(),
+                Some(_) => false,
+            })
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let dir = images_dir();
+        let mut wanted: Vec<(String, String, String)> = Vec::new();
+        for (key, login, url) in new {
+            if self.avatars.get(&key).is_some_and(|a| !matches!(a, AvatarLoad::Missing)) {
+                continue; // The same person twice in this batch.
+            }
+            // One look at the disk per person: the picture shows right away if it's there.
+            let cached = avatars::cached(&dir, &key);
+            let state = match (&cached, url) {
+                (Some((path, _)), _) => AvatarLoad::Ready(path.clone()),
+                (None, Some(_)) => AvatarLoad::Loading,
+                (None, None) => AvatarLoad::Missing,
+            };
+            self.avatars.insert(key.clone(), state);
+            if let Some(url) = url.filter(|_| cached.as_ref().is_none_or(|(_, fresh)| !fresh)) {
+                wanted.push((key, login.to_string(), url.to_string()));
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let loaded = process::job(None, move || {
+                // They're small: a few at a time is quick.
+                let mut out = Vec::new();
+                for chunk in wanted.chunks(6) {
+                    let got: Vec<_> = std::thread::scope(|s| {
+                        let handles: Vec<_> = chunk
+                            .iter()
+                            .map(|(key, login, url)| {
+                                let dir = &dir;
+                                s.spawn(move || (key.clone(), avatars::fetch(dir, login, url)))
+                            })
+                            .collect();
+                        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+                    });
+                    out.extend(got);
+                }
+                out
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                for (key, res) in loaded {
+                    let state = match res {
+                        Ok(path) => AvatarLoad::Ready(path),
+                        Err(e) => {
+                            log::info!("loading the avatar of {key}: {e:#}");
+                            AvatarLoad::Failed
+                        }
+                    };
+                    this.avatars.insert(key, state);
                 }
                 cx.notify();
             })

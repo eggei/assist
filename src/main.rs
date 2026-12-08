@@ -1,6 +1,7 @@
 mod actions;
 mod agent;
 mod app;
+mod avatars;
 mod babysit;
 mod check;
 mod cleanup;

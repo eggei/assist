@@ -61,7 +61,13 @@ pub fn merge(prs: &mut Prs, poll: &Poll, list: Vec<PrInfo>) -> Merged {
                 || rec.info.review_decision != info.review_decision
                 || rec.info.own != info.own
                 || rec.closed;
+            // `gh pr list` doesn't say what the author looks like; the status check did.
+            let avatar = info
+                .author_avatar
+                .clone()
+                .or_else(|| rec.info.author_avatar.take().filter(|_| rec.info.author == info.author));
             rec.info = info;
+            rec.info.author_avatar = avatar;
             rec.closed = false;
             if newly_requested {
                 rec.unseen = true;
@@ -168,6 +174,9 @@ pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> App
     let moved = rec.info.head_sha != st.head_sha;
     let info = &mut rec.info;
     info.title.clone_from(&st.title);
+    if st.author_avatar.is_some() {
+        info.author_avatar.clone_from(&st.author_avatar);
+    }
     info.head_sha.clone_from(&st.head_sha);
     info.is_draft = st.is_draft;
     info.review_decision.clone_from(&st.review_decision);
@@ -495,6 +504,7 @@ mod tests {
             number: rec.info.number.unwrap(),
             state: PrState::Open,
             title: rec.info.title.clone(),
+            author_avatar: rec.info.author_avatar.clone(),
             head_sha: rec.info.head_sha.clone(),
             is_draft: rec.info.is_draft,
             review_decision: rec.info.review_decision.clone(),
@@ -559,6 +569,26 @@ mod tests {
         assert!(applied.changed && !applied.queued && !applied.gone);
         assert_eq!(rec.info.head_sha, "c".repeat(40));
         assert!(rec.info.is_approved());
+    }
+
+    #[test]
+    fn the_authors_avatar_comes_with_a_status_check_and_survives_the_next_poll() {
+        let url = "https://avatars.githubusercontent.com/u/7?s=64&v=4".to_string();
+        let mut prs = Prs::new();
+        merge(&mut prs, &poll(true), vec![info(1)]);
+        let rec = prs.get_mut(&info(1).key()).unwrap();
+        let st = PrStatus { author_avatar: Some(url.clone()), ..status(rec) };
+        assert!(apply_status(rec, &st, true).changed, "saved, so it shows after a restart");
+        // A check that doesn't say keeps it.
+        let st = PrStatus { author_avatar: None, ..status(rec) };
+        apply_status(rec, &st, true);
+        assert_eq!(rec.info.author_avatar.as_ref(), Some(&url));
+        // `gh pr list` doesn't say what the author looks like.
+        merge(&mut prs, &poll(true), vec![info(1)]);
+        assert_eq!(prs[&info(1).key()].info.author_avatar.as_ref(), Some(&url));
+        // Someone else under the same key never shows with it.
+        merge(&mut prs, &poll(true), vec![PrInfo { author: "other".into(), ..info(1) }]);
+        assert_eq!(prs[&info(1).key()].info.author_avatar, None);
     }
 
     #[test]

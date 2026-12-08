@@ -174,13 +174,17 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 
 /// Where an image is kept once downloaded.
 pub fn cache_path(dir: &Path, url: &str) -> PathBuf {
-    // FNV-1a: stable across builds, unlike `DefaultHasher`.
+    dir.join(format!("{:016x}", hash(url)))
+}
+
+/// FNV-1a: stable across builds and runs, unlike `DefaultHasher`.
+pub fn hash(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in url.as_bytes() {
+    for b in s.as_bytes() {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x100000001b3);
     }
-    dir.join(format!("{h:016x}"))
+    h
 }
 
 /// The image at `url`, from the cache or downloaded into it.
@@ -189,15 +193,25 @@ pub fn fetch(dir: &Path, url: &str) -> Result<PathBuf> {
     if path.exists() {
         return Ok(path);
     }
-    std::fs::create_dir_all(dir)?;
+    // GitHub uploads need the viewer's login.
+    download(url, &path, github_token().filter(|_| is_github(url)).as_deref())?;
+    Ok(path)
+}
+
+/// Downloads the image at `url` to `path`, sending `token` if one is given. A download
+/// that fails or isn't an image leaves `path` as it was.
+pub fn download(url: &str, path: &Path, token: Option<&str>) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let part = path.with_extension("part");
     let mut cmd = Command::new("curl");
     cmd.args(["--silent", "--show-error", "--location", "--fail", "--max-time", "50", "--config", "-", "--output"])
         .arg(&part)
         .arg(url);
-    // GitHub uploads need the viewer's login. The token goes on stdin, so it isn't in the
-    // process list, and only to GitHub: curl drops it when redirected to the storage host.
-    let config = match github_token().filter(|_| is_github(url)) {
+    // The token goes on stdin, so it isn't in the process list, and only to GitHub: curl
+    // drops it when redirected to the storage host.
+    let config = match token {
         Some(t) => format!("header = \"Authorization: Bearer {t}\"\n"),
         None => String::new(),
     };
@@ -214,8 +228,8 @@ pub fn fetch(dir: &Path, url: &str) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&part);
         bail!("not an image this app can show");
     }
-    std::fs::rename(&part, &path)?;
-    Ok(path)
+    std::fs::rename(&part, path)?;
+    Ok(())
 }
 
 /// Width and height in pixels, read from the file's header.

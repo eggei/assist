@@ -219,6 +219,7 @@ pub(crate) mod tests {
             title: format!("PR {n}"),
             body: String::new(),
             author: "someone".into(),
+            author_avatar: None,
             url: None,
             is_draft: false,
             review_decision: None,
