@@ -25,6 +25,7 @@ pub struct PromptDef {
 
 pub const REVIEW: &str = "review";
 pub const CONTINUE: &str = "continue_review";
+pub const JOINT: &str = "joint_review";
 pub const NEW_COMMITS: &str = "new_commits";
 pub const SESSION_SYSTEM: &str = "session_system";
 pub const BRIEFING: &str = "briefing";
@@ -90,6 +91,35 @@ Return:
         vars: &[],
         required: &[],
         default: "assist was closed before you finished this review. Continue where you left off and return the complete result.",
+    },
+    PromptDef {
+        key: JOINT,
+        name: "Review PRs in one session",
+        parent: Some(REVIEW),
+        about: "Sent to the Review Assist model when you select several PRs (Cmd+click in the list) and pick Start reviews in one session. One run oversees every review: it starts a subagent per PR with that PR's Review Assist prompt, then reconciles the results so each review knows about the others. Its answer fills one review per PR, with the same fields as Review Assist.",
+        vars: &[
+            ("count", "How many PRs are reviewed together"),
+            (
+                "prs",
+                "Each PR: repository, number, branches and title, where it is checked out, and the file holding its Review Assist prompt (with its diff)",
+            ),
+        ],
+        required: &["prs"],
+        default: "You are Review Assist, overseeing the reviews of {{count}} related pull requests that the human reviewer chose to review together, for example a stack where each PR builds on the one below it. Each PR gets its own review, but every review must know about the others, so a reviewer reading one can tell what another PR in the set already does, fixes or depends on. You can't run commands.
+
+The pull requests:
+{{prs}}
+
+1. Start one subagent per PR with the Agent tool, all at once. Tell each subagent to read its PR's prompt file and follow those instructions, working in that PR's checkout. Also tell it which other PRs are in the set (number, title, branch, checkout), that it may read their code to understand how the PRs fit together, and that a problem introduced by another PR in the set belongs to that PR's review, not its own.
+
+2. When every subagent has returned, reconcile the reviews yourself before you return them. Check anything you doubt against the code.
+   - Put each finding in the review of the PR that introduces it. Drop a finding from one review when another PR in the set already fixes it, and say so in that PR's step instead.
+   - Cross-reference: when a finding or step depends on, continues in, is fixed by or is made worse by another PR in the set, say so in its detail, naming the PR (\"Fixed by #13.\", \"#14 calls this without the null check; see its review.\").
+   - In overall, say how the PR relates to the others: what it needs from them and what they need from it, and whether it can merge on its own.
+   - In agent_summary, add a short section on the other PRs in the set and how this one relates to them.
+   - Keep every other rule of the per-PR instructions: anchors on lines that PR changes, short titles and details, only problems the PR introduces or makes worse.
+
+3. Return reviews: one per PR, in the order listed, each with pr set to the PR's number as listed (like \"#12\") and the same fields as a single review.",
     },
     PromptDef {
         key: NEW_COMMITS,
