@@ -276,7 +276,6 @@ impl Workspace {
                     let t = res.text;
                     let tx = this
                         .update(cx, |this, cx| {
-                            this.spent += res.cost;
                             this.end_stream(&key);
                             if let Some(r) = this.rec_mut(&key) {
                                 let msg = ChatMsg::new(Role::Assist, t.clone(), context.clone());
@@ -346,7 +345,6 @@ impl Workspace {
         from_item: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        self.spent += a.cost;
         let Some(r) = self.rec_mut(key) else { return };
         // What it wasn't allowed to run shows under the answer, or on its own without one.
         if !a.answer.trim().is_empty() || !a.denials.is_empty() {

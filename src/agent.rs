@@ -24,6 +24,7 @@ use crate::process;
 use crate::prompts;
 use crate::source::{Delta, PrComment};
 use crate::stream;
+use crate::usage;
 
 pub struct RunResult {
     pub structured: Option<Value>,
@@ -47,6 +48,10 @@ struct CliOut {
     subtype: String,
     #[serde(default)]
     permission_denials: Vec<Value>,
+    #[serde(default)]
+    usage: Option<Value>,
+    #[serde(default, rename = "modelUsage")]
+    model_usage: Option<Value>,
 }
 
 pub enum Session<'a> {
@@ -153,6 +158,8 @@ impl Run<'_> {
 
 impl CliOut {
     fn into_result(self) -> Result<RunResult> {
+        // A run that failed still used its tokens.
+        usage::add(usage::Tokens::from_result(self.model_usage.as_ref(), self.usage.as_ref()));
         if self.is_error {
             bail!("claude: {} {}", self.subtype, self.result);
         }

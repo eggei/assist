@@ -249,7 +249,7 @@ impl Workspace {
             )
             .when(!self.running_reviews.is_empty(), |d| d.child(format!("{} reviewing", self.running_reviews.len())))
             .when(self.queued_reviews() > 0, |d| d.child(format!("{} waiting", self.queued_reviews())))
-            .child(format!("${:.2} spent since launch", self.spent))
+            .child(tokens_label())
             .child(
                 Button::new("open-log")
                     .label("Log")
@@ -259,6 +259,24 @@ impl Workspace {
                     .on_click(|_, _, cx| cx.open_with_system(&crate::logging::path())),
             )
     }
+}
+
+/// The tokens assist's Claude runs used since launch, with the breakdown on hover.
+fn tokens_label() -> impl IntoElement {
+    use crate::usage::{grouped, short, since_launch};
+    let t = since_launch();
+    let detail = format!(
+        "Tokens used by assist's Claude runs since launch.\nInput: {}\nOutput: {}\nCache writes: {}\nCache reads: {}",
+        grouped(t.input),
+        grouped(t.output),
+        grouped(t.cache_write),
+        grouped(t.cache_read)
+    );
+    div()
+        .id("tokens-used")
+        .flex_none()
+        .child(format!("{} tokens since launch", short(t.total())))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx))
 }
 
 /// The status bar's word on checking: running now, or when the last check finished and how
