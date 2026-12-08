@@ -9,6 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::avatars::AVATAR;
 use super::theme::*;
 use crate::app::{FIX_EFFORT, ReplyBox, Workspace};
 use crate::model::*;
@@ -213,6 +214,7 @@ impl Workspace {
                 h_flex()
                     .gap_1()
                     .text_xs()
+                    .child(div().flex_none().mr_0p5().child(self.avatar(p, &cm.author, true, AVATAR)))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(cm.author.clone()))
                     .when(by_author, |d| d.child(div().text_color(p.faint).child("(author)")))
                     .when(!meta.is_empty(), |d| d.child(div().text_color(p.muted).child(meta)))

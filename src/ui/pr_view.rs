@@ -12,6 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Si
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::avatars::AVATAR;
 use super::comments;
 use super::file_tree;
 use super::theme::*;
@@ -196,7 +197,21 @@ impl Workspace {
                         )
                     }),
             )
-            .child(div().text_xs().text_color(p.muted).truncate().child(meta_line(p, header_meta(p, rec))))
+            // The author's avatar before "{author} wants to merge…".
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .child(self.avatar(p, &rec.info.author, rec.info.source == SourceKind::Gh, AVATAR))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .truncate()
+                            .child(meta_line(p, header_meta(p, rec))),
+                    ),
+            )
             .when(rec.status == ReviewStatus::Failed, |d| {
                 d.child(
                     div()
@@ -517,6 +532,13 @@ impl Workspace {
                 col = col.child(div().text_xs().text_color(p.muted).child("No comments yet."))
             }
             Some(Ok(c)) => {
+                // Who wrote each comment. The PR's author may only have an avatar from the list.
+                let author = (rec.info.author.as_str(), rec.info.author_avatar.as_deref());
+                let people = c.comments.iter().map(|cm| match cm.avatar.as_deref() {
+                    None if cm.author.eq_ignore_ascii_case(author.0) => author,
+                    url => (cm.author.as_str(), url),
+                });
+                self.ensure_avatars(people, cx);
                 // No cards (a comment's code has its own border): a divider between threads.
                 for (i, t) in c.threads().iter().enumerate() {
                     let thread = self.render_thread(p, rec, t, i, window, cx);

@@ -88,6 +88,8 @@ pub struct PrStatus {
     pub number: u64,
     pub state: PrState,
     pub title: String,
+    /// The author's avatar (see [`crate::avatars`]).
+    pub author_avatar: Option<String>,
     pub head_sha: String,
     pub is_draft: bool,
     pub review_decision: Option<String>,
@@ -135,7 +137,7 @@ fn query(chunk: &[Watched]) -> String {
         };
         format!(
             "pr{n}: pullRequest(number: {n}) {{ number state title url isDraft headRefName baseRefName headRefOid \
-             reviewDecision author {{ login }} latestReviews(first: 50) {{ nodes {{ author {{ login }} state }} }} \
+             reviewDecision author {{ login avatarUrl(size: 64) }} latestReviews(first: 50) {{ nodes {{ author {{ login }} state }} }} \
              reviewRequests(first: 50) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} }} }} }} \
              comments(last: 30) {{ nodes {{ author {{ login }} createdAt }} }} \
              reviews(last: 30) {{ nodes {{ author {{ login }} body state submittedAt }} }} {own} }}"
@@ -183,6 +185,7 @@ fn parse(pr: &serde_json::Value, own: bool, me: Option<&str>) -> Result<PrStatus
         number: p.number,
         state,
         review_requested: p.review_requests.iter().any(requested),
+        author_avatar: p.author.as_ref().and_then(GhAuthor::avatar),
         title: p.title,
         head_sha: p.head_ref_oid,
         is_draft: p.is_draft,
@@ -248,6 +251,11 @@ mod tests {
         assert!(q.contains("pr7: pullRequest(number: 7)") && q.contains("pr9: pullRequest(number: 9)"));
         assert_eq!(q.matches("statusCheckRollup").count(), 1, "CI only for your own PR");
         assert!(q.contains("isRequired(pullRequestNumber: 9)"));
+        assert_eq!(
+            q.matches("author { login avatarUrl(size: 64) }").count(),
+            2,
+            "each PR's author comes with an avatar"
+        );
         assert_eq!(q.matches('{').count(), q.matches('}').count());
     }
 
@@ -255,7 +263,7 @@ mod tests {
         serde_json::json!({
             "number": 7, "state": state, "title": "Fix it", "url": "https://github.com/o/r/pull/7",
             "isDraft": false, "headRefName": "fix", "baseRefName": "main", "headRefOid": "b".repeat(40),
-            "reviewDecision": "CHANGES_REQUESTED", "author": { "login": author },
+            "reviewDecision": "CHANGES_REQUESTED", "author": { "login": author, "avatarUrl": "https://avatars.githubusercontent.com/u/7?s=64&v=4" },
             "latestReviews": { "nodes": [ { "author": { "login": "me" }, "state": "CHANGES_REQUESTED" } ] },
             "reviewRequests": { "nodes": [ { "requestedReviewer": { "login": "carol" } }, { "requestedReviewer": {} } ] },
             "comments": { "nodes": [
@@ -279,6 +287,7 @@ mod tests {
     fn reads_a_pr_you_reviewed() {
         use chrono::TimeZone as _;
         let st = parse(&answer("OPEN", "ann"), false, Some("me")).unwrap();
+        assert_eq!(st.author_avatar.as_deref(), Some("https://avatars.githubusercontent.com/u/7?s=64&v=4"));
         assert_eq!(st.state, PrState::Open);
         assert_eq!(st.my_review, Some(MyReview::ChangesRequested));
         assert!(!st.review_requested, "only carol and a team are asked");

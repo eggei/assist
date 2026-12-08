@@ -88,8 +88,12 @@ only `Pal` fields and theme tokens, never hex colors, and check both appearances
   rows go from the top of the stack down to the PR on the base branch, without position
   numbers.
 - Rows (`render_pr_row`):
-  - Remove the glyph column. The title starts at the row's left padding, after the PR
-    number in `faint`.
+  - Remove the glyph column. The row starts with the author's GitHub avatar, a 16 px
+    circle on the title's line, then the PR number in `faint`, then the title. The lines
+    under the title start past the avatar. Until the picture loads (and for branches,
+    which have no GitHub login) the circle shows the author's initial in `muted` on a
+    faint tint derived from the login. The tint tells people apart; it is not a state.
+    The PR header and each comment show their author's avatar the same way.
   - Keep the bold title for unseen PRs.
   - The meta line stays `text_xs` `muted`, one line, joined with " · ". Color only the
     exceptional parts, as separate spans: changes requested, review failed, CI failing in

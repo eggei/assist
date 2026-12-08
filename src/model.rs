@@ -25,6 +25,9 @@ pub struct PrInfo {
     pub title: String,
     pub body: String,
     pub author: String,
+    /// The author's GitHub avatar (see [`crate::avatars`]). Status checks bring it; `gh pr list` can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_avatar: Option<String>,
     pub url: Option<String>,
     pub is_draft: bool,
     /// GitHub's review decision (APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED), if any.
@@ -1273,11 +1276,13 @@ mod tests {
         });
         let rec: PrRecord = serde_json::from_value(old).unwrap();
         assert!(rec.rounds.is_empty() && rec.extra.is_empty());
+        assert_eq!(rec.info.author_avatar, None, "from before avatars");
         assert_eq!(rec.latest_walk(), Some(Walk::Review));
         assert_eq!(rec.reviewed_head(), Some("aaa"));
         assert!(rec.is_stale(), "the head moved past the review");
         assert_eq!(rec.item("w1").map(|i| i.status), Some(ItemStatus::Resolved));
         assert!(!serde_json::to_string(&rec).unwrap().contains("rounds"), "nothing new is written");
+        assert!(!serde_json::to_string(&rec).unwrap().contains("author_avatar"));
 
         // A round that a newer build saved reads back as it was written.
         let mut rec = rec;

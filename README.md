@@ -43,7 +43,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `prs/<key>.json` | one record per kept PR: review, walkthroughs of later commits, walkthrough state, chat, actions, draft review |
 | `worktrees/<key>@<sha>` | detached worktree at the PR head, where the agents read code |
 | `diffs/` | cached diffs |
-| `images/` | downloaded images from descriptions and comments |
+| `images/` | downloaded images from descriptions and comments, and people's GitHub avatars (one per person, fetched again after a week) |
 | `guidance.json` | prompt guidance learned from your feedback, with every version (development only, see [docs/prompt-feedback.md](docs/prompt-feedback.md)) |
 | `logs/assist.log` | what assist did and what went wrong |
 

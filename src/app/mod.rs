@@ -36,7 +36,7 @@ pub use find::{
     CONTEXT as FIND_CONTEXT, CloseFind, Find, FindNext, FindPrevious, Finder, MdView, Pane,
     key_bindings as find_key_bindings,
 };
-pub use image_view::{ImageLoad, MIN_SCALE, Zoom, images_dir};
+pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
@@ -179,6 +179,8 @@ pub struct Workspace {
     pub focus: FocusHandle,
     /// Images in descriptions and comments, by URL.
     pub images: HashMap<String, ImageLoad>,
+    /// People's avatars, by login (see [`crate::avatars::key`]).
+    pub avatars: HashMap<String, AvatarLoad>,
     pub zoom: Option<Zoom>,
     pub zoom_focus: FocusHandle,
     /// The PR whose unsent text the chat box holds.
@@ -424,6 +426,7 @@ impl Workspace {
             last_chat_len: 0,
             focus: cx.focus_handle(),
             images: HashMap::new(),
+            avatars: HashMap::new(),
             zoom: None,
             zoom_focus: cx.focus_handle(),
             chat_for: None,
