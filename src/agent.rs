@@ -755,6 +755,51 @@ pub fn ask_assist(
     .exec_streaming(&prompt, on_text)
 }
 
+/// How a babysit attempt says it went: `fixed` (it committed a fix), `reran` (it re-ran
+/// failed checks without a change) or `gave_up` (the fix needs the author).
+pub fn babysit_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["outcome", "summary"],
+        "properties": {
+            "outcome": {"type": "string", "enum": ["fixed", "reran", "gave_up"]},
+            "summary": {"type": "string", "description": "What was wrong and what you did, in a sentence or two"}
+        }
+    })
+}
+
+/// What a babysit attempt is told about where it runs. `repo` is the author's own checkout.
+pub fn babysit_system(pr: &PrInfo, repo: &Path) -> String {
+    format!(
+        "{header}\nYou are babysitting CI on the author's own PR, started from assist. You run headless: nobody \
+         answers questions while you work, so decide or give up. Your working directory is a git worktree assist \
+         made for babysit, detached at the PR's latest commit. Keep every change in it; never change the author's \
+         own checkout of the repo ({repo}) or files outside this folder.",
+        header = pr_header(pr),
+        repo = repo.display(),
+    )
+}
+
+/// One babysit attempt: `prompt` in the babysit session (`session`), in babysit's checkout
+/// `cwd`, on the Review Assist model with the permissions you picked.
+pub fn babysit(cfg: &Config, cwd: &Path, session: Session, system: &str, prompt: &str) -> Result<RunResult> {
+    Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: &cfg.assist_effort,
+        cwd,
+        session,
+        system: Some(system),
+        schema: Some(babysit_schema()),
+        kind: RunKind::User,
+        tools: "Read,Grep,Glob",
+        extra_dirs: vec![],
+        name: None,
+    }
+    .exec(prompt)
+}
+
 /// What the review session is told it can do with its tools at `level`. `repo` is the
 /// reviewer's own checkout, which it must leave alone.
 pub fn session_tools(level: AgentPermissions, repo: &Path) -> String {

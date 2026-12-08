@@ -6,6 +6,7 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 
+use crate::babysit::Step;
 use crate::model::{PrInfo, PrRecord, ReviewStatus, SourceKind};
 use crate::source::status::{PrState, PrStatus};
 
@@ -146,14 +147,21 @@ pub struct Applied {
     pub round: bool,
     /// It's merged or closed: check it the way a PR that left the list is checked.
     pub gone: bool,
+    /// Babysit wants a fix attempt started (see [`crate::babysit::Step::Fix`]).
+    pub babysit_fix: bool,
+    /// Babysit just stopped: stop an attempt that runs.
+    pub babysit_end: bool,
 }
 
 /// Folds a status check's answer into the PR's record, by the same rules as [`merge`]: a PR
 /// that starts asking for your review is kept, marked new and (with `auto_review`) queued;
 /// one you reviewed is kept.
 pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> Applied {
+    let ci = st.own.as_ref().map_or(rec.info.own.as_ref().and_then(|o| o.ci), |o| o.ci);
+    let step = rec.babysit.as_mut().map(|b| b.on_status(st.state, &st.head_sha, ci, chrono::Utc::now()));
+    let (babysit_fix, babysit_end) = (step == Some(Step::Fix), step == Some(Step::End));
     if st.state != PrState::Open {
-        return Applied { gone: true, ..Default::default() };
+        return Applied { gone: true, changed: babysit_end, babysit_fix, babysit_end, ..Default::default() };
     }
     let before = rec.info.clone();
     let newly_requested = st.review_requested && !rec.info.review_requested;
@@ -172,7 +180,12 @@ pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> App
     } else {
         info.reviewed.clone_from(&st.reviewed);
     }
-    let mut out = Applied { changed: rec.info != before, ..Default::default() };
+    let mut out = Applied {
+        changed: rec.info != before || step.is_some_and(|s| s != Step::Nothing),
+        babysit_fix,
+        babysit_end,
+        ..Default::default()
+    };
     if newly_requested {
         rec.unseen = true;
         rec.kept = true;
@@ -490,6 +503,39 @@ mod tests {
             own: rec.info.own.clone(),
             reviewed: rec.info.reviewed.clone(),
         }
+    }
+
+    #[test]
+    fn status_checks_drive_babysit() {
+        use crate::babysit::{Babysit, End};
+        use crate::model::{Ci, OwnStatus};
+        let own = |ci: Ci| PrInfo { own: Some(OwnStatus { ci: Some(ci), ..Default::default() }), ..info(4) };
+        let mut rec = PrRecord::new(own(Ci::Pending));
+        rec.babysit = Some(Babysit::start(&rec.info.head_sha, chrono::Utc::now()));
+
+        let st = status(&rec);
+        let a = apply_status(&mut rec, &st, false);
+        assert!(!a.babysit_fix && !a.babysit_end && !a.changed, "CI runs: wait");
+
+        let mut st = status(&rec);
+        st.own = Some(OwnStatus { ci: Some(Ci::Failing), ..Default::default() });
+        let a = apply_status(&mut rec, &st, false);
+        assert!(a.babysit_fix && a.changed, "red CI starts an attempt, and the record is saved");
+        assert_eq!(rec.babysit.as_ref().unwrap().attempts, 1);
+
+        let mut st = status(&rec);
+        st.state = PrState::Merged;
+        let a = apply_status(&mut rec, &st, false);
+        assert!(a.gone && a.babysit_end, "merged: babysit stops, and the attempt with it");
+        assert_eq!(rec.babysit.as_ref().unwrap().ended, Some(End::Merged));
+
+        let mut rec = PrRecord::new(own(Ci::Pending));
+        rec.babysit = Some(Babysit::start(&rec.info.head_sha, chrono::Utc::now()));
+        let mut st = status(&rec);
+        st.head_sha = "a-commit-you-pushed".into();
+        let a = apply_status(&mut rec, &st, false);
+        assert!(a.babysit_end);
+        assert_eq!(rec.babysit.as_ref().unwrap().ended, Some(End::UserPushed));
     }
 
     #[test]

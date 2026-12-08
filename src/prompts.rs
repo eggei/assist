@@ -33,6 +33,7 @@ pub const RELAY: &str = "relay";
 pub const FIX_CI: &str = "fix_ci";
 pub const ADVISE: &str = "advise_comments";
 pub const FIX_COMMENT: &str = "fix_comment";
+pub const BABYSIT: &str = "babysit";
 
 const PR_VAR: (&str, &str) =
     ("pr", "Repository, PR number and URL, branches, author, head commit, title and the author's description");
@@ -266,6 +267,33 @@ Address it on the PR:
 5. Draft a short reply to the comment in my voice: what you changed, and the commit. Show it to me; don't post it.
 
 Stop and ask me instead if the comment is unclear, if you think it's wrong, or if the fix needs a decision from me: a change in behavior, or work beyond what the comment asks for.",
+    },
+    PromptDef {
+        key: BABYSIT,
+        name: "Babysit CI",
+        parent: None,
+        about: "Sent when babysit on your own PR finds CI failing. At the Claude Code or Full permission level it runs headless on the Review Assist model, in a checkout of the PR's latest commit that assist makes for babysit, in a session of its own that later attempts resume; assist then pushes the commits it made and watches CI on each status check, up to 5 attempts. With read-only permissions, Babysit opens Claude Code in your terminal with this as the first message instead, on Opus at high effort, and that session pushes and watches CI itself.",
+        vars: &[
+            ("number", "The PR's number on GitHub"),
+            ("branch", "The PR's branch"),
+            ("checks", "The checks that failed"),
+            ("attempt", "Which attempt this is"),
+            ("max", "How many attempts babysit makes before it leaves CI to you"),
+            ("checkout", "Where it works: assist's checkout of the PR head, or how to get to the PR's latest commit in the terminal"),
+            ("push", "What to do with the fix: leave the push to assist (headless), or push and watch CI (in the terminal)"),
+        ],
+        required: &["checkout", "push"],
+        default: "CI is failing on my PR #{{number}} (branch `{{branch}}`). Failing checks: {{checks}}. You're babysitting it: keep CI green, and only CI. This is attempt {{attempt}} of {{max}}.
+
+{{checkout}}
+
+1. Find out why each check fails: `gh pr checks {{number}}`, then `gh run view <run-id> --log-failed` for each failed run.
+2. Verify the failure against the code before you change anything. If it has nothing to do with the code (a flaky test, an outage, a runner problem), don't commit anything: re-run the failed jobs with `gh run rerun <run-id> --failed`.
+3. Fix real causes in focused commits, one per problem, with plain messages. Fix only what makes CI fail and leave the rest of the code alone. Change a test only when the test itself is wrong.
+4. Run the relevant tests and builds locally before you commit, when you can.
+5. {{push}}
+
+Stop and leave it to me when the fix needs a decision from me: a change in behavior, skipping or loosening a test, a failure that has nothing to do with this PR, or one you can't find. Never force-push, rewrite the branch's history or merge the PR.",
     },
 ];
 

@@ -61,6 +61,12 @@ pub fn worktree_dir(key: &str, sha: &str) -> PathBuf {
     worktrees_dir().join(format!("{key}@{}", &sha[..sha.len().min(12)]))
 }
 
+/// Babysit's own checkout of a PR: `worktrees/<key>@babysit`. Unlike the review's, it moves
+/// to the PR's latest commit before each fix attempt (see `source::babysit_worktree`).
+pub fn babysit_dir(key: &str) -> PathBuf {
+    worktrees_dir().join(format!("{key}@babysit"))
+}
+
 /// Where versions before per-commit worktrees kept a PR's only worktree.
 pub fn legacy_worktree_dir(key: &str) -> PathBuf {
     worktrees_dir().join(key)
