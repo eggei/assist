@@ -179,6 +179,8 @@ pub struct Workspace {
     pub babysitting: HashSet<String>,
     pub status: String,
     pub last_poll: Option<DateTime<Utc>>,
+    /// When the last scheduled status check of the listed PRs finished (see `status`).
+    pub last_status_check: Option<DateTime<Utc>>,
     pub polling: bool,
     pub spent: f64,
     pub chat_scroll: ScrollHandle,
@@ -444,6 +446,7 @@ impl Workspace {
             babysitting: HashSet::new(),
             status,
             last_poll: None,
+            last_status_check: None,
             polling: false,
             spent: 0.0,
             chat_scroll: ScrollHandle::new(),
