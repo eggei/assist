@@ -23,6 +23,7 @@ mod own;
 mod prompt_editor;
 mod review;
 mod review_draft;
+mod row_menu;
 mod selection;
 mod session;
 mod settings;
@@ -39,6 +40,7 @@ pub use find::{
 };
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
 pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession};
@@ -181,6 +183,8 @@ pub struct Workspace {
     pub last_poll: Option<DateTime<Utc>>,
     /// When the last scheduled status check of the listed PRs finished (see `status`).
     pub last_status_check: Option<DateTime<Utc>>,
+    /// The PR list's right-click menu while it's open.
+    pub row_menu: Option<RowMenu>,
     pub polling: bool,
     pub spent: f64,
     pub chat_scroll: ScrollHandle,
@@ -447,6 +451,7 @@ impl Workspace {
             status,
             last_poll: None,
             last_status_check: None,
+            row_menu: None,
             polling: false,
             spent: 0.0,
             chat_scroll: ScrollHandle::new(),
@@ -1348,13 +1353,21 @@ mod list_tests {
         };
         assert_eq!(lists(&ws, cx), (vec![80, 81], vec![], 2));
 
-        // The row's Hide action, shown while the pointer is over it.
+        // Hide is in the row's right-click menu, which opens past the pointer and closes on Esc.
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        let hide = cx.debug_bounds(Box::leak(format!("hide-{ka}").into_boxed_str())).expect("the row has Hide");
-        cx.simulate_mouse_move(hide.center(), None, gpui_kit::Modifiers::default());
-        cx.simulate_click(hide.center(), gpui_kit::Modifiers::default());
+        let row = cx.debug_bounds(Box::leak(format!("row-{ka}").into_boxed_str())).expect("the row is drawn");
+        let at = row.center();
+        cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::default());
+        cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::default());
+        assert_eq!(ws.read_with(cx, |ws, _| ws.row_menu.as_ref().map(|m| m.at)), Some(at), "the menu opened");
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(ws.read_with(cx, |ws, _| ws.row_menu.is_none()), "Esc closes the menu");
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&ka, true, cx)));
         assert_eq!(lists(&ws, cx), (vec![81], vec![80], 1), "hidden, and the notch follows");
         // Other tests write the same config.toml at the same time, so this checks the
         // setting, not the file (`config::tests` covers that it's written and read back).

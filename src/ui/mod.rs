@@ -106,6 +106,7 @@ impl Render for Workspace {
             .child(self.render_title_bar(&p, cx))
             .child(div().flex_1().min_h_0().w_full().child(panels))
             .child(self.render_status_bar(&p, cx))
+            .children(self.render_row_menu())
             .when_some(zoom, |d, z| d.child(z))
             .when_some(onboarding, |d, o| d.child(o))
     }
