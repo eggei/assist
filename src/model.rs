@@ -567,6 +567,15 @@ pub struct ChatMsg {
     /// Where the question was asked from, e.g. "Walkthrough 3: Missing null check".
     pub context: Option<String>,
     pub at: DateTime<Utc>,
+    /// What Claude tried to run while writing this answer and wasn't allowed to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied: Vec<String>,
+}
+
+impl ChatMsg {
+    pub fn new(role: Role, text: impl Into<String>, context: Option<String>) -> Self {
+        Self { role, text: text.into(), context, at: Utc::now(), denied: Vec::new() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -875,6 +884,10 @@ pub struct PrRecord {
     /// Your own PR as you last saw it. None until assist first sees it as yours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
+    /// Babysit on your own PR: CI kept green by Claude (see `babysit`). Kept after it stops,
+    /// so you see why, until you dismiss it or start it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub babysit: Option<crate::babysit::Babysit>,
     /// Format of the record (see `store::FORMAT`). A record written by a newer assist is
     /// shown but never saved, so this build can't undo what it doesn't understand.
     #[serde(default)]
@@ -907,6 +920,7 @@ impl PrRecord {
             draft: ReviewDraft::default(),
             unsent: Unsent::default(),
             seen: None,
+            babysit: None,
             format: crate::store::FORMAT,
             extra: Default::default(),
             read_only: false,

@@ -2,9 +2,15 @@
 
 Ideas that were decided on but not built yet.
 
-## CI babysitter inside assist
+## CI babysitter: what's left
 
-**Fix with Opus** (`Workspace::fix_ci`, `src/app/own.rs`) runs in Claude Code in your terminal: you see it work, it asks for permissions there, and assist doesn't know when it's done. An in-app version would run the PR's session headless on Opus at high effort with write access to its worktree. It would watch `statusCheckRollup` on each poll and resume the session with the new failing checks until CI is green, showing progress on the Overview card. Open points: the permissions it needs to push without a prompt, a cap on attempts, and stopping when you push yourself.
+**Babysit** is built (`src/babysit.rs` for the rules, `src/app/babysit.rs` for the runs, README "Babysit"). The earlier open points are settled: it pushes with the permission level you picked (assist does the push, never with force), stops after 5 attempts, and stops when the branch moves to a commit it didn't push. Still open:
+
+- Review comments. The babysit skill it's based on also works through new comments and unresolved review threads; babysit only keeps CI green.
+- Conflicts with the base branch. A PR that conflicts often has no CI to fix; babysit waits instead of rebasing.
+- PRs from forks. Babysit only pushes to a branch on `origin`, so it stops on a PR from a fork.
+- A head with no checks at all counts as "waiting for CI" until you stop it.
+- Telling you it's done when you aren't looking at assist, for example in the notch.
 
 ## New-commit checker for approved PRs
 

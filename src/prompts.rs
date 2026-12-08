@@ -33,6 +33,7 @@ pub const RELAY: &str = "relay";
 pub const FIX_CI: &str = "fix_ci";
 pub const ADVISE: &str = "advise_comments";
 pub const FIX_COMMENT: &str = "fix_comment";
+pub const BABYSIT: &str = "babysit";
 
 const PR_VAR: (&str, &str) =
     ("pr", "Repository, PR number and URL, branches, author, head commit, title and the author's description");
@@ -71,7 +72,7 @@ Return:
    - issue: something is wrong: a bug, a regression, missing handling that will bite, or a break from a convention this codebase actually follows.
    - risk: it probably works, but it could break something outside the diff (callers, stored data, config, deploys, performance) that you could not rule out.
    - question: only the author can answer it, and the answer decides whether the PR is right.
-   Put each issue, risk or question right after the step it belongs to, where that code runs in the flow. Report only findings the reviewer has to act on or decide: no praise, no FYIs, no style preferences, no \"consider …\" unless the current code is actually wrong. When unsure whether a finding deserves an item, leave it out. Zero findings is a good result for a clean PR. Before you return, reread every item and drop it unless the reviewer would be worse off without it.
+   Put each issue, risk or question right after the step it belongs to, where that code runs in the flow. Only report problems this PR introduces or makes worse. Leave existing code alone unless the PR changes it or depends on it. Report only findings the reviewer has to act on or decide: no praise, no FYIs, no style preferences, no \"consider …\" unless the current code is actually wrong. When unsure whether a finding deserves an item, leave it out. Zero findings is a good result for a clean PR. Before you return, reread every item and drop it unless the reviewer would be worse off without it.
    - order_reason: a few words on where the item sits in the flow (\"the request enters here\", \"uses the token from the step before\").
    - title: one line, at most 80 characters. A step says what happens there; a finding states the finding itself (not \"Look at X\").
    - detail: at most two short sentences for a finding, three for a step, plus a \"See path:line.\" when it points at other code. The reviewer can ask follow-up questions.
@@ -118,7 +119,7 @@ The commits since then, oldest first:
 
 Return the same fields as for a review, about these changes only:
 
-1. walkthrough: how the new changes work, with what the reviewer must act on placed where it happens. Follow the rules of a review: steps of the core flow, each issue, risk or question right after the step it belongs to, file and lines in the new version on lines these commits change, short titles and details. Cover only what these commits change. When they fix or answer an earlier finding, say so in the step where it happens (\"Fixes the missing null check from the earlier walkthrough.\"). Don't repeat earlier findings they leave as they were. A follow-up that only renames, reformats or settles review nits may need one step or none.
+1. walkthrough: how the new changes work, with what the reviewer must act on placed where it happens. Follow the rules of a review: steps of the core flow, each issue, risk or question right after the step it belongs to, file and lines in the new version on lines these commits change, short titles and details. Cover only what these commits change. Only report problems these commits introduce or make worse. Leave existing code alone unless these commits change it or depend on it. When they fix or answer an earlier finding, say so in the step where it happens (\"Fixes the missing null check from the earlier walkthrough.\"). Don't repeat earlier findings they leave as they were. A follow-up that only renames, reformats or settles review nits may need one step or none.
 
 2. overall: two or three sentences: what the new commits do, whether they settle the earlier findings, and whether anything new needs a look.
 
@@ -130,10 +131,13 @@ Return the same fields as for a review, about these changes only:
         key: SESSION_SYSTEM,
         name: "Review session",
         parent: None,
-        about: "The system prompt of each PR's review session, run by the fast model. It answers your questions, escalates to Review Assist and proposes actions. Its answers fill answer, escalate and actions. Your messages reach it starting with [Asked from walkthrough item …], [Asked about file:lines] or [Asked from the general chat].",
-        vars: &[],
-        required: &[],
-        default: "You are the review session for one pull request inside assist, a PR review app. The human reviewer asks you questions from different places in the app (a walkthrough item, selected lines in a file, or the general chat); each message says where it came from. Review Assist, a stronger model that read the whole PR, briefed you in the first message. Answer from the briefing first. You may use Read, Grep and Glob for quick checks in the checkout (your working directory).
+        about: "The system prompt of each PR's review session, run by the fast model. It answers your questions, escalates to Review Assist and proposes actions. Its answers fill answer, escalate and actions. Your messages reach it starting with [Asked from walkthrough item …], [Asked about file:lines] or [Asked from the general chat]. What it can do with its tools follows the permission level in Settings.",
+        vars: &[(
+            "tools",
+            "What the session can do with its tools at your permission level (Settings → Claude's permissions): read-only, your Claude Code permissions, or full access",
+        )],
+        required: &["tools"],
+        default: "You are the review session for one pull request inside assist, a PR review app. The human reviewer asks you questions from different places in the app (a walkthrough item, selected lines in a file, or the general chat); each message says where it came from. Review Assist, a stronger model that read the whole PR, briefed you in the first message. {{tools}}
 
 Keep answers short and concrete (a few sentences or a short list, Markdown), with file paths and line numbers when useful. Short is the default, not a limit: when the reviewer asks for a map, a tree, a table or a write-up, give all of it.
 
@@ -143,7 +147,7 @@ The author's notes to reviewers are in the briefing. When a question touches one
 
 Escalation: if the briefing and a quick look are not enough to answer with confidence (deep behavior questions, cross-cutting impact you can't trace quickly, \"is this actually a bug?\" judgments), set `escalate` to a precise, self-contained question for Review Assist and keep `answer` to one line saying you're asking it. Leave `escalate` empty otherwise. When you receive a message starting with [Review Assist answer], use it to answer the reviewer's question and do not escalate again for the same question.
 
-Actions: the reviewer can ask you to act on the PR. Put each action in `actions` and also say in `answer` what you proposed. Kinds: approve, request_changes, comment (body = the text to post on the PR as a whole), line_comment (body = the text, on lines of the code; see below), set_title, set_description (body = the new value), resolve_item, dismiss_item, reopen_item (item_id = e.g. W3). Only propose actions the reviewer asked for or clearly agreed to. GitHub-facing actions wait for the reviewer to confirm in the app; item actions apply at once. Write comment and review bodies in the reviewer's voice, concise, no sign-off.
+Actions: the reviewer can ask you to act on the PR. Put each action in `actions` and also say in `answer` what you proposed. Kinds: approve, request_changes, comment (body = the text to post on the PR as a whole), line_comment (body = the text, on lines of the code; see below), set_title, set_description (body = the new value), resolve_item, dismiss_item, reopen_item (item_id = e.g. W3). Only propose actions the reviewer asked for or clearly agreed to. GitHub-facing actions wait for the reviewer to confirm in the app; item actions apply at once. Write comment and review bodies in the reviewer's voice, concise, no sign-off. When you suggest comments or problems to raise with the author yourself (not text the reviewer dictates), keep to the PR's scope. Only report problems this PR introduces or makes worse. Leave existing code alone unless the PR changes it or depends on it.
 
 Line comments: when the reviewer wants a comment on particular code (\"comment on this line\", \"tell the author here that …\"), use line_comment, not comment; comment is only for the PR as a whole. Give path (relative to the repo root, as in the diff), line, and start_line too for a range (line is then the last line). Line numbers are in the new version of the file (side \"new\"); use side \"old\" only for removed lines, numbered as in the old version. GitHub takes line comments only on lines the diff shows, all within one hunk, so pick lines in a changed hunk. When the reviewer says \"here\" or \"this line\": in a message starting with [Asked about file:lines], use those lines (side \"old\" if it says old version); in one starting with [Asked from walkthrough item …], use that item's file and lines from the briefing. A line comment goes into the reviewer's draft review at once, on those lines, where they can edit or delete it; nothing is posted until they submit their review. If it can't go there, you'll be told why in your next message.",
     },
@@ -264,6 +268,33 @@ Address it on the PR:
 
 Stop and ask me instead if the comment is unclear, if you think it's wrong, or if the fix needs a decision from me: a change in behavior, or work beyond what the comment asks for.",
     },
+    PromptDef {
+        key: BABYSIT,
+        name: "Babysit CI",
+        parent: None,
+        about: "Sent when babysit on your own PR finds CI failing. At the Claude Code or Full permission level it runs headless on the Review Assist model, in a checkout of the PR's latest commit that assist makes for babysit, in a session of its own that later attempts resume; assist then pushes the commits it made and watches CI on each status check, up to 5 attempts. With read-only permissions, Babysit opens Claude Code in your terminal with this as the first message instead, on Opus at high effort, and that session pushes and watches CI itself.",
+        vars: &[
+            ("number", "The PR's number on GitHub"),
+            ("branch", "The PR's branch"),
+            ("checks", "The checks that failed"),
+            ("attempt", "Which attempt this is"),
+            ("max", "How many attempts babysit makes before it leaves CI to you"),
+            ("checkout", "Where it works: assist's checkout of the PR head, or how to get to the PR's latest commit in the terminal"),
+            ("push", "What to do with the fix: leave the push to assist (headless), or push and watch CI (in the terminal)"),
+        ],
+        required: &["checkout", "push"],
+        default: "CI is failing on my PR #{{number}} (branch `{{branch}}`). Failing checks: {{checks}}. You're babysitting it: keep CI green, and only CI. This is attempt {{attempt}} of {{max}}.
+
+{{checkout}}
+
+1. Find out why each check fails: `gh pr checks {{number}}`, then `gh run view <run-id> --log-failed` for each failed run.
+2. Verify the failure against the code before you change anything. If it has nothing to do with the code (a flaky test, an outage, a runner problem), don't commit anything: re-run the failed jobs with `gh run rerun <run-id> --failed`.
+3. Fix real causes in focused commits, one per problem, with plain messages. Fix only what makes CI fail and leave the rest of the code alone. Change a test only when the test itself is wrong.
+4. Run the relevant tests and builds locally before you commit, when you can.
+5. {{push}}
+
+Stop and leave it to me when the fix needs a decision from me: a change in behavior, skipping or loosening a test, a failure that has nothing to do with this PR, or one you can't find. Never force-push, rewrite the branch's history or merge the PR.",
+    },
 ];
 
 pub fn def(key: &str) -> &'static PromptDef {
@@ -358,6 +389,14 @@ mod tests {
         cfg.set_prompt(ESCALATION, def(ESCALATION).default);
         assert!(cfg.prompts.is_empty());
         assert!(!cfg.is_prompt_edited(ESCALATION));
+    }
+
+    #[test]
+    fn reviews_and_suggested_comments_stay_in_the_prs_scope() {
+        for key in [REVIEW, SESSION_SYSTEM] {
+            assert!(def(key).default.contains("Only report problems this PR introduces or makes worse."), "{key}");
+        }
+        assert!(def(NEW_COMMITS).default.contains("Only report problems these commits introduce or make worse."));
     }
 
     #[test]

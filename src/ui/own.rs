@@ -1,5 +1,5 @@
 //! The top of the Overview on your own PR: where it stands, what changed since you last
-//! looked, and what to do about it (fix CI with Opus, merge). On a PR you reviewed, the
+//! looked, and what to do about it (babysit CI or fix it with Opus, merge). On a PR you reviewed, the
 //! comments left since you last looked, and advice on them.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::theme::*;
 use crate::app::{FIX_EFFORT, Workspace};
+use crate::babysit::{Babysit, End, MAX_ATTEMPTS};
 use crate::model::*;
 use crate::source::MergeMethod;
 
@@ -69,6 +70,18 @@ impl Workspace {
         if own.ci == Some(Ci::Failing) && !attention.contains(&Attention::CiFailed) {
             card = card.child(self.render_fix_ci(p, rec, &own, false, cx));
         }
+        let babysat = rec.babysit.as_ref().is_some_and(Babysit::active);
+        if own.ci == Some(Ci::Pending) && !babysat && rec.info.number.is_some() {
+            card = card.child(
+                h_flex()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(line(p, p.yellow, "CI is running.".to_string())))
+                    .child(self.babysit_button(rec, false, cx)),
+            );
+        }
+        if let Some(b) = &rec.babysit {
+            card = card.child(self.render_babysit(p, rec, b, cx));
+        }
         if own.ci == Some(Ci::Passing) && !attention.contains(&Attention::CiPassed) {
             card = card.child(self.render_merge(p, rec, false, cx));
         }
@@ -99,21 +112,133 @@ impl Workspace {
         let checks =
             if own.failed_checks.is_empty() { String::new() } else { format!(": {}", own.failed_checks.join(", ")) };
         let text = if news { format!("CI failed{checks}.") } else { format!("CI is failing{checks}.") };
+        // While babysit runs, its own line says what happens next.
+        let babysat = rec.babysit.as_ref().is_some_and(Babysit::active);
         h_flex()
             .gap_3()
             .child(div().flex_1().min_w_0().child(line(p, p.red, text)))
-            .child(
-                Button::new("fix-ci")
-                    .label("Fix with Opus")
-                    .small()
-                    .map(|b| action_variant(b, news, rec))
-                    .tooltip(format!(
-                        "Opens this PR's session in Claude Code on Opus ({FIX_EFFORT} effort). It finds why CI \
-                         fails, fixes it, pushes to the branch and watches CI until it's green."
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| this.fix_ci(&key, cx))),
-            )
+            .when(!babysat && rec.info.number.is_some(), |d| d.child(self.babysit_button(rec, news, cx)))
+            .when(!babysat, |d| {
+                d.child(tagged(
+                    "fix-ci-button",
+                    Button::new("fix-ci")
+                        .label("Fix with Opus")
+                        .small()
+                        .map(|b| action_variant(b, news, rec))
+                        .tooltip(format!(
+                            "Opens this PR's session in Claude Code on Opus ({FIX_EFFORT} effort). It finds why CI \
+                             fails, fixes it, pushes to the branch and watches CI until it's green."
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| this.fix_ci(&key, cx))),
+                ))
+            })
             .into_any_element()
+    }
+
+    /// Babysit: Claude keeps CI green. Inside assist at the higher permission levels; in
+    /// Claude Code in your terminal at the read-only one.
+    fn babysit_button(&self, rec: &PrRecord, news: bool, cx: &mut Context<Self>) -> Div {
+        let key = rec.info.key();
+        let tooltip = if self.babysit_in_app() {
+            format!(
+                "Claude watches CI and fixes it when it fails: it commits a fix in a checkout of its own, assist \
+                 pushes it to the branch (never with force), and it watches again, up to {MAX_ATTEMPTS} attempts, \
+                 until CI is green. It runs on {} with the permissions you picked in Settings, and stops if you push \
+                 yourself.",
+                self.cfg.assist_label()
+            )
+        } else {
+            format!(
+                "Claude may only read inside assist (Settings, Claude's permissions), so it can't fix CI here. This \
+                 opens Claude Code in your terminal on Opus ({FIX_EFFORT} effort) with the babysit prompt instead: it \
+                 fixes what fails, pushes, and watches CI until it's green."
+            )
+        };
+        tagged(
+            "babysit-button",
+            Button::new("babysit")
+                .label("Babysit")
+                .small()
+                .when(news, |b| b.outline())
+                .when(!news, |b| b.ghost())
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, _, cx| this.start_babysit(&key, cx))),
+        )
+    }
+
+    /// Where babysit stands: running, with Stop, or why it stopped, with Dismiss (and
+    /// Continue in Claude Code when it stopped on something you should look at).
+    fn render_babysit(&self, p: &Pal, rec: &PrRecord, b: &Babysit, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::ActiveTheme as _;
+        let key = rec.info.key();
+        let color = match &b.ended {
+            None => p.blue,
+            Some(End::Green | End::Merged) => p.green,
+            Some(End::Stopped | End::Closed) => p.muted,
+            Some(End::Failed(_)) => p.red,
+            Some(_) => p.yellow,
+        };
+        let (k_stop, k_dismiss, k_continue) = (key.clone(), key.clone(), key);
+        let mut col = v_flex().gap_1().debug_selector(|| "babysit".into()).child(
+            h_flex()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(line(p, color, b.describe())))
+                .when(b.active(), |d| {
+                    d.child(tagged(
+                        "babysit-stop-button",
+                        Button::new("babysit-stop")
+                            .label("Stop")
+                            .xsmall()
+                            .ghost()
+                            .tooltip("Stops babysit, and the fix attempt if one runs. Commits it pushed stay.")
+                            .on_click(cx.listener(move |this, _, _, cx| this.stop_babysit(&k_stop, cx))),
+                    ))
+                })
+                .when(!b.active(), |d| {
+                    d.child(tagged(
+                        "babysit-dismiss-button",
+                        Button::new("babysit-dismiss")
+                            .label("Dismiss")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_babysit(&k_dismiss, cx))),
+                    ))
+                }),
+        );
+        if !b.note.is_empty() {
+            col = col.child(
+                div().pl_4().text_xs().text_color(p.muted).child(format!("Last attempt: {}", short(&b.note, 400))),
+            );
+        }
+        if let Some(End::Denied(denied)) = &b.ended {
+            let mono = cx.theme().mono_font_family.clone();
+            col = col.children(denied.iter().enumerate().map(|(j, d)| {
+                div()
+                    .pl_4()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .font_family(mono.clone())
+                    .child(sel(format!("babysit-denied-{j}"), d.clone()))
+            }));
+        }
+        if b.needs_you() {
+            col = col.child(
+                h_flex().pl_4().pt_1().debug_selector(|| "babysit-continue".into()).child(
+                    Button::new("babysit-continue")
+                        .label("Continue in Claude Code")
+                        .xsmall()
+                        .outline()
+                        .tooltip(
+                            "Opens babysit's session in your terminal app, in its checkout, where Claude Code can ask \
+                             you before it runs what wasn't allowed",
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.continue_babysit_in_claude_code(&k_continue, cx)),
+                        ),
+                ),
+            );
+        }
+        col.into_any_element()
     }
 
     /// A PR you reviewed: what others said since you last looked.
@@ -321,4 +446,9 @@ fn line(p: &Pal, color: Hsla, text: String) -> Div {
         .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
         .child(div().min_w_0().child(text))
         .text_color(p.fg)
+}
+
+/// A button tests can find by `id`.
+fn tagged(id: &'static str, b: Button) -> Div {
+    div().debug_selector(move || id.into()).child(b)
 }

@@ -138,11 +138,13 @@ pub fn sweep_orphans(repos: &[PathBuf]) -> Vec<String> {
     removed
 }
 
-/// The PR key a worktree folder belongs to: `<key>@<sha12>`, or just `<key>` (legacy).
-/// Branch names may contain `@`, so only a trailing commit id counts.
+/// The PR key a worktree folder belongs to: `<key>@<sha12>`, babysit's `<key>@babysit`, or
+/// just `<key>` (legacy). Branch names may contain `@`, so only a trailing commit id or
+/// `babysit` counts.
 fn worktree_key(name: &str) -> &str {
     match name.rsplit_once('@') {
         Some((key, sha)) if sha.len() == 12 && sha.chars().all(|c| c.is_ascii_hexdigit()) => key,
+        Some((key, "babysit")) => key,
         _ => name,
     }
 }
@@ -150,7 +152,8 @@ fn worktree_key(name: &str) -> &str {
 /// Whether a PR still needs one of its worktrees: the one its review sessions run in,
 /// the one the latest Review Assist session ran in (a walkthrough of new commits resumes
 /// it), or the one for the current head (a review of it may be running or about to start).
-/// Worktrees of older heads go, with their sessions.
+/// Babysit's stays while the PR shows babysit, running or stopped (Continue in Claude Code
+/// picks up there). Worktrees of older heads go, with their sessions.
 fn still_needed(rec: &PrRecord, name: &str) -> bool {
     let dir = store::worktrees_dir().join(name);
     let head = store::worktree_dir(&rec.info.key(), &rec.info.head_sha);
@@ -160,6 +163,7 @@ fn still_needed(rec: &PrRecord, name: &str) -> bool {
         || dir == head
         || pending.as_ref() == Some(&dir)
         || assist.as_ref() == Some(&dir)
+        || (rec.babysit.is_some() && dir == store::babysit_dir(&rec.info.key()))
 }
 
 /// Claude names a session's folder after its working directory (as given, and resolved).
@@ -207,5 +211,6 @@ mod tests {
         assert_eq!(worktree_key("o_r__pr-12"), "o_r__pr-12");
         assert_eq!(worktree_key("o_r__me@work"), "o_r__me@work");
         assert_eq!(worktree_key("o_r__me@work@0123456789ab"), "o_r__me@work");
+        assert_eq!(worktree_key("o_r__pr-12@babysit"), "o_r__pr-12");
     }
 }

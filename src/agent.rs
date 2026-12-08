@@ -19,6 +19,7 @@ use crate::model::{
     ActionKind, ItemKind, LineRef, PendingReview, PrAction, PrInfo, PrRecord, Review, Round, RoundKind, WalkItem,
     short_sha,
 };
+use crate::permissions::{self, AgentPermissions, RunKind};
 use crate::process;
 use crate::prompts;
 use crate::source::{Delta, PrComment};
@@ -28,6 +29,8 @@ pub struct RunResult {
     pub structured: Option<Value>,
     pub text: String,
     pub cost: f64,
+    /// What Claude tried to run and wasn't allowed to, one line each (see `permissions::denials`).
+    pub denials: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +45,8 @@ struct CliOut {
     is_error: bool,
     #[serde(default)]
     subtype: String,
+    #[serde(default)]
+    permission_denials: Vec<Value>,
 }
 
 pub enum Session<'a> {
@@ -60,6 +65,9 @@ pub struct Run<'a> {
     pub session: Session<'a>,
     pub system: Option<&'a str>,
     pub schema: Option<Value>,
+    /// Who started the run, which decides what it may do (see `permissions`).
+    pub kind: RunKind,
+    /// The tools a read-only run gets. Higher levels get Claude Code's default set.
     pub tools: &'a str,
     pub extra_dirs: Vec<String>,
     pub name: Option<String>,
@@ -115,13 +123,7 @@ impl Run<'_> {
         cmd.current_dir(self.cwd)
             .arg("-p")
             .args(["--model", self.model])
-            // Keep the user's own skills, MCP servers and hooks out of these runs:
-            // cheaper and predictable. The repo is read through the tools below.
-            .arg("--safe-mode")
-            .arg("--strict-mcp-config")
-            .args(["--setting-sources", ""])
-            .args(["--tools", self.tools])
-            .args(["--permission-mode", "dontAsk"]);
+            .args(permissions::cli_args(self.cfg.permissions_for(self.kind), self.tools));
         match self.session {
             Session::New(id) => {
                 cmd.args(["--session-id", id]);
@@ -157,7 +159,8 @@ impl CliOut {
         let structured = self
             .structured_output
             .or_else(|| serde_json::from_str::<Value>(self.result.trim()).ok().filter(|v| v.is_object()));
-        Ok(RunResult { structured, text: self.result, cost: self.total_cost_usd })
+        let denials = permissions::denials(&self.permission_denials);
+        Ok(RunResult { structured, text: self.result, cost: self.total_cost_usd, denials })
     }
 }
 
@@ -252,6 +255,7 @@ pub fn review(
         session: Session::New(session),
         system: None,
         schema: Some(review_schema()),
+        kind: RunKind::Automatic,
         tools: "Read,Grep,Glob",
         extra_dirs: vec![parent],
         name: Some(format!("assist review {} {}", pr.repo_name, pr.label())),
@@ -400,6 +404,7 @@ pub fn recover_review(
         session: Session::Resume(&pending.session_id),
         system: None,
         schema: Some(review_schema()),
+        kind: RunKind::Automatic,
         tools: "Read,Grep,Glob",
         extra_dirs: diff_dir.into_iter().collect(),
         name: None,
@@ -492,6 +497,7 @@ pub fn walk_new_commits(
         session: if resumed { Session::Resume(session) } else { Session::New(session) },
         system: None,
         schema: Some(review_schema()),
+        kind: RunKind::Automatic,
         tools: "Read,Grep,Glob",
         extra_dirs,
         name: (!resumed).then(|| format!("assist new commits {} {}", pr.repo_name, pr.label())),
@@ -639,11 +645,19 @@ pub struct Answer {
     pub escalate: String,
     pub actions: Vec<PrAction>,
     pub cost: f64,
+    /// What the session tried to run and wasn't allowed to.
+    pub denials: Vec<String>,
 }
 
 fn parse_answer(res: RunResult) -> Answer {
     let Some(v) = res.structured else {
-        return Answer { answer: res.text, escalate: String::new(), actions: vec![], cost: res.cost };
+        return Answer {
+            answer: res.text,
+            escalate: String::new(),
+            actions: vec![],
+            cost: res.cost,
+            denials: res.denials,
+        };
     };
     let actions = v
         .get("actions")
@@ -665,6 +679,7 @@ fn parse_answer(res: RunResult) -> Answer {
         escalate: v.get("escalate").and_then(|x| x.as_str()).unwrap_or_default().trim().to_string(),
         actions,
         cost: res.cost,
+        denials: res.denials,
     }
 }
 
@@ -695,7 +710,8 @@ pub fn ask_session(
     on_text: &mut dyn FnMut(&str),
 ) -> Result<Answer> {
     let prompt = if started { message.to_string() } else { format!("{}\n\n---\n\n{message}", briefing(cfg, rec)) };
-    let system = cfg.render_prompt(prompts::SESSION_SYSTEM, &[]);
+    let tools = session_tools(cfg.permissions_for(RunKind::User), &rec.info.repo_path);
+    let system = cfg.render_prompt(prompts::SESSION_SYSTEM, &[("tools", &tools)]);
     let res = Run {
         cfg,
         model: &cfg.fast_model,
@@ -704,6 +720,7 @@ pub fn ask_session(
         session: if started { Session::Resume(session_id) } else { Session::New(session_id) },
         system: Some(&system),
         schema: Some(answer_schema()),
+        kind: RunKind::User,
         tools: "Read,Grep,Glob",
         extra_dirs: vec![],
         name: if started { None } else { Some(session_name(rec)) },
@@ -712,17 +729,17 @@ pub fn ask_session(
     Ok(parse_answer(res))
 }
 
-/// Review Assist answers an escalated question, in the session that reviewed the PR.
-/// `on_text` gets the answer so far while it's written.
+/// Review Assist answers an escalated question, in the session that reviewed the PR. Its
+/// text, cost and denials. `on_text` gets the answer so far while it's written.
 pub fn ask_assist(
     cfg: &Config,
     assist_session: &str,
     cwd: &Path,
     question: &str,
     on_text: &mut dyn FnMut(&str),
-) -> Result<(String, f64)> {
+) -> Result<RunResult> {
     let prompt = cfg.render_prompt(prompts::ESCALATION, &[("question", question)]);
-    let res = Run {
+    Run {
         cfg,
         model: &cfg.assist_model,
         effort: &cfg.assist_effort,
@@ -730,12 +747,90 @@ pub fn ask_assist(
         session: Session::Resume(assist_session),
         system: None,
         schema: None,
+        kind: RunKind::User,
         tools: "Read,Grep,Glob",
         extra_dirs: vec![],
         name: None,
     }
-    .exec_streaming(&prompt, on_text)?;
-    Ok((res.text, res.cost))
+    .exec_streaming(&prompt, on_text)
+}
+
+/// How a babysit attempt says it went: `fixed` (it committed a fix), `reran` (it re-ran
+/// failed checks without a change) or `gave_up` (the fix needs the author).
+pub fn babysit_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["outcome", "summary"],
+        "properties": {
+            "outcome": {"type": "string", "enum": ["fixed", "reran", "gave_up"]},
+            "summary": {"type": "string", "description": "What was wrong and what you did, in a sentence or two"}
+        }
+    })
+}
+
+/// What a babysit attempt is told about where it runs. `repo` is the author's own checkout.
+pub fn babysit_system(pr: &PrInfo, repo: &Path) -> String {
+    format!(
+        "{header}\nYou are babysitting CI on the author's own PR, started from assist. You run headless: nobody \
+         answers questions while you work, so decide or give up. Your working directory is a git worktree assist \
+         made for babysit, detached at the PR's latest commit. Keep every change in it; never change the author's \
+         own checkout of the repo ({repo}) or files outside this folder.",
+        header = pr_header(pr),
+        repo = repo.display(),
+    )
+}
+
+/// One babysit attempt: `prompt` in the babysit session (`session`), in babysit's checkout
+/// `cwd`, on the Review Assist model with the permissions you picked.
+pub fn babysit(cfg: &Config, cwd: &Path, session: Session, system: &str, prompt: &str) -> Result<RunResult> {
+    Run {
+        cfg,
+        model: &cfg.assist_model,
+        effort: &cfg.assist_effort,
+        cwd,
+        session,
+        system: Some(system),
+        schema: Some(babysit_schema()),
+        kind: RunKind::User,
+        tools: "Read,Grep,Glob",
+        extra_dirs: vec![],
+        name: None,
+    }
+    .exec(prompt)
+}
+
+/// What the review session is told it can do with its tools at `level`. `repo` is the
+/// reviewer's own checkout, which it must leave alone.
+pub fn session_tools(level: AgentPermissions, repo: &Path) -> String {
+    let repo = repo.display();
+    let common = format!(
+        "Answer from the briefing first, and use your tools for checks in the checkout (your working directory). \
+         When the reviewer asks for something beyond the actions below, for example to create a GitHub issue with \
+         gh, to run the tests or to try a change, do it with your tools instead of saying you can only act on the \
+         PR, and say in `answer` what you did. Keep using `actions` for the kinds it lists (reviews, comments, \
+         title, description, items): the reviewer confirms those in the app. Keep file changes in this checkout, a \
+         git worktree assist made for the PR; never change the reviewer's own checkout of the repo ({repo}) or \
+         files outside this folder."
+    );
+    match level {
+        AgentPermissions::ReadOnly => {
+            "Answer from the briefing first. You may use Read, Grep and Glob for quick checks in \
+             the checkout (your working directory). You can't run commands or change anything yourself: you act \
+             only through `actions` below. When the reviewer asks for anything else, say they can do it by \
+             continuing the session in Claude Code (the Open in Claude Code button)."
+                .to_string()
+        }
+        AgentPermissions::ClaudeCode => format!(
+            "{common} You run with the reviewer's own Claude Code tools, skills, MCP servers and permission rules: \
+             what they allowed runs, anything else is denied. Don't try another way around a denial; the reviewer \
+             sees what was denied and can continue in Claude Code. Don't push or post anything unless they asked."
+        ),
+        AgentPermissions::Full => format!(
+            "{common} You run with full access: every tool runs without asking, so do only what the reviewer asked, \
+             and check with them before anything hard to undo (pushing, posting, deleting)."
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -816,13 +911,86 @@ mod tests {
             {"kind": "line_comment", "body": "Here.", "item_id": ""},
             {"kind": "comment", "body": "Overall fine.", "item_id": "", "path": "src/a.rs", "line": 3}
         ]});
-        let a = parse_answer(RunResult { structured: Some(structured), text: String::new(), cost: 0.0 });
+        let a =
+            parse_answer(RunResult { structured: Some(structured), text: String::new(), cost: 0.0, denials: vec![] });
         let lines: Vec<Option<LineRef>> = a.actions.iter().map(|a| a.lines.clone()).collect();
         let at =
             |start, end, modified| Some(LineRef { path: "src/a.rs".into(), start, end, modified, code: String::new() });
         assert_eq!(lines, vec![at(12, 14, true), at(7, 7, false), None, None]);
         assert_eq!(a.actions[0].kind, ActionKind::LineComment);
         assert_eq!(a.actions[0].body, "Check for None here.");
+    }
+
+    fn args(run: &Run) -> Vec<String> {
+        run.command().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn automatic_runs_stay_read_only_and_yours_follow_the_permission_level() {
+        let dir = std::env::temp_dir();
+        for level in
+            [None, Some(AgentPermissions::ReadOnly), Some(AgentPermissions::ClaudeCode), Some(AgentPermissions::Full)]
+        {
+            let cfg = Config { agent_permissions: level, ..Config::default() };
+            let run = |kind| Run {
+                cfg: &cfg,
+                model: "opus",
+                effort: "",
+                cwd: &dir,
+                session: Session::New("s"),
+                system: None,
+                schema: None,
+                kind,
+                tools: "Read,Grep,Glob",
+                extra_dirs: vec![],
+                name: None,
+            };
+            let auto = args(&run(RunKind::Automatic));
+            assert!(auto.windows(2).any(|w| w == ["--tools", "Read,Grep,Glob"]), "{level:?}: {auto:?}");
+            assert!(auto.windows(2).any(|w| w == ["--setting-sources", ""]), "{level:?}: {auto:?}");
+            assert!(auto.contains(&"--safe-mode".to_string()));
+
+            let user = args(&run(RunKind::User));
+            let expected = permissions::cli_args(level.unwrap_or(AgentPermissions::ReadOnly), "Read,Grep,Glob");
+            assert!(user.windows(expected.len()).any(|w| w == expected.as_slice()), "{level:?}: {user:?}");
+            if level.is_some_and(|l| l != AgentPermissions::ReadOnly) {
+                assert!(user.windows(2).any(|w| w == ["--setting-sources", "user"]), "{level:?}: {user:?}");
+                assert!(!user.contains(&"--tools".to_string()), "the default tools: {user:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_session_hears_what_it_may_do_at_each_level() {
+        let repo = Path::new("/Users/me/src/app");
+        let ro = session_tools(AgentPermissions::ReadOnly, repo);
+        assert!(ro.contains("Read, Grep and Glob") && ro.contains("Open in Claude Code"), "{ro}");
+        for level in [AgentPermissions::ClaudeCode, AgentPermissions::Full] {
+            let t = session_tools(level, repo);
+            assert!(t.contains("create a GitHub issue with gh"), "{t}");
+            assert!(t.contains("never change the reviewer's own checkout of the repo (/Users/me/src/app)"), "{t}");
+        }
+        assert!(session_tools(AgentPermissions::ClaudeCode, repo).contains("anything else is denied"));
+        assert!(session_tools(AgentPermissions::Full, repo).contains("without asking"));
+        // An edited session prompt that leaves the level out still gets it, at the end.
+        let mut cfg = Config::default();
+        cfg.set_prompt(prompts::SESSION_SYSTEM, "Be brief.");
+        let full = session_tools(AgentPermissions::Full, repo);
+        let sys = cfg.render_prompt(prompts::SESSION_SYSTEM, &[("tools", &full)]);
+        assert_eq!(sys, format!("Be brief.\n\n{full}"));
+    }
+
+    #[test]
+    fn denials_in_the_result_come_with_the_answer() {
+        let out: CliOut = serde_json::from_value(json!({
+            "type": "result", "subtype": "success", "is_error": false, "result": "I couldn't run it.",
+            "total_cost_usd": 0.01,
+            "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {"command": "gh issue create --title x", "description": "d"}}]
+        }))
+        .unwrap();
+        let a = parse_answer(out.into_result().unwrap());
+        assert_eq!(a.answer, "I couldn't run it.");
+        assert_eq!(a.denials, vec!["Bash: gh issue create --title x".to_string()]);
     }
 
     /// A stand-in for `claude` that reads the prompt and prints `out`.
@@ -852,6 +1020,7 @@ mod tests {
             session: Session::New("s"),
             system: None,
             schema: Some(answer_schema()),
+            kind: RunKind::Automatic,
             tools: "Read,Grep,Glob",
             extra_dirs: vec![],
             name: None,
@@ -888,6 +1057,7 @@ mod tests {
                 session: Session::New(&uuid::Uuid::new_v4().to_string()),
                 system: None,
                 schema,
+                kind: RunKind::Automatic,
                 tools: "Read,Grep,Glob",
                 extra_dirs: vec![],
                 name: None,

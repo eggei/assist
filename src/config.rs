@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::permissions::{AgentPermissions, RunKind};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -39,6 +41,12 @@ pub struct Config {
     pub terminal_app: String,
     /// A Claude run (a review, a question) that takes longer than this is stopped.
     pub agent_timeout_minutes: u64,
+    /// What Claude may do in the runs you start (the review session, its escalations, the
+    /// CI babysitter): `read_only`, `claude_code` or `full`, see `permissions.rs`. None until
+    /// you pick one on the first launch; those runs are read-only meanwhile. Runs assist
+    /// starts on its own are always read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::permissions::lenient")]
+    pub agent_permissions: Option<AgentPermissions>,
     /// Edited prompt templates by key (see prompts.rs). Missing keys use the default.
     pub prompts: BTreeMap<String, String>,
     /// Keyboard shortcuts with keys other than their defaults, by name (see shortcuts.rs),
@@ -110,6 +118,7 @@ impl Default for Config {
             use_gh: true,
             claude_bin: "claude".into(),
             terminal_app: String::new(),
+            agent_permissions: None,
             agent_timeout_minutes: 60,
             prompts: BTreeMap::new(),
             shortcuts: BTreeMap::new(),
@@ -158,6 +167,11 @@ impl Config {
     /// Review Assist's model as shown in the UI, e.g. "opus · high".
     pub fn assist_label(&self) -> String {
         label(&self.assist_model, &self.assist_effort)
+    }
+
+    /// The permission level a run of this kind gets.
+    pub fn permissions_for(&self, kind: RunKind) -> AgentPermissions {
+        kind.level(self.agent_permissions)
     }
 
     /// How many reviews may run at once. None starts every queued review right away.
@@ -282,6 +296,21 @@ mod tests {
         assert_eq!(old.assist_effort, "high");
         let cli_default: Config = toml::from_str("assist_model = \"sonnet\"\nassist_effort = \"\"\n").unwrap();
         assert_eq!(cli_default.assist_label(), "sonnet");
+    }
+
+    #[test]
+    fn the_permission_level_is_unset_until_picked_and_round_trips() {
+        let cfg = Config::default();
+        assert_eq!(cfg.agent_permissions, None);
+        assert!(!toml::to_string_pretty(&cfg).unwrap().contains("agent_permissions"));
+        assert_eq!(cfg.permissions_for(RunKind::User), AgentPermissions::ReadOnly);
+        let picked = Config { agent_permissions: Some(AgentPermissions::ClaudeCode), ..Config::default() };
+        let text = toml::to_string_pretty(&picked).unwrap();
+        assert!(text.contains("agent_permissions = \"claude_code\""), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.permissions_for(RunKind::User), AgentPermissions::ClaudeCode);
+        assert_eq!(back.permissions_for(RunKind::Automatic), AgentPermissions::ReadOnly);
+        assert!(back.extra.is_empty());
     }
 
     #[test]

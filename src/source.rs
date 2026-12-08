@@ -905,6 +905,39 @@ pub fn worktree(pr: &PrInfo, sha: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Babysit's own checkout of the PR (see `store::babysit_dir`), made if missing and moved to
+/// `head` with anything an earlier attempt left behind thrown away. Detached, so no branch
+/// of yours is touched; the review's checkouts stay as they are.
+pub fn babysit_worktree(pr: &PrInfo, head: &str) -> Result<PathBuf> {
+    let dir = store::babysit_dir(&pr.key());
+    let repo = &pr.repo_path;
+    let lock = repo_lock(repo);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let commit = format!("{head}^{{commit}}");
+    if status("git", &["cat-file", "-e", &commit], repo).map(|o| !o.status.success()).unwrap_or(true) {
+        fetch_refs(pr)?;
+    }
+    if dir.join(".git").exists() {
+        git(&dir, &["checkout", "--detach", "--force", head])?;
+        git(&dir, &["clean", "-fd"])?;
+    } else {
+        std::fs::create_dir_all(store::worktrees_dir())?;
+        let _ = git(repo, &["worktree", "prune"]);
+        let d = dir.to_string_lossy().into_owned();
+        git(repo, &["worktree", "add", "--detach", "--force", &d, head])
+            .map_err(|e| anyhow!("creating babysit's worktree: {e}"))?;
+    }
+    Ok(dir)
+}
+
+/// The commit `branch` points at on origin. None when origin has no such branch (a PR from
+/// a fork, or a deleted branch).
+pub fn remote_head(repo: &Path, branch: &str) -> Result<Option<String>> {
+    let r = format!("refs/heads/{branch}");
+    let out = git(repo, &["ls-remote", "origin", &r])?;
+    Ok(out.lines().find(|l| l.ends_with(&format!("\t{r}"))).and_then(|l| l.split('\t').next()).map(str::to_string))
+}
+
 /// The checkout the PR's review sessions run in (see `store::session_dir`), recreated
 /// if it was deleted.
 pub fn session_worktree(rec: &PrRecord) -> Result<PathBuf> {

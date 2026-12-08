@@ -8,7 +8,8 @@ use crate::source::status::{self, PrStatus, Watched};
 
 impl Workspace {
     /// The PRs a status check asks about, by repo: those on GitHub that the list holds and
-    /// you haven't hidden. PRs listed only by Other are checked while Other is shown.
+    /// you haven't hidden, and those babysit watches. PRs listed only by Other are checked
+    /// while Other is shown.
     fn watched(&self, only: Option<&str>) -> BTreeMap<PathBuf, Vec<Watched>> {
         let mut out: BTreeMap<PathBuf, Vec<Watched>> = BTreeMap::new();
         for (key, r) in &self.prs {
@@ -17,10 +18,12 @@ impl Workspace {
                 continue;
             }
             let shown = r.kept || self.list_mode == ListMode::Other || self.selected.as_ref() == Some(key);
+            // Babysit needs every status check, even on a PR you've hidden.
+            let babysat = r.babysit.as_ref().is_some_and(crate::babysit::Babysit::active);
             if r.info.source != SourceKind::Gh
                 || r.closed
-                || !shown
-                || self.is_hidden(r)
+                || !(shown || babysat)
+                || (self.is_hidden(r) && !babysat)
                 || !self.cfg.repos.contains(&r.info.repo_path)
             {
                 continue;
@@ -129,7 +132,8 @@ impl Workspace {
     }
 
     /// Folds one repo's answers into the records (see [`sync::apply_status`]) and acts on
-    /// the result: saves, queues reviews, and checks merged or closed PRs.
+    /// the result: saves, queues reviews, starts or stops babysit's fix attempts, and checks
+    /// merged or closed PRs.
     fn apply_statuses(&mut self, repo: &std::path::Path, found: Vec<PrStatus>, cx: &mut Context<Self>) {
         let auto_review = self.cfg.auto_review_requested;
         let mut gone = Vec::new();
@@ -159,7 +163,11 @@ impl Workspace {
                 self.queue.push_back(key.clone());
                 queued = true;
             }
+            if applied.babysit_fix || applied.babysit_end {
+                self.babysit_after_status(&key, applied.babysit_fix, applied.babysit_end, cx);
+            }
             let busy = self.running_reviews.contains(&key)
+                || self.babysitting.contains(&key)
                 || self.queue.contains(&key)
                 || self.chat_busy.contains_key(&key)
                 || self.gone_checking.contains(&key);

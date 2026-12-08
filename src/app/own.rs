@@ -1,7 +1,6 @@
 //! Your own PRs and those you reviewed: marking what changed as seen, advice on new
 //! comments, fixing failing CI in Claude Code, merging.
 
-use chrono::Utc;
 use gpui_kit::*;
 
 use super::session::{Asked, Launch, open_in_terminal, terminal_system, with_notes};
@@ -137,16 +136,15 @@ impl Workspace {
                                 r.session_started = true;
                                 r.session_notes.drain(..notes.len().min(r.session_notes.len()));
                             }
-                            r.chat.push(ChatMsg {
-                                role: Role::Note,
-                                text: format!(
+                            r.chat.push(ChatMsg::new(
+                                Role::Note,
+                                format!(
                                     "Asked Opus ({FIX_EFFORT} effort) in Claude Code, in {app}, {}. It works \
                                      there; this panel doesn't show it.",
                                     task.asked
                                 ),
-                                context: None,
-                                at: Utc::now(),
-                            });
+                                None,
+                            ));
                         }
                         this.save(&key);
                     }

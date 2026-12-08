@@ -314,6 +314,15 @@ impl Workspace {
                 Ci::Pending => Part::Plain(text),
             });
         }
+        if let Some(b) = &rec.babysit
+            && let Some(text) = b.short()
+        {
+            meta.push(match () {
+                _ if b.active() => Part::Marked(text, p.blue, FontWeight::MEDIUM),
+                _ if b.needs_you() => Part::Marked(text, p.yellow, FontWeight::MEDIUM),
+                _ => Part::Plain(text),
+            });
+        }
         if rec.info.is_draft {
             meta.push(Part::Plain("draft".into()));
         }
