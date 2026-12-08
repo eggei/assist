@@ -92,15 +92,17 @@ impl Workspace {
     }
 
     pub fn item_context(&self, key: &str, item_id: &str) -> Option<String> {
-        let it = self.rec(key)?.review.as_ref()?.walkthrough.iter().find(|i| i.id == item_id)?;
+        let it = self.rec(key)?.item(item_id)?;
         Some(format!("{}: {} ({}:{})", it.id, it.title, it.file, it.line_start))
     }
 
     /// The walkthrough item a question was asked from, if it was.
     fn asked_item(&self, key: &str, asked: &Asked) -> Option<&WalkItem> {
         let Asked::Item(label) = asked else { return None };
-        let items = &self.rec(key)?.review.as_ref()?.walkthrough;
-        items.iter().find(|i| self.item_context(key, &i.id).as_ref() == Some(label))
+        let rec = self.rec(key)?;
+        let mut items =
+            rec.review.iter().flat_map(|r| &r.walkthrough).chain(rec.rounds.iter().flat_map(|r| &r.walkthrough));
+        items.find(|i| self.item_context(key, &i.id).as_ref() == Some(label))
     }
 
     /// The lines a question is about, if it's about some: the lines picked, or the
@@ -330,13 +332,7 @@ impl Workspace {
         }
         if !act.is_remote() {
             let item_id = act.item_id.clone();
-            let status = |r: &PrRecord| {
-                let rv = r.review.as_ref()?;
-                rv.walkthrough
-                    .iter()
-                    .find(|i| i.id.eq_ignore_ascii_case(item_id.trim()))
-                    .map(|i| (i.id.clone(), i.status))
-            };
+            let status = |r: &PrRecord| r.item(&item_id).map(|i| (i.id.clone(), i.status));
             let before = status(r);
             // Line comments are checked against the diff the Files tab shows, where they appear.
             let files = self.diffs.get(key).filter(|d| d.sha == r.info.head_sha).map(|d| d.files.as_slice());

@@ -203,7 +203,11 @@ impl Workspace {
                 )
             })
             .when(rec.status == ReviewStatus::Reviewing, |d| {
-                d.child(div().text_xs().text_color(p.muted).child("Reviewing. This usually takes a few minutes."))
+                d.child(div().text_xs().text_color(p.muted).child(if self.round_jobs.contains(&key) {
+                    "Walking through the new commits. This usually takes a minute or two."
+                } else {
+                    "Reviewing. This usually takes a few minutes."
+                }))
             })
     }
 
@@ -278,9 +282,9 @@ impl Workspace {
             return pane(col.child(self.render_conversation(p, rec, cx)));
         };
 
-        // Verdict, numbers, and the way in.
-        let open =
-            |kind: ItemKind| r.walkthrough.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
+        // Verdict, numbers, and the way in. The numbers count the walkthroughs of new commits too.
+        let current: Vec<&WalkItem> = rec.current_items().collect();
+        let open = |kind: ItemKind| current.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
         let mut stats = Vec::new();
         for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
             let n = open(kind);
@@ -298,14 +302,23 @@ impl Workspace {
             )));
         }
         let open_items = rec.open_items();
-        let steps = r.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
-        let nothing = r.walkthrough.is_empty();
+        let steps = current.iter().filter(|i| !i.kind.is_finding()).count();
+        let nothing = current.is_empty();
+        // The verdict is the review's; the latest walkthrough of new commits gets a line under it.
+        let latest_round = match rec.latest_walk() {
+            Some(Walk::Round(i)) => rec.rounds.get(i),
+            _ => None,
+        };
+        let round_line = latest_round.map(|lr| {
+            let day = day_label(lr.created_at, chrono::Utc::now());
+            format!("New commits ({}, {day}): {}", lr.describe(), lr.overall)
+        });
         let (cta, k_cta) = (
             if open_items > 0 {
                 format!("Start walkthrough · {open_items} to look at")
-            } else if steps > 0 && r.walkthrough.iter().any(|i| i.status == ItemStatus::Open) {
+            } else if steps > 0 && current.iter().any(|i| i.status == ItemStatus::Open) {
                 format!("Walk through the change · {steps} step{}", if steps == 1 { "" } else { "s" })
-            } else if r.walkthrough.is_empty() {
+            } else if nothing {
                 "Nothing needs a look · Open files".to_string()
             } else {
                 "Every item is handled · Open walkthrough".to_string()
@@ -331,6 +344,15 @@ impl Workspace {
                         )
                         .child(self.feedback_button(p, &key, Block::Verdict, cx)),
                 )
+                .when_some(round_line, |d, line| {
+                    d.child(div().text_sm().line_height(relative(1.5)).text_color(p.muted).child(self.find_sel(
+                        p,
+                        Pane::Main,
+                        &scroll,
+                        "round-verdict".into(),
+                        line,
+                    )))
+                })
                 .when(!stats.is_empty(), |d| d.child(div().text_xs().text_color(p.muted).child(meta_line(p, stats))))
                 .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
                     cx.listener(move |this, _, _, cx| {
@@ -530,46 +552,73 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = rec.info.key();
-        let Some(review) = rec.review.clone() else {
+        // The latest walkthrough, unless you picked another.
+        let walks = rec.walks();
+        let Some(walk) = self.walk_shown.get(&key).copied().filter(|w| walks.contains(w)).or(rec.latest_walk()) else {
             return v_flex().id("walk").size_full().p_4().child(div().text_color(p.muted).child(match rec.status {
                 ReviewStatus::Reviewing | ReviewStatus::Queued => "The walkthrough appears when the review finishes.",
                 _ => "No walkthrough yet. Click Review.",
             }));
         };
+        let items = rec.walk_items(walk).to_vec();
+        let round = match walk {
+            Walk::Round(i) => rec.rounds.get(i),
+            Walk::Review => None,
+        };
         let files = self.diffs.get(&key).map(|d| d.files.clone());
         let mut col =
             v_flex().id("walk").track_scroll(&self.finder.walk_scroll).size_full().overflow_y_scroll().p_4().gap_4();
         // Just after an item was handled, bring the next open one to the top, once.
-        // Child 0 is the summary line, so item `ix` is child `ix + 1`.
+        // Child 0 is the header, so item `ix` is child `ix + 1`.
         if let Some((k, handled)) = self.handled_now.take()
             && k == key
-            && let Some(ix) = review.next_open_after(&handled)
+            && let Some(ix) = next_open_after(&items, &handled)
         {
             self.finder.walk_scroll.scroll_to_top_of_item(ix + 1);
-            self.focused_item = Some(review.walkthrough[ix].id.clone());
+            self.focused_item = Some(items[ix].id.clone());
         }
-        let total = review.walkthrough.len();
-        let steps = review.walkthrough.iter().filter(|i| !i.kind.is_finding()).count();
+        let total = items.len();
+        let steps = items.iter().filter(|i| !i.kind.is_finding()).count();
         let findings = total - steps;
+        let open = items.iter().filter(|i| i.kind.is_finding() && i.status == ItemStatus::Open).count();
         let summary = match (steps, findings) {
-            (0, f) => format!("{} of {f} still open", rec.open_items()),
+            (0, f) => format!("{open} of {f} still open"),
             (s, 0) => format!("{s} step{} · nothing to flag", if s == 1 { "" } else { "s" }),
-            (s, f) => {
-                format!("{s} step{} · {} of {f} findings still open", if s == 1 { "" } else { "s" }, rec.open_items())
-            }
+            (s, f) => format!("{s} step{} · {open} of {f} findings still open", if s == 1 { "" } else { "s" }),
         };
-        col = col.child(
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .text_color(p.muted)
-                .child(format!("{summary} · in the order the change runs, not file order"))
-                .when(rec.is_stale(), |d| d.child(state("new commits since this review", p.yellow))),
-        );
-        if total == 0 {
-            col = col.child(div().text_color(p.muted).child("Nothing needs a look. See Overview for the summary."));
+        // One child above the items, so item `ix` stays child `ix + 1`: the walkthrough
+        // picker, what a round covers, the summary line and the new-commits notice.
+        let mut header = v_flex().gap_2();
+        if walks.len() > 1 {
+            header = header.child(self.render_walk_picker(p, rec, &walks, walk, cx));
         }
-        for (ix, item) in review.walkthrough.iter().enumerate() {
+        if let Some(r) = round {
+            header = header
+                .child(div().max_w(px(720.)).text_color(p.fg).child(sel("round-overall", r.overall.clone())))
+                .when(r.rewritten, |d| {
+                    d.child(state(
+                        "The branch was rebased or force-pushed, so this compares its commits before and after.",
+                        p.yellow,
+                    ))
+                });
+        }
+        header = header
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(format!("{summary} · in the order the change runs, not file order")),
+            )
+            .children(self.render_new_commits_notice(p, rec, cx));
+        col = col.child(header);
+        if total == 0 {
+            col = col.child(div().text_color(p.muted).child(if round.is_some() {
+                "Nothing in the new commits needs a look."
+            } else {
+                "Nothing needs a look. See Overview for the summary."
+            }));
+        }
+        for (ix, item) in items.iter().enumerate() {
             let folded =
                 item.status != ItemStatus::Open && !self.expanded_items.contains(&format!("{key}|{}", item.id));
             col = col.child(if folded {
@@ -579,6 +628,82 @@ impl Workspace {
             });
         }
         col
+    }
+
+    /// The PR's walkthroughs, newest first: pick one to read. The latest is shown unless you pick.
+    fn render_walk_picker(
+        &self,
+        p: &Pal,
+        rec: &PrRecord,
+        walks: &[Walk],
+        shown: Walk,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let key = rec.info.key();
+        let now = chrono::Utc::now();
+        let mut row = h_flex().flex_wrap().gap_1().text_xs();
+        for (n, w) in walks.iter().copied().enumerate() {
+            let active = w == shown;
+            let k = key.clone();
+            row = row.child(
+                div()
+                    .id(sid(format!("walk-{n}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_color(if active { p.fg } else { p.muted })
+                    .when(active, |d| d.bg(p.selected).font_weight(FontWeight::MEDIUM))
+                    .when(!active, |d| d.hover(|s| s.bg(p.hover).text_color(p.fg)))
+                    .child(rec.walk_label(w, now))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.walk_shown.insert(k.clone(), w);
+                        this.focused_item = None;
+                        this.finder.walk_scroll.scroll_to_item(0);
+                        cx.notify();
+                    })),
+            );
+        }
+        row
+    }
+
+    /// Shown while the latest head has no walkthrough: says so, and offers to walk through
+    /// the new commits (or says that it's doing it, or why it couldn't).
+    fn render_new_commits_notice(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !rec.is_stale() {
+            return None;
+        }
+        let key = rec.info.key();
+        let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
+        let walking = self.round_jobs.contains(&key);
+        let failed =
+            (rec.status == ReviewStatus::Reviewed && !rec.status_note.is_empty()).then(|| rec.status_note.clone());
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(state("New commits since this walkthrough", p.yellow))
+                        .when(walking, |d| {
+                            d.child(div().text_xs().text_color(p.muted).child(match rec.status {
+                                ReviewStatus::Queued => "Queued…",
+                                _ => "Walking through them…",
+                            }))
+                        })
+                        .when(!busy, |d| {
+                            d.child(
+                                Button::new("walk-new-commits")
+                                    .label("Walk through new commits")
+                                    .xsmall()
+                                    .outline()
+                                    .tooltip("Review Assist reads only what changed since this walkthrough")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.request_round(&key, cx))),
+                            )
+                        }),
+                )
+                .children(failed.map(|e| div().text_xs().text_color(p.red).child(sel("round-failed", short(&e, 400))))),
+        )
     }
 
     /// A handled item as one line: its title and how it was handled. A click opens it up.
@@ -607,7 +732,7 @@ impl Workspace {
                     .py_1p5()
                     .rounded(px(4.))
                     .hover(|s| s.bg(p.hover))
-                    .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
+                    .child(div().text_xs().text_color(p.faint).child(item_number(item)))
                     .child(state(kind_word(item.kind), kind_color(p, item.kind)).opacity(0.55))
                     .child(
                         div()
@@ -749,7 +874,7 @@ impl Workspace {
                             }
                         }))
                     })
-                    .child(div().text_xs().text_color(p.faint).child(format!("{}", ix + 1)))
+                    .child(div().text_xs().text_color(p.faint).child(item_number(item)))
                     .child(state(kind_word(item.kind), kc))
                     .child(
                         div()
@@ -868,11 +993,7 @@ impl Workspace {
                 .into_any_element();
         };
         // Findings mark the diff; the walkthrough's steps stay in the walkthrough.
-        let items: Vec<WalkItem> = rec
-            .review
-            .as_ref()
-            .map(|r| r.walkthrough.iter().filter(|i| i.kind.is_finding()).cloned().collect())
-            .unwrap_or_default();
+        let items: Vec<WalkItem> = rec.current_items().filter(|i| i.kind.is_finding()).cloned().collect();
         let mut per_file: HashMap<String, usize> = HashMap::new();
         for it in items.iter().filter(|i| i.status == ItemStatus::Open) {
             *per_file.entry(it.file.clone()).or_default() += 1;
@@ -1075,6 +1196,12 @@ impl Workspace {
             .child(resizable_panel().child(diff_column))
             .into_any_element()
     }
+}
+
+/// The number an item shows: its id's, so "resolve W7" in the session is the item marked 7,
+/// whichever walkthrough holds it.
+fn item_number(item: &WalkItem) -> String {
+    item.id.trim_start_matches(['W', 'w']).to_string()
 }
 
 /// How a handled item was handled, as a muted word; None while it is open.

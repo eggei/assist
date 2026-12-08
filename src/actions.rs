@@ -35,11 +35,7 @@ pub fn apply_local(rec: &mut PrRecord, id: &str, by_user: bool, target: CommentT
                 ActionKind::DismissItem => ItemStatus::Dismissed,
                 _ => ItemStatus::Open,
             };
-            match rec
-                .review
-                .as_mut()
-                .and_then(|rv| rv.walkthrough.iter_mut().find(|i| i.id.eq_ignore_ascii_case(act.item_id.trim())))
-            {
+            match rec.item_mut(&act.item_id) {
                 Some(it) => {
                     it.status = status;
                     Ok(())
