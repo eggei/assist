@@ -103,9 +103,6 @@ impl Workspace {
         let id = act.id.clone();
         rec.actions.push(act);
         actions::finish_remote(rec, &id, Ok(()));
-        if event == ReviewEvent::Comment && rec.info.my_review.is_none() {
-            rec.info.my_review = Some(MyReview::Commented);
-        }
         if !sent.comments.is_empty() {
             let places: Vec<String> = sent.comments.iter().map(|c| c.lines.place()).collect();
             rec.session_notes.push(format!("The review went out with line comments on {}", places.join(", ")));
@@ -120,7 +117,12 @@ impl Workspace {
             // Made again, empty, the next time the tab draws.
             self.review_inputs.remove(key);
         }
-        self.save(key);
+        let review = match event {
+            ReviewEvent::Approve => MyReview::Approved,
+            ReviewEvent::RequestChanges => MyReview::ChangesRequested,
+            ReviewEvent::Comment => MyReview::Commented,
+        };
+        self.after_speaking(key, Some(review), cx);
         self.ensure_conversation(key, true, cx);
     }
 }

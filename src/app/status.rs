@@ -72,6 +72,23 @@ impl Workspace {
         .detach();
     }
 
+    /// Checks one PR now, after you acted on it, so the list and the notch catch up without
+    /// waiting for the next round.
+    pub fn refresh_status(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.check_statuses(Some(key.to_string()), cx);
+    }
+
+    /// What you said on a PR (a review, or a plain comment when `review` is None) shows in
+    /// the list and the notch at once (see [`actions::spoke`]); then GitHub is asked.
+    pub(super) fn after_speaking(&mut self, key: &str, review: Option<MyReview>, cx: &mut Context<Self>) {
+        if let Some(rec) = self.rec_mut(key) {
+            crate::actions::spoke(rec, review, Utc::now());
+            self.save(key);
+        }
+        self.refresh_status(key, cx);
+        cx.notify();
+    }
+
     /// Asks GitHub how the watched PRs stand (or only `only`) and folds the answers in. A
     /// scheduled check is skipped while a poll or another check runs.
     fn check_statuses(&mut self, only: Option<String>, cx: &mut Context<Self>) {

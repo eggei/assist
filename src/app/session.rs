@@ -351,10 +351,19 @@ impl Workspace {
                 if let Err(e) = &res {
                     log::warn!("{key}: {desc} failed on GitHub: {e:#}");
                 }
+                let done = res.is_ok();
                 if let Some(r) = this.rec_mut(&key) {
                     actions::finish_remote(r, &id, res.map_err(|e| e.to_string()));
                 }
                 this.save(&key);
+                if done {
+                    match kind {
+                        ActionKind::Approve => this.after_speaking(&key, Some(MyReview::Approved), cx),
+                        ActionKind::RequestChanges => this.after_speaking(&key, Some(MyReview::ChangesRequested), cx),
+                        ActionKind::Comment => this.after_speaking(&key, None, cx),
+                        _ => this.refresh_status(&key, cx),
+                    }
+                }
                 cx.notify();
             })
             .ok();
