@@ -81,6 +81,11 @@ pub fn diff_cache(key: &str, sha: &str) -> PathBuf {
     diffs_dir().join(format!("{key}__{}.diff", &sha[..sha.len().min(12)]))
 }
 
+/// The changes between two heads of a PR that a walkthrough of new commits reads.
+pub fn delta_cache(key: &str, since: &str, head: &str) -> PathBuf {
+    diffs_dir().join(format!("{key}__{}..{}.diff", &since[..since.len().min(12)], &head[..head.len().min(12)]))
+}
+
 /// Keeps Time Machine from backing up the checkouts and cached diffs: git makes them again
 /// when needed, and each reviewed commit adds a full checkout. The exclusion sticks to the
 /// folder, so it covers what goes in later. Records and chats are still backed up.

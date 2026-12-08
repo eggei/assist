@@ -154,8 +154,17 @@ impl Workspace {
     }
 
     pub fn item_context(&self, key: &str, item_id: &str) -> Option<String> {
-        let it = self.rec(key)?.review.as_ref()?.walkthrough.iter().find(|i| i.id == item_id)?;
+        let it = self.rec(key)?.item(item_id)?;
         Some(format!("{}: {} ({}:{})", it.id, it.title, it.file, it.line_start))
+    }
+
+    /// The walkthrough item a question was asked from, if it was.
+    fn asked_item(&self, key: &str, asked: &Asked) -> Option<&WalkItem> {
+        let Asked::Item(label) = asked else { return None };
+        let rec = self.rec(key)?;
+        let mut items =
+            rec.review.iter().flat_map(|r| &r.walkthrough).chain(rec.rounds.iter().flat_map(|r| &r.walkthrough));
+        items.find(|i| self.item_context(key, &i.id).as_ref() == Some(label))
     }
 
     /// The lines a question is about, if it's about some: the lines picked, or the
@@ -163,9 +172,8 @@ impl Workspace {
     fn asked_lines(&self, key: &str, asked: &Asked) -> Option<LineRef> {
         match asked {
             Asked::Lines(q) => Some(q.clone()),
-            Asked::Item(label) => {
-                let items = &self.rec(key)?.review.as_ref()?.walkthrough;
-                let it = items.iter().find(|i| self.item_context(key, &i.id).as_ref() == Some(label))?;
+            Asked::Item(_) => {
+                let it = self.asked_item(key, asked)?;
                 let (start, end) = (it.line_start.min(it.line_end), it.line_start.max(it.line_end));
                 Some(LineRef { path: it.file.clone(), start, end, modified: true, code: String::new() })
             }
@@ -182,6 +190,7 @@ impl Workspace {
         }
         let cfg = self.cfg.clone();
         let anchor = self.asked_lines(key, &asked);
+        let from_item = self.asked_item(key, &asked).map(|i| i.id.clone());
         let Some(rec) = self.rec_mut(key) else { return };
         if rec.review.is_none() {
             rec.chat.push(ChatMsg {
@@ -229,7 +238,7 @@ impl Workspace {
                     if let Some(r) = this.rec_mut(&key) {
                         r.session_started = true;
                     }
-                    this.take_answer(&key, answer, context.clone(), anchor.as_ref(), cx);
+                    this.take_answer(&key, answer, context.clone(), anchor.as_ref(), from_item.as_deref(), cx);
                     if !escalate.is_empty() {
                         this.chat_busy.insert(key.clone(), "Asking Review Assist…".into());
                         if let Some(r) = this.rec_mut(&key) {
@@ -300,7 +309,7 @@ impl Workspace {
                 match second {
                     Ok(a) => {
                         this.end_stream(&key);
-                        this.take_answer(&key, a, context.clone(), anchor.as_ref(), cx)
+                        this.take_answer(&key, a, context.clone(), anchor.as_ref(), from_item.as_deref(), cx)
                     }
                     Err(e) => this.chat_error(&key, e, cx),
                 }
@@ -327,13 +336,15 @@ impl Workspace {
     }
 
     /// Takes the session's answer and its actions. `anchor` is the lines the question was
-    /// asked about: a line comment that doesn't say where it goes goes there.
+    /// asked about: a line comment that doesn't say where it goes goes there. `from_item`
+    /// is the walkthrough item it was asked from, which shows the line comments it adds.
     pub(super) fn take_answer(
         &mut self,
         key: &str,
         a: agent::Answer,
         context: Option<String>,
         anchor: Option<&LineRef>,
+        from_item: Option<&str>,
         cx: &mut Context<Self>,
     ) {
         self.spent += a.cost;
@@ -344,6 +355,7 @@ impl Workspace {
         let mut ids = Vec::new();
         for mut act in a.actions {
             actions::default_anchor(&mut act, anchor);
+            act.from_item = from_item.map(String::from);
             ids.push(act.id.clone());
             r.actions.push(act);
         }
@@ -402,13 +414,7 @@ impl Workspace {
         }
         if !act.is_remote() {
             let item_id = act.item_id.clone();
-            let status = |r: &PrRecord| {
-                let rv = r.review.as_ref()?;
-                rv.walkthrough
-                    .iter()
-                    .find(|i| i.id.eq_ignore_ascii_case(item_id.trim()))
-                    .map(|i| (i.id.clone(), i.status))
-            };
+            let status = |r: &PrRecord| r.item(&item_id).map(|i| (i.id.clone(), i.status));
             let before = status(r);
             // Line comments are checked against the diff the Files tab shows, where they appear.
             let files = self.diffs.get(key).filter(|d| d.sha == r.info.head_sha).map(|d| d.files.as_slice());
