@@ -80,8 +80,8 @@ pub fn run(args: &[String]) -> Result<()> {
     )?;
     println!("\n== session turn 2 (${:.3}) ==\n{}\nescalate: {:?}", a.cost, a.answer, a.escalate);
     if !a.escalate.is_empty() {
-        let (text, cost) = agent::ask_assist(&cfg, &assist_sid, &wt, &a.escalate, &mut |_| {})?;
-        println!("\n== Review Assist answer (${cost:.3}) ==\n{text}");
+        let res = agent::ask_assist(&cfg, &assist_sid, &wt, &a.escalate, &mut |_| {})?;
+        println!("\n== Review Assist answer (${:.3}) ==\n{}", res.cost, res.text);
     }
     println!("\nResume the session: cd {} && claude --resume {sid}", wt.display());
     Ok(())

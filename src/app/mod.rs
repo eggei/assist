@@ -129,6 +129,11 @@ pub struct Workspace {
     pub show_prompts: bool,
     /// The settings are open in place of the PR.
     pub show_settings: bool,
+    /// The first-launch screen that asks what Claude may do in the runs you start, shown
+    /// while `agent_permissions` isn't set, and the level picked on it so far.
+    pub onboarding: bool,
+    pub onboarding_pick: Option<crate::permissions::AgentPermissions>,
+    pub settings_scroll: ScrollHandle,
     pub prompt_key: &'static str,
     /// One editor per prompt, made when first opened.
     prompt_editors: HashMap<&'static str, Entity<TextareaState>>,
@@ -362,6 +367,8 @@ impl Workspace {
         let fb = FeedbackUi::load();
         cfg.guidance = fb.store.all_current();
 
+        // App tests start without a level; they'd all have to click past the screen.
+        let onboarding = cfg.agent_permissions.is_none() && !cfg!(test);
         let mut this = Self {
             cfg,
             prs,
@@ -395,6 +402,9 @@ impl Workspace {
             item_inputs: HashMap::new(),
             show_prompts: false,
             show_settings: false,
+            onboarding,
+            onboarding_pick: None,
+            settings_scroll: ScrollHandle::new(),
             prompt_key: prompts::REVIEW,
             prompt_editors: HashMap::new(),
             show_briefing: false,

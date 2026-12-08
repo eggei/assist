@@ -307,15 +307,14 @@ impl Workspace {
                 rec.session_id = Some(uuid::Uuid::new_v4().to_string());
                 rec.session_started = false;
                 if had_session {
-                    rec.chat.push(ChatMsg {
-                        role: Role::Note,
-                        text: format!(
+                    rec.chat.push(ChatMsg::new(
+                        Role::Note,
+                        format!(
                             "New review for head {}. Later questions go to a new session.",
                             &sha[..7.min(sha.len())]
                         ),
-                        context: None,
-                        at: Utc::now(),
-                    });
+                        None,
+                    ));
                 }
                 // Archiving the old review renumbers the rounds.
                 self.walk_shown.remove(&key);

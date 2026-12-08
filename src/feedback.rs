@@ -505,6 +505,7 @@ pub fn improve(cfg: &Config, store: &Store, new: &Feedback, context: &str, cwd: 
         session: Session::New(&uuid::Uuid::new_v4().to_string()),
         system: None,
         schema: Some(schema()),
+        kind: crate::permissions::RunKind::Automatic,
         tools: "Read,Grep,Glob",
         extra_dirs: vec![],
         name: Some(format!("assist feedback {}", new.id)),
@@ -555,12 +556,7 @@ mod tests {
             created_at: Utc::now(),
             worktree: None,
         });
-        let msg = |role, text: &str, context: Option<&str>| ChatMsg {
-            role,
-            text: text.into(),
-            context: context.map(str::to_string),
-            at: Utc::now(),
-        };
+        let msg = |role, text: &str, context: Option<&str>| ChatMsg::new(role, text, context.map(str::to_string));
         r.chat = vec![
             msg(Role::User, "Is the delay capped?", Some("W1")),
             msg(Role::Assistant, "Yes, at 30 s.", None),

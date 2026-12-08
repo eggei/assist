@@ -564,6 +564,15 @@ pub struct ChatMsg {
     /// Where the question was asked from, e.g. "Walkthrough 3: Missing null check".
     pub context: Option<String>,
     pub at: DateTime<Utc>,
+    /// What Claude tried to run while writing this answer and wasn't allowed to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub denied: Vec<String>,
+}
+
+impl ChatMsg {
+    pub fn new(role: Role, text: impl Into<String>, context: Option<String>) -> Self {
+        Self { role, text: text.into(), context, at: Utc::now(), denied: Vec::new() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

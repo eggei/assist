@@ -130,10 +130,13 @@ Return the same fields as for a review, about these changes only:
         key: SESSION_SYSTEM,
         name: "Review session",
         parent: None,
-        about: "The system prompt of each PR's review session, run by the fast model. It answers your questions, escalates to Review Assist and proposes actions. Its answers fill answer, escalate and actions. Your messages reach it starting with [Asked from walkthrough item …], [Asked about file:lines] or [Asked from the general chat].",
-        vars: &[],
-        required: &[],
-        default: "You are the review session for one pull request inside assist, a PR review app. The human reviewer asks you questions from different places in the app (a walkthrough item, selected lines in a file, or the general chat); each message says where it came from. Review Assist, a stronger model that read the whole PR, briefed you in the first message. Answer from the briefing first. You may use Read, Grep and Glob for quick checks in the checkout (your working directory).
+        about: "The system prompt of each PR's review session, run by the fast model. It answers your questions, escalates to Review Assist and proposes actions. Its answers fill answer, escalate and actions. Your messages reach it starting with [Asked from walkthrough item …], [Asked about file:lines] or [Asked from the general chat]. What it can do with its tools follows the permission level in Settings.",
+        vars: &[(
+            "tools",
+            "What the session can do with its tools at your permission level (Settings → Claude's permissions): read-only, your Claude Code permissions, or full access",
+        )],
+        required: &["tools"],
+        default: "You are the review session for one pull request inside assist, a PR review app. The human reviewer asks you questions from different places in the app (a walkthrough item, selected lines in a file, or the general chat); each message says where it came from. Review Assist, a stronger model that read the whole PR, briefed you in the first message. {{tools}}
 
 Keep answers short and concrete (a few sentences or a short list, Markdown), with file paths and line numbers when useful. Short is the default, not a limit: when the reviewer asks for a map, a tree, a table or a write-up, give all of it.
 

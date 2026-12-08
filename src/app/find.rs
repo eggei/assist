@@ -248,7 +248,7 @@ mod tests {
     const PATCH: &str = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@\n fn a() {\n-    old();\n+    new();\n+    more_new();\n }\n";
 
     fn msg(role: Role, text: &str) -> ChatMsg {
-        ChatMsg { role, text: text.into(), context: None, at: chrono::Utc::now() }
+        ChatMsg::new(role, text, None)
     }
 
     fn draw(cx: &mut VisualTestContext) {

@@ -8,6 +8,7 @@ mod file_tree;
 mod find;
 mod images;
 mod own;
+mod permissions;
 mod pr_view;
 mod prompt_editor;
 mod review_tab;
@@ -77,6 +78,7 @@ impl Render for Workspace {
                     .child(in_pane(Pane::Chat, session)),
             );
         let zoom = self.render_zoom(&p, window, cx);
+        let onboarding = self.render_onboarding(&p, cx);
         v_flex()
             .id("workspace")
             .key_context(FIND_CONTEXT)
@@ -104,6 +106,7 @@ impl Render for Workspace {
             .child(div().flex_1().min_h_0().w_full().child(panels))
             .child(self.render_status_bar(&p, cx))
             .when_some(zoom, |d, z| d.child(z))
+            .when_some(onboarding, |d, o| d.child(o))
     }
 }
 
