@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -17,6 +18,9 @@ impl Workspace {
 
     pub(super) fn render_sidebar(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut list = v_flex().id("pr-list").flex_1().min_h_0().overflow_y_scroll().py_1();
+        if self.loading_other() {
+            list = list.child(self.render_loading_other(p, cx));
+        }
         let groups = crate::sync::stack_groups(self.visible().cloned().collect());
         // Your own PRs and those you reviewed: the ones where something changed since you
         // last looked go on top.
@@ -73,35 +77,25 @@ impl Workspace {
         }
         if !folded.is_empty() {
             let open = self.show_approved;
-            list = list.child(
-                h_flex()
-                    .id("toggle-approved")
-                    .mt_3()
-                    .mx_1()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.muted)
-                    .hover(|s| s.bg(p.hover).text_color(p.fg))
-                    .child(if open { "▾" } else { "▸" })
-                    .child(fold_label)
-                    .child(div().text_color(p.faint).child(folded.iter().map(Vec::len).sum::<usize>().to_string()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.show_approved = !this.show_approved;
-                        cx.notify();
-                    })),
-            );
-            // Folded, the section still shows the PR you're looking at, with the rest of its stack.
-            let selected = self.selected.clone();
-            let shown: Vec<Vec<PrRecord>> = folded
-                .into_iter()
-                .filter(|g| open || g.iter().any(|r| selected.as_deref() == Some(r.info.key().as_str())))
-                .collect();
-            list = self.render_groups(p, list, &shown, cx);
+            list = list.child(fold_toggle(p, "toggle-approved", open, fold_label, &folded).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.show_approved = !this.show_approved;
+                    cx.notify();
+                },
+            )));
+            list = self.render_groups(p, list, &self.unfolded(folded, open), cx);
+        }
+        // PRs you hid wait at the very bottom, folded, until you bring them back.
+        let hidden = crate::sync::stack_groups(self.hidden_visible().cloned().collect());
+        if !hidden.is_empty() {
+            let open = self.show_hidden;
+            list = list.child(fold_toggle(p, "toggle-hidden", open, "Hidden", &hidden).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.show_hidden = !this.show_hidden;
+                    cx.notify();
+                },
+            )));
+            list = self.render_groups(p, list, &self.unfolded(hidden, open), cx);
         }
         if self.cfg.repos.is_empty() {
             list = list.child(
@@ -139,6 +133,47 @@ impl Workspace {
             .child(list)
     }
 
+    /// Other's PRs are being fetched: says so, how far along it is with several projects,
+    /// and offers to stop. What already loaded stays.
+    fn render_loading_other(&self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {
+        let (done, total) = self.poll_progress;
+        let progress = (self.poll_scope == Some(crate::source::Scope::All) && total > 1)
+            .then(|| format!("{done} of {total} projects"));
+        h_flex()
+            .debug_selector(|| "loading-other".into())
+            .mx_1()
+            .px_2()
+            .py_1()
+            .gap_2()
+            .text_xs()
+            // The words give way to Cancel when the list is narrow.
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().min_w_0().truncate().text_color(p.muted).child("Loading other PRs…"))
+                    .children(progress.map(|t| div().flex_none().text_color(p.faint).child(t))),
+            )
+            .child(
+                div().flex_none().debug_selector(|| "cancel-other".into()).child(
+                    Button::new("cancel-other")
+                        .label("Cancel")
+                        .ghost()
+                        .xsmall()
+                        .tooltip("Stop loading. The PRs that already loaded stay.")
+                        .on_click(cx.listener(|this, _, _, cx| this.stop_loading_other(cx))),
+                ),
+            )
+    }
+
+    /// What a folding section shows: everything when open. Folded, it still shows the PR
+    /// you're looking at, with the rest of its stack.
+    fn unfolded(&self, groups: Vec<Vec<PrRecord>>, open: bool) -> Vec<Vec<PrRecord>> {
+        let selected = self.selected.as_deref();
+        groups.into_iter().filter(|g| open || g.iter().any(|r| selected == Some(r.info.key().as_str()))).collect()
+    }
+
     /// Groups of PRs in list order, each repo's under its name when every project is shown.
     fn render_groups(
         &self,
@@ -163,7 +198,7 @@ impl Workspace {
     /// "Asks you" (the default), "Mine" or "Other". Other is fetched when switched on; your
     /// own PRs are polled whichever list is shown, so Mine counts those that need you.
     pub(super) fn render_mode_toggle(&self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = |r: &&PrRecord| !r.closed && self.in_active_repo(r);
+        let shown = |r: &&PrRecord| !r.closed && self.in_active_repo(r) && !self.is_hidden(r);
         let asking = self
             .prs
             .values()
@@ -194,8 +229,8 @@ impl Workspace {
         seg
     }
 
-    /// A PR on its own, or a stack: a quiet header line, then its PRs numbered bottom
-    /// (closest to the base branch) to top, indented behind a thin rule.
+    /// A PR on its own, or a stack: a quiet header line, then its PRs from the top of the
+    /// stack down to the one on the base branch, indented behind a thin rule.
     fn render_group(&self, p: &Pal, group: &[PrRecord], cx: &mut Context<Self>) -> AnyElement {
         if group.len() == 1 && group[0].info.stack.is_none() {
             return self.render_pr_row(p, &group[0], false, cx).into_any_element();
@@ -204,8 +239,12 @@ impl Workspace {
             group.iter().filter_map(|r| r.info.stack.as_ref()).map(|s| s.size).max().unwrap_or(0).max(group.len());
         let count =
             if group.len() < size { format!("{} of {size} PRs here", group.len()) } else { format!("{size} PRs") };
-        // What the bottom PR sits on, when that's a branch rather than another PR of the stack.
-        let base = group[0].info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#'));
+        // What the bottom PR (listed last) sits on, when that's a branch rather than another
+        // PR of the stack.
+        let base = group
+            .iter()
+            .rev()
+            .find_map(|r| r.info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#')));
         // flex_none keeps the scrolling list from squeezing the block and clipping rows.
         let mut rows = v_flex().ml(px(12.)).border_l_1().border_color(p.border);
         for rec in group {
@@ -216,8 +255,8 @@ impl Workspace {
             .mx_1()
             .my_1()
             .child(div().px_2().py_0p5().text_xs().text_color(p.muted).truncate().child(match base {
-                Some(b) => format!("Stack · {count} · on {b} · bottom first"),
-                None => format!("Stack · {count} · bottom first"),
+                Some(b) => format!("Stack · {count} · on {b}"),
+                None => format!("Stack · {count}"),
             }))
             .child(rows)
             .into_any_element()
@@ -253,13 +292,10 @@ impl Workspace {
         if own_state.is_none() {
             meta.push(Part::Plain(rec.info.author.clone()));
         }
-        // In a stack the header and the numbers say it; outside one, the line does.
+        // In a stack the header and the order say it; outside one, the line does.
         if let Some(s) = rec.info.stack.as_ref().filter(|_| !in_stack) {
             meta.push(Part::Plain(s.describe()));
         }
-        let place = rec.info.stack.as_ref().filter(|s| in_stack && s.position > 0).map(|s| s.position.to_string());
-        // Lines under the title start where the title does: after the number in a stack.
-        let indent = if place.is_some() { 24. } else { 0. };
         meta.push(state_part);
         if let Some(ci) = rec.info.own.as_ref().and_then(|o| o.ci) {
             let text = ci.describe().to_string();
@@ -287,7 +323,6 @@ impl Workspace {
         let news_color = if attention.first() == Some(&Attention::CiFailed) { p.red } else { p.fg };
         let news = (!attention.is_empty()).then(|| {
             div()
-                .pl(px(indent))
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(news_color)
@@ -307,8 +342,34 @@ impl Workspace {
                     this.request_review(&k_review, cx);
                 }))
         });
+        // Hide or bring back the PR: a quiet word on the row while the pointer is over it,
+        // and the same in the row's right-click menu.
+        let hidden = self.is_hidden(rec);
+        let hide_label = if hidden { "Unhide" } else { "Hide" };
+        let group = sid(format!("row-{key}"));
+        let k_hide = key.clone();
+        let hide = div()
+            .id(sid(format!("hide-{key}")))
+            .debug_selector({
+                let key = key.clone();
+                move || format!("hide-{key}")
+            })
+            .flex_none()
+            .text_xs()
+            .text_color(p.faint)
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .hover(|s| s.text_color(p.fg))
+            .child(hide_label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_hidden(&k_hide, !hidden, cx);
+            }));
+        let ws = cx.entity().downgrade();
+        let k_menu = key.clone();
         v_flex()
             .id(sid(format!("row-{key}")))
+            .group(group)
             .when(!in_stack, |d| d.mx_1())
             .rounded(px(4.))
             .px_2()
@@ -320,7 +381,10 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .children(place.map(|n| div().flex_none().w(px(16.)).text_xs().text_color(p.faint).child(n)))
+                    // The PR's number, quiet, so you can match it with GitHub and the terminal.
+                    .children(
+                        rec.info.number.map(|n| div().flex_none().text_xs().text_color(p.faint).child(format!("#{n}"))),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -328,11 +392,18 @@ impl Workspace {
                             .truncate()
                             .when(rec.unseen, |d| d.font_weight(FontWeight::BOLD))
                             .child(rec.info.title.clone()),
-                    ),
+                    )
+                    .child(hide),
             )
             .children(news)
-            .children(review_button.map(|b| h_flex().pl(px(indent)).child(b)))
-            .child(div().pl(px(indent)).text_xs().text_color(p.muted).truncate().child(meta_line(p, meta)))
+            .children(review_button.map(|b| h_flex().child(b)))
+            .child(div().text_xs().text_color(p.muted).truncate().child(meta_line(p, meta)))
+            .context_menu(move |menu, _, _| {
+                let (ws, key) = (ws.clone(), k_menu.clone());
+                menu.item(PopupMenuItem::new(hide_label).on_click(move |_, _, cx| {
+                    let _ = ws.update(cx, |this, cx| this.set_hidden(&key, !hidden, cx));
+                }))
+            })
     }
 }
 
@@ -348,6 +419,27 @@ fn review_state(p: &Pal, rec: &PrRecord, status: ReviewStatus) -> Part {
             open => Part::Marked(format!("{open} to look at"), p.fg, FontWeight::MEDIUM),
         },
     }
+}
+
+/// The line that folds a section of the list (Reviewed, Approved, Hidden) open or shut,
+/// with how many PRs it holds.
+fn fold_toggle(p: &Pal, id: &'static str, open: bool, label: &'static str, groups: &[Vec<PrRecord>]) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .mt_3()
+        .mx_1()
+        .px_2()
+        .py_1()
+        .gap_1()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.muted)
+        .hover(|s| s.bg(p.hover).text_color(p.fg))
+        .child(if open { "▾" } else { "▸" })
+        .child(label)
+        .child(div().text_color(p.faint).child(groups.iter().map(Vec::len).sum::<usize>().to_string()))
 }
 
 /// A heading that splits the list, like the Reviewed toggle but fixed, with an optional count.

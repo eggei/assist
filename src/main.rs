@@ -18,6 +18,7 @@ mod shell_path;
 mod shortcuts;
 mod source;
 mod store;
+mod stream;
 mod sync;
 mod ui;
 

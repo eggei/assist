@@ -82,6 +82,38 @@ impl Workspace {
             })
             .child(div().text_xs().text_color(p.muted).child(now));
 
+        let status = self.render_status_settings(p, cx);
+        let model_row = |id: &'static str, role: &'static str, label: String, what: &'static str| {
+            v_flex()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().child(role))
+                        .child(div().debug_selector(move || id.into()).font_weight(FontWeight::MEDIUM).child(label)),
+                )
+                .child(div().text_xs().text_color(p.muted).child(what))
+        };
+        let models = v_flex()
+            .gap_2()
+            .child(heading(p, "Models"))
+            .child(model_row(
+                "assist-model",
+                "Review Assist",
+                self.cfg.assist_label(),
+                "The deep review of each PR, and the questions the review session escalates to it.",
+            ))
+            .child(model_row(
+                "session-model",
+                "Review session",
+                self.cfg.fast_label(),
+                "Answers your questions about the PR and proposes actions.",
+            ))
+            .child(div().text_xs().text_color(p.muted).child(
+                "Model and effort: assist_model and assist_effort, fast_model and fast_effort in the settings \
+                 file. Effort goes from low to max; empty uses Claude Code's default.",
+            ));
+
         let show_notch = self.cfg.show_notch;
         let ws = cx.entity().downgrade();
         let notch = v_flex()
@@ -116,8 +148,88 @@ impl Workspace {
                 ),
             )
             .child(reviews)
+            .child(models)
+            .child(status)
             // The notch indicator is macOS only: elsewhere it never opens.
             .when(cfg!(target_os = "macos"), |d| d.child(notch))
             .child(self.render_shortcut_settings(p, cx))
+    }
+
+    /// How often the listed PRs' status is checked, with − and + that stop at the least
+    /// GitHub's rate limit allows for the PRs watched.
+    fn render_status_settings(&mut self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use crate::source::status::{self, BUDGET_PERCENT, describe};
+        let floor = self.status_floor();
+        let every = self.status_interval();
+        let fewer = status::step(every, floor, false);
+        let more = status::step(every, floor, true);
+        let (prs, projects) = self.status_watched();
+        let cost = self.status_cost();
+
+        let stepper = h_flex()
+            .gap_2()
+            .child(div().child("Check every"))
+            .child(
+                div().debug_selector(|| "status-fewer".into()).child(
+                    Button::new("status-fewer")
+                        .label("−")
+                        .small()
+                        .ghost()
+                        .disabled(fewer.is_none())
+                        .tooltip("Check more often")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = fewer {
+                                this.set_status_seconds(s, cx);
+                            }
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .min_w(px(64.))
+                    .text_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| "status-every".into())
+                    .child(describe(every)),
+            )
+            .child(
+                div().debug_selector(|| "status-more".into()).child(
+                    Button::new("status-more")
+                        .label("+")
+                        .small()
+                        .ghost()
+                        .disabled(more.is_none())
+                        .tooltip("Check less often")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = more {
+                                this.set_status_seconds(s, cx);
+                            }
+                        })),
+                ),
+            );
+
+        let points = if cost == 1 { "1 point".to_string() } else { format!("{cost} points") };
+        let watching = match (prs, projects) {
+            (0, _) => "No PRs to check yet.".to_string(),
+            (1, _) => format!("A check of 1 PR costs {points}."),
+            (n, 1) => format!("A check of {n} PRs costs {points}."),
+            (n, r) => format!("A check of {n} PRs in {r} projects costs {points}."),
+        };
+        let limit = format!(
+            "{watching} GitHub allows 5,000 points an hour for everything you do with gh. Checks use at most \
+             {BUDGET_PERCENT}% of that, so they run at most every {}.",
+            describe(floor)
+        );
+
+        v_flex()
+            .gap_2()
+            .child(heading(p, "PR status"))
+            .child(div().text_xs().text_color(p.muted).child(format!(
+                "How often assist checks the PRs in the list for new reviews, CI results, commits and comments. \
+                 One request covers every PR of a project. New PRs and review requests are looked for every {}.",
+                describe(self.cfg.poll_minutes.max(1) * 60)
+            )))
+            .child(stepper)
+            .child(div().text_xs().text_color(p.muted).child(limit))
     }
 }

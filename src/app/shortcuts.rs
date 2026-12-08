@@ -148,7 +148,8 @@ impl Workspace {
         self.quote_in_chat(picked.as_deref(), window, cx);
     }
 
-    /// The text selected in the PR view: in Markdown and plain text, or in a diff.
+    /// The text selected in the PR view: in Markdown and plain text (comment threads
+    /// included), or in a diff (the code above a thread's comments too).
     fn selected_text_to_quote(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         let text = gpui_kit::base::TextSelection::selected_text(window, cx);
         if !text.trim().is_empty() {
@@ -161,6 +162,8 @@ impl Workspace {
                 let prefix = format!("{key}|");
                 self.snippets.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(_, s)| s).collect()
             }
+            // The code above review comments in the Conversation's threads.
+            Tab::Overview => self.thread_snippets(key).collect(),
             _ => Vec::new(),
         };
         diffs.into_iter().map(|s| s.read(cx).selected_text(cx)).find(|t| !t.trim().is_empty())

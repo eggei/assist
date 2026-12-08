@@ -1,6 +1,6 @@
 //! Where PRs come from. `gh` when it works, plain git otherwise.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -15,6 +15,8 @@ use crate::model::{
     ReviewedStatus, SourceKind, StackPos,
 };
 use crate::{process, store};
+
+pub mod status;
 
 /// Long enough for a fetch of a big repo on a slow connection.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -784,6 +786,90 @@ pub fn diff(pr: &PrInfo, keep: bool) -> Result<String> {
     Ok(text)
 }
 
+/// What changed on a PR since a head assist walked through, for a walkthrough of the new commits.
+#[derive(Debug)]
+pub struct Delta {
+    pub since: String,
+    pub head: String,
+    /// Where the changes start: `since`, or the PR's new merge base after a rebase or force-push.
+    pub base: String,
+    /// `since` isn't an ancestor of `head`: the branch was rebased or force-pushed.
+    pub rewritten: bool,
+    /// Commits in `base..head`.
+    pub commits: usize,
+    /// Those commits' subjects and messages, oldest first.
+    pub log: String,
+    /// `git diff since head`; after a rebase, `git range-diff` of the PR's commits before
+    /// and after, which leaves out what the rebase brought in from the base branch.
+    pub diff: String,
+}
+
+/// What changed on the PR between `since` (a head assist walked through) and its head now.
+pub fn delta(pr: &PrInfo, since: &str) -> Result<Delta> {
+    let repo = &pr.repo_path;
+    let have = |sha: &str| {
+        status("git", &["cat-file", "-e", &format!("{sha}^{{commit}}")], repo).is_ok_and(|o| o.status.success())
+    };
+    // The base branch is fetched too: a rebase is told apart from the base's own commits by it.
+    {
+        let lock = repo_lock(repo);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        fetch_refs(pr)?;
+    }
+    if !have(since) {
+        bail!(
+            "the commit the last walkthrough was made for ({}) is gone from the repo, so assist can't tell what changed. Review the PR again instead.",
+            crate::model::short_sha(since)
+        );
+    }
+    delta_in(repo, &format!("origin/{}", pr.base), since, &pr.head_sha)
+}
+
+/// [`delta`] on commits the repo already has, with the base branch at `base_ref`.
+fn delta_in(repo: &Path, base_ref: &str, since: &str, head: &str) -> Result<Delta> {
+    let log = |range: &str| git(repo, &["log", "--reverse", "--no-color", "--format=--- %h %s%n%b", range]);
+    let count = |range: &str| -> Result<usize> {
+        let n = git(repo, &["rev-list", "--count", range])?;
+        n.trim().parse().map_err(|e| anyhow!("git rev-list --count said {n:?}: {e}"))
+    };
+    let diff = |from: &str| git(repo, &["diff", "--no-color", "--no-ext-diff", "-M", from, head]);
+    let delta = |base: String, rewritten, diff: String| -> Result<Delta> {
+        let range = format!("{base}..{head}");
+        Ok(Delta {
+            since: since.to_string(),
+            head: head.to_string(),
+            commits: count(&range)?,
+            log: log(&range)?,
+            base,
+            rewritten,
+            diff,
+        })
+    };
+    if status("git", &["merge-base", "--is-ancestor", since, head], repo)?.status.success() {
+        return delta(since.to_string(), false, diff(since)?);
+    }
+    // Rebased or force-pushed: compare the PR's own commits before and after, so changes
+    // that came in from the base branch don't show up as the author's.
+    let merge_base = |sha: &str| git(repo, &["merge-base", base_ref, sha]).map(|s| s.trim().to_string());
+    match (merge_base(since), merge_base(head)) {
+        (Ok(old_base), Ok(new_base)) => {
+            let old = format!("{old_base}..{since}");
+            let new = format!("{new_base}..{head}");
+            match git(repo, &["range-diff", "--no-color", &old, &new]) {
+                Ok(text) => delta(new_base, true, text),
+                Err(e) => {
+                    log::warn!("git range-diff {old} {new} failed, diffing the heads instead: {e:#}");
+                    delta(new_base, true, diff(since)?)
+                }
+            }
+        }
+        _ => {
+            let common = git(repo, &["merge-base", since, head]).map(|s| s.trim().to_string())?;
+            delta(common, true, diff(since)?)
+        }
+    }
+}
+
 /// A detached worktree at commit `sha` of the PR, for Claude to read. Made once per commit
 /// and never checked out again, so a session reading it never sees files move.
 pub fn worktree(pr: &PrInfo, sha: &str) -> Result<PathBuf> {
@@ -819,8 +905,10 @@ pub fn session_worktree(rec: &PrRecord) -> Result<PathBuf> {
 }
 
 /// A comment on the PR: in its conversation, as a review, or on a line of code.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PrComment {
+    /// GitHub's id: the number of a comment on code, the node id of the others.
+    pub id: String,
     pub author: String,
     /// "commented", "approved", "requested changes", "reviewed", or "on path:line".
     pub place: String,
@@ -828,7 +916,117 @@ pub struct PrComment {
     pub at: Option<DateTime<Utc>>,
     /// A reply in a line thread: who wrote the comment it answers, and what they said.
     pub reply_to: Option<(String, String)>,
+    /// A reply in a line thread: the id of the comment it answers.
+    pub in_reply_to: Option<String>,
+    /// A comment on code: where, and the lines it was written on.
+    pub code: Option<CodeRef>,
 }
+
+/// A comment and the replies to it, oldest first. Only comments on code have replies:
+/// GitHub's conversation comments and reviews stand alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub root: PrComment,
+    pub replies: Vec<PrComment>,
+    /// Someone marked the thread resolved on GitHub.
+    pub resolved: bool,
+}
+
+impl Thread {
+    /// Every comment in it, oldest first.
+    pub fn comments(&self) -> impl Iterator<Item = &PrComment> {
+        std::iter::once(&self.root).chain(&self.replies)
+    }
+
+    /// When someone last wrote in it.
+    pub fn last_at(&self) -> Option<DateTime<Utc>> {
+        self.comments().filter_map(|c| c.at).max()
+    }
+}
+
+/// The comments grouped into threads: each reply under the comment that started its
+/// thread, in time order. Threads come newest activity first, so a new reply brings its
+/// thread to the top. `resolved` holds the ids of the comments that start resolved threads.
+pub fn threads(comments: &[PrComment], resolved: &HashSet<String>) -> Vec<Thread> {
+    let parent: HashMap<&str, &str> = comments
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .filter_map(|c| c.in_reply_to.as_deref().map(|p| (c.id.as_str(), p)))
+        .collect();
+    let known: HashSet<&str> = comments.iter().map(|c| c.id.as_str()).filter(|id| !id.is_empty()).collect();
+    // GitHub points every reply at the thread's first comment, but follow a chain anyway.
+    // A reply whose comment is gone (deleted, or empty) starts a thread of its own.
+    let root_of = |c: &PrComment| -> String {
+        let mut id = c.id.as_str();
+        for _ in 0..comments.len() {
+            match parent.get(id) {
+                Some(p) if known.contains(p) && *p != id => id = p,
+                _ => break,
+            }
+        }
+        id.to_string()
+    };
+    let mut out: Vec<Thread> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let roots = comments.iter().filter(|c| c.id.is_empty() || root_of(c) == c.id);
+    for c in roots {
+        if !c.id.is_empty() {
+            at.insert(c.id.clone(), out.len());
+        }
+        out.push(Thread { root: c.clone(), replies: Vec::new(), resolved: resolved.contains(&c.id) });
+    }
+    for c in comments.iter().filter(|c| !c.id.is_empty()) {
+        let root = root_of(c);
+        if root != c.id
+            && let Some(&i) = at.get(&root)
+        {
+            out[i].replies.push(c.clone());
+        }
+    }
+    for t in &mut out {
+        t.replies.sort_by_key(|c| c.at);
+    }
+    out.sort_by_key(|t| std::cmp::Reverse(t.last_at()));
+    out
+}
+
+/// The code a review comment is attached to, as GitHub keeps it with the comment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodeRef {
+    pub path: String,
+    /// The lines it's on, first and last (the same for one line); 0 for a comment on the
+    /// whole file. The current lines, or the ones it was written on when it's outdated.
+    pub start: usize,
+    pub end: usize,
+    /// The code has changed since, so the comment no longer sits on the PR's diff.
+    pub outdated: bool,
+    /// GitHub's `diff_hunk`: the hunk up to and including the commented line.
+    pub hunk: String,
+}
+
+impl CodeRef {
+    /// "path:12", "path:3-5", or the path alone for a comment on the whole file.
+    pub fn place(&self) -> String {
+        match (self.start, self.end) {
+            (0, _) => self.path.clone(),
+            (s, e) if s == e => format!("{}:{s}", self.path),
+            (s, e) => format!("{}:{s}-{e}", self.path),
+        }
+    }
+
+    /// The diff lines to show above the comment, as GitHub does: the commented lines, and
+    /// for one line the three before it too.
+    pub fn snippet(&self) -> Vec<crate::diff::DLine> {
+        if self.start == 0 {
+            return Vec::new();
+        }
+        let span = self.end.saturating_sub(self.start) + 1;
+        crate::diff::hunk_tail(&self.hunk, span.clamp(4, SNIPPET_MAX))
+    }
+}
+
+/// The most code lines shown above one comment.
+const SNIPPET_MAX: usize = 20;
 
 /// What GitHub says about a PR beyond the list: everyone's comments, oldest first, and
 /// where reviews stand.
@@ -837,6 +1035,15 @@ pub struct Conversation {
     pub comments: Vec<PrComment>,
     pub my_review: Option<MyReview>,
     pub review_decision: Option<String>,
+    /// The ids of the comments that start resolved threads.
+    pub resolved: HashSet<String>,
+}
+
+impl Conversation {
+    /// The comments as threads, newest activity first (see [`threads`]).
+    pub fn threads(&self) -> Vec<Thread> {
+        threads(&self.comments, &self.resolved)
+    }
 }
 
 #[derive(Deserialize)]
@@ -855,6 +1062,8 @@ struct GhThread {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GhNote {
+    #[serde(default, deserialize_with = "lenient")]
+    id: String,
     author: Option<GhAuthor>,
     #[serde(default, deserialize_with = "lenient")]
     body: String,
@@ -878,11 +1087,44 @@ struct GhInline {
     path: String,
     line: Option<u64>,
     original_line: Option<u64>,
+    #[serde(default)]
+    start_line: Option<u64>,
+    #[serde(default)]
+    original_start_line: Option<u64>,
+    /// "line", or "file" for a comment on the whole file.
+    #[serde(default, deserialize_with = "lenient")]
+    subject_type: String,
+    #[serde(default, deserialize_with = "lenient")]
+    diff_hunk: String,
     created_at: Option<DateTime<Utc>>,
 }
 
-/// The PR's comments, reviews and inline comments, and your review. Empty for branch-based PRs.
+impl GhInline {
+    /// Where it sits. GitHub drops `line` once the code it was on has changed (outdated);
+    /// the lines it was written on stay in `original_line`.
+    fn code(&self) -> CodeRef {
+        let outdated = self.subject_type != "file" && self.line.is_none();
+        let (start, end) = if self.subject_type == "file" {
+            (None, None)
+        } else if outdated {
+            (self.original_start_line, self.original_line)
+        } else {
+            (self.start_line, self.line)
+        };
+        let end = end.unwrap_or(0) as usize;
+        let start = start.map_or(end, |s| s as usize).min(end);
+        CodeRef { path: self.path.clone(), start, end, outdated, hunk: self.diff_hunk.clone() }
+    }
+}
+
+/// The PR's comments, reviews and inline comments, which threads are resolved, and your
+/// review. Empty for branch-based PRs.
 pub fn conversation(pr: &PrInfo) -> Result<Conversation> {
+    load_conversation(pr, true)
+}
+
+/// `with_resolved`: also ask which threads are resolved (one more call).
+fn load_conversation(pr: &PrInfo, with_resolved: bool) -> Result<Conversation> {
     let Some(n) = pr.number.filter(|_| pr.source == SourceKind::Gh) else { return Ok(Conversation::default()) };
     let n = n.to_string();
     let fields = "comments,reviews,latestReviews,reviewDecision";
@@ -894,11 +1136,45 @@ pub fn conversation(pr: &PrInfo) -> Result<Conversation> {
     )?;
     let inline: Vec<Vec<GhInline>> = serde_json::from_str(&inline_json)?;
     let me = viewer();
+    // Which threads are resolved is nice to have: without it, every thread shows open.
+    let resolved = match with_resolved.then(|| resolved_threads(pr, &n)) {
+        Some(Ok(ids)) => ids,
+        Some(Err(e)) => {
+            log::warn!("reading which threads of {} are resolved: {e:#}", pr.label());
+            HashSet::new()
+        }
+        None => HashSet::new(),
+    };
     Ok(Conversation {
         my_review: my_review(&thread.latest_reviews, me.as_deref()),
         review_decision: thread.review_decision.clone().filter(|s| !s.is_empty()),
         comments: merge_comments(thread, inline.into_iter().flatten().collect()),
+        resolved,
     })
+}
+
+/// The ids of the comments that start the PR's resolved review threads. The REST API
+/// doesn't say, so this is one GraphQL call for the first 100 threads.
+fn resolved_threads(pr: &PrInfo, number: &str) -> Result<HashSet<String>> {
+    let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { \
+                 pullRequest(number: $n) { reviewThreads(first: 100) { nodes { isResolved \
+                 comments(first: 1) { nodes { databaseId } } } } } } }";
+    let n = format!("n={number}");
+    let q = format!("query={query}");
+    let args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", &n, "-f", &q];
+    let answer: serde_json::Value = serde_json::from_str(&run("gh", &args, &pr.repo_path)?)?;
+    Ok(resolved_ids(&answer))
+}
+
+fn resolved_ids(answer: &serde_json::Value) -> HashSet<String> {
+    let nodes = answer.pointer("/data/repository/pullRequest/reviewThreads/nodes").and_then(|n| n.as_array());
+    nodes
+        .into_iter()
+        .flatten()
+        .filter(|t| t["isResolved"] == true)
+        .filter_map(|t| t.pointer("/comments/nodes/0/databaseId").and_then(|id| id.as_u64()))
+        .map(|id| id.to_string())
+        .collect()
 }
 
 fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
@@ -907,11 +1183,12 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
     for c in thread.comments {
         if !c.body.trim().is_empty() {
             out.push(PrComment {
+                id: c.id,
                 author: login(&c.author),
                 place: "commented".into(),
                 body: c.body.trim().into(),
                 at: c.created_at,
-                reply_to: None,
+                ..Default::default()
             });
         }
     }
@@ -925,11 +1202,12 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
         // A review without text says something only when it approves or asks for changes.
         if !r.body.trim().is_empty() || matches!(r.state.as_str(), "APPROVED" | "CHANGES_REQUESTED") {
             out.push(PrComment {
+                id: r.id,
                 author: login(&r.author),
                 place: place.into(),
                 body: r.body.trim().into(),
                 at: r.created_at,
-                reply_to: None,
+                ..Default::default()
             });
         }
     }
@@ -937,23 +1215,82 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
         inline.iter().map(|c| (c.id, (login(&c.user), c.body.trim().to_string()))).collect();
     for c in &inline {
         if !c.body.trim().is_empty() {
-            let line = c.line.or(c.original_line).map(|l| format!(":{l}")).unwrap_or_default();
-            out.push(PrComment {
-                author: login(&c.user),
-                place: format!("on {}{line}", c.path),
-                body: c.body.trim().into(),
-                at: c.created_at,
-                reply_to: c.in_reply_to_id.and_then(|id| by_id.get(&id).cloned()),
-            });
+            out.push(c.comment(c.in_reply_to_id.and_then(|id| by_id.get(&id).cloned())));
         }
     }
     out.sort_by_key(|c| c.at);
     out
 }
 
+impl GhInline {
+    /// As assist shows it; `reply_to` is who wrote the comment it answers, and what.
+    fn comment(&self, reply_to: Option<(String, String)>) -> PrComment {
+        let code = self.code();
+        PrComment {
+            id: self.id.to_string(),
+            author: self.user.as_ref().map(|a| a.login.clone()).unwrap_or_else(|| "ghost".into()),
+            place: format!("on {}", code.place()),
+            body: self.body.trim().into(),
+            at: self.created_at,
+            reply_to,
+            in_reply_to: self.in_reply_to_id.map(|id| id.to_string()),
+            code: Some(code),
+        }
+    }
+}
+
+/// Posts `body` as a reply in the review thread on code that `thread` starts. Returns the
+/// reply as GitHub stored it.
+pub fn reply_in_thread(pr: &PrInfo, thread: &PrComment, body: &str) -> Result<PrComment> {
+    let Some(n) = pr.number else { bail!("this PR comes from a branch, not GitHub, so there is nowhere to reply") };
+    let id: u64 = thread.id.parse().map_err(|_| anyhow!("this comment isn't in a thread on code"))?;
+    let path = format!("repos/{{owner}}/{{repo}}/pulls/{n}/comments/{id}/replies");
+    let field = format!("body={body}");
+    let out = run("gh", &["api", "-X", "POST", &path, "-f", &field], &pr.repo_path)?;
+    let posted: GhInline = serde_json::from_str(&out)?;
+    Ok(posted.comment(Some((thread.author.clone(), thread.body.clone()))))
+}
+
+/// Posts `body` on the PR's conversation, quoting `answers` above it: GitHub has no
+/// replies there. Returns the comment as GitHub stored it.
+pub fn reply_in_conversation(pr: &PrInfo, answers: &PrComment, body: &str) -> Result<PrComment> {
+    let Some(n) = pr.number else { bail!("this PR comes from a branch, not GitHub, so there is nowhere to reply") };
+    let text = quote_reply(&answers.body, body);
+    let field = format!("body={text}");
+    let path = format!("repos/{{owner}}/{{repo}}/issues/{n}/comments");
+    let out = run("gh", &["api", "-X", "POST", &path, "-f", &field], &pr.repo_path)?;
+    let posted: GhIssueComment = serde_json::from_str(&out)?;
+    Ok(PrComment {
+        id: posted.node_id,
+        author: posted.user.map(|u| u.login).unwrap_or_else(|| "ghost".into()),
+        place: "commented".into(),
+        body: posted.body.trim().into(),
+        at: posted.created_at,
+        ..Default::default()
+    })
+}
+
+/// A comment on the conversation as the REST API gives it back.
+#[derive(Deserialize)]
+struct GhIssueComment {
+    #[serde(default)]
+    node_id: String,
+    user: Option<GhAuthor>,
+    #[serde(default)]
+    body: String,
+    created_at: Option<DateTime<Utc>>,
+}
+
+/// A reply that quotes what it answers, as GitHub's "Quote reply" writes it.
+pub fn quote_reply(answers: &str, reply: &str) -> String {
+    let quoted: Vec<String> =
+        answers.trim().lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {l}") }).collect();
+    format!("{}\n\n{}", quoted.join("\n"), reply.trim())
+}
+
 /// What the PR's author wrote besides the description, for Review Assist.
 pub fn author_comments(pr: &PrInfo) -> Result<Vec<PrComment>> {
-    Ok(by_author(&pr.author, conversation(pr)?.comments))
+    Ok(by_author(&pr.author, load_conversation(pr, false)?.comments))
 }
 
 fn by_author(author: &str, comments: Vec<PrComment>) -> Vec<PrComment> {
@@ -1039,6 +1376,66 @@ pub fn submit_review(
 mod tests {
     use super::*;
 
+    /// A repo in a temp folder, and a way to commit a file change to it.
+    fn scratch_repo() -> (PathBuf, impl Fn(&str, &str) -> String) {
+        let dir = std::env::temp_dir().join(format!("assist-delta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        let repo = dir.clone();
+        let commit = move |file: &str, msg: &str| {
+            std::fs::write(repo.join(file), format!("{msg}\n")).unwrap();
+            git(&repo, &["add", "."]).unwrap();
+            let id = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+            git(&repo, &[&id[..], &["commit", "-qm", msg]].concat()).unwrap();
+            git(&repo, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+        };
+        (dir, commit)
+    }
+
+    #[test]
+    fn new_commits_on_top_of_the_reviewed_head_are_diffed_from_it() {
+        let (dir, commit) = scratch_repo();
+        commit("base.txt", "base");
+        git(&dir, &["checkout", "-qb", "feature"]).unwrap();
+        commit("a.txt", "first change");
+        let reviewed = commit("b.txt", "second change");
+        commit("c.txt", "fix the review comments");
+        let head = commit("d.txt", "and one more");
+
+        let d = delta_in(&dir, "main", &reviewed, &head).unwrap();
+        assert!(!d.rewritten);
+        assert_eq!((d.base.as_str(), d.commits), (reviewed.as_str(), 2));
+        assert!(d.log.contains("fix the review comments") && d.log.contains("and one more"));
+        assert!(d.log.find("fix the review").unwrap() < d.log.find("one more").unwrap(), "oldest first");
+        assert!(d.diff.contains("c.txt") && d.diff.contains("d.txt"));
+        assert!(!d.diff.contains("b.txt"), "only what changed since the reviewed head");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_rebase_compares_the_prs_commits_before_and_after() {
+        let (dir, commit) = scratch_repo();
+        commit("base.txt", "base");
+        git(&dir, &["checkout", "-qb", "feature"]).unwrap();
+        commit("a.txt", "first change");
+        let reviewed = commit("b.txt", "second change");
+        // The base branch moves on, and the PR is rebased onto it with one more commit.
+        git(&dir, &["checkout", "-q", "main"]).unwrap();
+        let main = commit("upstream.txt", "someone else's work");
+        git(&dir, &["checkout", "-q", "-B", "feature", &main]).unwrap();
+        commit("a.txt", "first change");
+        commit("b.txt", "second change");
+        let head = commit("c.txt", "new after the rebase");
+
+        let d = delta_in(&dir, "main", &reviewed, &head).unwrap();
+        assert!(d.rewritten);
+        assert_eq!((d.base.as_str(), d.commits), (main.as_str(), 3));
+        assert!(d.diff.contains("new after the rebase"), "range-diff names the new commit: {}", d.diff);
+        assert!(!d.diff.contains("upstream.txt"), "the base branch's changes aren't the author's");
+        assert!(!d.log.contains("someone else's work"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn githubs_stacks_place_their_open_prs_bottom_to_top() {
         let json = r#"[
@@ -1086,6 +1483,7 @@ mod tests {
             lines: LineRef { path: "src/a.rs".into(), start, end, modified, code: String::new() },
             body: format!("about {id}"),
             head_sha: "abc".into(),
+            item: None,
         };
         let v = review_payload(
             "abc",
@@ -1224,6 +1622,99 @@ mod tests {
         let all = merge_comments(thread, inline);
         assert_eq!(all[0].reply_to, None);
         assert_eq!(all[1].reply_to, Some(("me".to_string(), "Why a lock here?".to_string())));
+    }
+
+    #[test]
+    fn a_comment_on_code_keeps_its_lines_and_code() {
+        let inline: Vec<GhInline> = serde_json::from_str(
+            r#"[{"id": 1, "path": "a.rs", "line": 12, "original_line": 9, "start_line": 10, "original_start_line": 7,
+                 "subject_type": "line", "diff_hunk": "@@ -1,2 +1,12 @@\n a\n+b\n+c\n+d\n+e\n+f"},
+                {"id": 2, "path": "a.rs", "line": null, "original_line": 9, "start_line": null,
+                 "subject_type": "line", "diff_hunk": "@@ -9,1 +9,1 @@\n-x\n+y"},
+                {"id": 3, "path": "b.rs", "line": null, "original_line": null, "subject_type": "file", "diff_hunk": ""}]"#,
+        )
+        .unwrap();
+        let codes: Vec<CodeRef> = inline.iter().map(GhInline::code).collect();
+        assert_eq!((codes[0].place(), codes[0].outdated), ("a.rs:10-12".to_string(), false));
+        assert_eq!(codes[0].snippet().len(), 4, "the three commented lines, and at least four");
+        assert_eq!(
+            (codes[1].place(), codes[1].outdated),
+            ("a.rs:9".to_string(), true),
+            "outdated: the lines it was on"
+        );
+        assert_eq!(codes[1].snippet().len(), 2, "the whole hunk when it's short");
+        assert_eq!((codes[2].place(), codes[2].outdated), ("b.rs".to_string(), false), "on the whole file");
+        assert!(codes[2].snippet().is_empty());
+    }
+
+    #[test]
+    fn replies_group_under_the_comment_that_started_their_thread() {
+        let thread: GhThread = serde_json::from_str(
+            r#"{"comments": [{"id": "IC_1", "author": {"login": "bob"}, "body": "LGTM overall", "createdAt": "2026-12-01T09:00:00Z"}],
+                "reviews": []}"#,
+        )
+        .unwrap();
+        let inline: Vec<GhInline> = serde_json::from_str(
+            r#"[{"id": 1, "user": {"login": "me"}, "body": "Why a lock here?", "path": "a.rs", "line": 3, "created_at": "2026-12-01T10:00:00Z"},
+                {"id": 5, "user": {"login": "ann"}, "body": "Typo", "path": "b.rs", "line": 9, "created_at": "2026-12-01T10:30:00Z"},
+                {"id": 2, "in_reply_to_id": 1, "user": {"login": "ann"}, "body": "Two writers.", "path": "a.rs", "line": 3, "created_at": "2026-12-01T11:00:00Z"},
+                {"id": 4, "in_reply_to_id": 2, "user": {"login": "ann"}, "body": "Also the cache.", "path": "a.rs", "line": 3, "created_at": "2026-12-01T13:00:00Z"},
+                {"id": 3, "in_reply_to_id": 1, "user": {"login": "me"}, "body": "Got it.", "path": "a.rs", "line": 3, "created_at": "2026-12-01T12:00:00Z"},
+                {"id": 7, "in_reply_to_id": 6, "user": {"login": "cy"}, "body": "Answering a deleted comment", "path": "c.rs", "line": 1, "created_at": "2026-12-01T08:00:00Z"}]"#,
+        )
+        .unwrap();
+        let all = merge_comments(thread, inline);
+        let resolved = HashSet::from(["5".to_string()]);
+        let threads = threads(&all, &resolved);
+        let shape: Vec<(&str, Vec<&str>, bool)> = threads
+            .iter()
+            .map(|t| (t.root.id.as_str(), t.replies.iter().map(|r| r.id.as_str()).collect(), t.resolved))
+            .collect();
+        // Newest activity first; replies oldest first, a reply to a reply under the same root.
+        assert_eq!(
+            shape,
+            vec![("1", vec!["2", "3", "4"], false), ("5", vec![], true), ("IC_1", vec![], false), ("7", vec![], false),]
+        );
+        assert_eq!(threads[0].last_at().unwrap().to_rfc3339(), "2026-12-01T13:00:00+00:00");
+        assert_eq!(threads[0].comments().count(), 4);
+    }
+
+    #[test]
+    fn a_reply_on_the_conversation_quotes_what_it_answers() {
+        assert_eq!(
+            quote_reply("Run the migration first.\n\nThen deploy.\n", " Done. "),
+            "> Run the migration first.\n>\n> Then deploy.\n\nDone."
+        );
+    }
+
+    #[test]
+    fn a_reply_posted_in_a_thread_joins_it() {
+        // What GitHub sends back for a reply.
+        let posted: GhInline = serde_json::from_str(
+            r#"{"id": 9, "in_reply_to_id": 1, "user": {"login": "me"}, "body": "Fixed in abc123.", "path": "a.rs",
+                "line": 3, "original_line": 3, "subject_type": "line", "diff_hunk": "@@ -1 +1 @@\n-a\n+b",
+                "created_at": "2026-12-02T10:00:00Z"}"#,
+        )
+        .unwrap();
+        let root = PrComment { id: "1".into(), author: "ann".into(), body: "Why?".into(), ..Default::default() };
+        let reply = posted.comment(Some(("ann".into(), "Why?".into())));
+        assert_eq!(reply.in_reply_to.as_deref(), Some("1"));
+        let t = threads(&[root, reply], &HashSet::new());
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].replies[0].body, "Fixed in abc123.");
+    }
+
+    #[test]
+    fn reads_which_threads_are_resolved() {
+        let answer: serde_json::Value = serde_json::from_str(
+            r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+                {"isResolved": true, "comments": {"nodes": [{"databaseId": 11}]}},
+                {"isResolved": false, "comments": {"nodes": [{"databaseId": 12}]}},
+                {"isResolved": true, "comments": {"nodes": []}}]}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(resolved_ids(&answer), HashSet::from(["11".to_string()]));
+        assert!(resolved_ids(&serde_json::json!({"data": null})).is_empty());
     }
 
     #[test]

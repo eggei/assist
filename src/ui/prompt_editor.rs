@@ -31,12 +31,13 @@ impl Workspace {
 
         // Left: the prompts as a tree, one group per Claude session.
         let mut list = v_flex().w(px(250.)).flex_none().h_full().py_2().gap_0p5().border_r_1().border_color(p.border);
-        let groups = [
-            (prompts::REVIEW, "Review", self.cfg.assist_model.clone()),
-            (prompts::SESSION_SYSTEM, "Questions", self.cfg.fast_label()),
-            (prompts::FIX_CI, "Your PRs", format!("{} · {}", crate::app::FIX_MODEL, crate::app::FIX_EFFORT)),
+        let fix = format!("{} · {}", crate::app::FIX_MODEL, crate::app::FIX_EFFORT);
+        let groups: [(&[&str], _, _); 3] = [
+            (&[prompts::REVIEW], "Review", self.cfg.assist_label()),
+            (&[prompts::SESSION_SYSTEM], "Questions", self.cfg.fast_label()),
+            (&[prompts::FIX_CI, prompts::FIX_COMMENT], "Your PRs", fix),
         ];
-        for (n, (root, label, model)) in groups.into_iter().enumerate() {
+        for (n, (roots, label, model)) in groups.into_iter().enumerate() {
             list = list.child(
                 h_flex()
                     .px_3()
@@ -48,7 +49,9 @@ impl Workspace {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} · {label}", n + 1)))
                     .child(model),
             );
-            let members = prompts::DEFS.iter().filter(|d| d.key == root || d.parent == Some(root));
+            let members = roots
+                .iter()
+                .flat_map(|&root| prompts::DEFS.iter().filter(move |d| d.key == root || d.parent == Some(root)));
             for d in members {
                 let child = d.parent.is_some();
                 let active = d.key == key;

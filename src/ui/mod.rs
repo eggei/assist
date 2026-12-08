@@ -17,6 +17,7 @@ mod settings;
 mod shortcuts;
 mod sidebar;
 mod theme;
+mod threads;
 
 use std::path::PathBuf;
 

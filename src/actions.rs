@@ -4,8 +4,11 @@
 //! `session_notes`.
 
 use crate::diff::{self, FilePatch};
+use chrono::{DateTime, Utc};
+
 use crate::model::{
-    ActionKind, ActionStatus, DraftComment, ItemStatus, LineRef, MyReview, PrAction, PrRecord, SourceKind,
+    ActionKind, ActionStatus, DraftComment, ItemStatus, LineRef, MyReview, PrAction, PrRecord, ReviewedStatus,
+    SourceKind,
 };
 
 /// What a line comment is checked against before it goes in the draft review.
@@ -35,11 +38,7 @@ pub fn apply_local(rec: &mut PrRecord, id: &str, by_user: bool, target: CommentT
                 ActionKind::DismissItem => ItemStatus::Dismissed,
                 _ => ItemStatus::Open,
             };
-            match rec
-                .review
-                .as_mut()
-                .and_then(|rv| rv.walkthrough.iter_mut().find(|i| i.id.eq_ignore_ascii_case(act.item_id.trim())))
-            {
+            match rec.item_mut(&act.item_id) {
                 Some(it) => {
                     it.status = status;
                     Ok(())
@@ -139,6 +138,7 @@ fn draft_comment(rec: &PrRecord, act: &PrAction, target: CommentTarget) -> Resul
         lines: LineRef { code, ..lines },
         body: body.to_string(),
         head_sha: rec.info.head_sha.clone(),
+        item: act.from_item.clone(),
     })
 }
 
@@ -177,6 +177,31 @@ pub fn finish_remote(rec: &mut PrRecord, id: &str, result: Result<(), String>) {
     }
 }
 
+/// What GitHub will say once your review (`review`) or plain comment (None) is in, shown
+/// right away so the list and the notch move before the status check that follows confirms
+/// it. A review answers the request for it, and someone else's PR you reviewed is followed
+/// from then on; a plain comment only counts as your latest word on a PR you already reviewed.
+pub fn spoke(rec: &mut PrRecord, review: Option<MyReview>, now: DateTime<Utc>) {
+    if let Some(r) = review {
+        // A comment-only review doesn't replace an approval or a request for changes.
+        if r != MyReview::Commented || rec.info.my_review.is_none() {
+            rec.info.my_review = Some(r);
+        }
+        rec.info.review_requested = false;
+    }
+    if rec.info.own.is_some() {
+        return;
+    }
+    match &mut rec.info.reviewed {
+        Some(reviewed) => reviewed.mine_at = Some(now),
+        None if review.is_some() => {
+            rec.info.reviewed = Some(ReviewedStatus { mine_at: Some(now), last_comment_at: None });
+            rec.kept = true;
+        }
+        None => {}
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -205,7 +230,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn reviewed() -> PrRecord {
+    pub fn reviewed() -> PrRecord {
         let mut rec = PrRecord::new(info(1));
         rec.review = Some(Review {
             head_sha: "a".repeat(40),
@@ -317,6 +342,13 @@ pub(crate) mod tests {
         let c = &rec.draft.comments[1];
         assert_eq!((c.lines.path.as_str(), c.lines.modified, c.lines.code.as_str()), ("src/a.rs", false, "    old();"));
         assert_eq!(rec.actions[1].describe(), "Line comment on src/a.rs:11 (old version): Why drop this?");
+        assert_eq!(c.item, None, "asked from the chat, so no item shows it");
+
+        // Asked from a walkthrough item's Ask box: that item shows it.
+        let mut act = line_comment("src/a.rs", 12, 12, true, "From W1");
+        act.from_item = Some("w1".into());
+        apply_comment(&mut rec, act, false);
+        assert_eq!(rec.draft.comments[2].item.as_deref(), Some("w1"));
     }
 
     #[test]
@@ -380,5 +412,43 @@ pub(crate) mod tests {
         let mut act = PrAction::new(ActionKind::Comment, "x".into(), String::new());
         default_anchor(&mut act, Some(&asked));
         assert_eq!(act.lines, None, "only line comments have a place");
+    }
+
+    #[test]
+    fn a_review_shows_at_once_and_answers_the_request() {
+        let now = Utc::now();
+        let mut rec = PrRecord::new(PrInfo { review_requested: true, ..info(1) });
+        assert!(!rec.is_quiet_reviewed());
+        spoke(&mut rec, Some(MyReview::Approved), now);
+        assert_eq!(rec.info.my_review, Some(MyReview::Approved));
+        assert!(!rec.info.review_requested && rec.kept);
+        assert_eq!(rec.info.reviewed.as_ref().and_then(|r| r.mine_at), Some(now));
+        assert!(rec.is_quiet_reviewed(), "it leaves the PRs waiting for you, and the notch's count");
+
+        // A comment-only review after it doesn't take the approval back.
+        spoke(&mut rec, Some(MyReview::Commented), now);
+        assert_eq!(rec.info.my_review, Some(MyReview::Approved));
+    }
+
+    #[test]
+    fn a_plain_comment_only_counts_on_a_pr_you_reviewed() {
+        let earlier = Utc::now() - chrono::Duration::hours(1);
+        let now = Utc::now();
+        let mut rec = PrRecord::new(PrInfo { review_requested: true, ..info(1) });
+        spoke(&mut rec, None, now);
+        assert!(rec.info.review_requested && rec.info.reviewed.is_none() && rec.info.my_review.is_none());
+
+        let reviewed = Some(ReviewedStatus { mine_at: Some(earlier), last_comment_at: Some(earlier) });
+        let mut rec = PrRecord::new(PrInfo { reviewed, ..info(2) });
+        spoke(&mut rec, None, now);
+        assert_eq!(rec.info.reviewed.unwrap().mine_at, Some(now));
+    }
+
+    #[test]
+    fn your_own_pr_is_not_followed_as_one_you_reviewed() {
+        let mut rec = PrRecord::new(PrInfo { own: Some(Default::default()), ..info(1) });
+        spoke(&mut rec, Some(MyReview::Commented), Utc::now());
+        assert!(rec.info.reviewed.is_none());
+        assert_eq!(rec.info.my_review, Some(MyReview::Commented));
     }
 }
