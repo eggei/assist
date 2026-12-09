@@ -282,8 +282,7 @@ impl Notch {
     }
 
     /// Moves the window onto the notch, sized for the peek when it's open, and shows it, or
-    /// hides it, when that changed. AppKit runs after this update, so gpui hears about the
-    /// new size.
+    /// hides it, when that changed.
     fn place(&mut self, cx: &mut Context<Self>) {
         let Some(ns) = self.window.clone() else { return };
         let Some(screen) = mac::screen_top() else { return };
@@ -303,7 +302,11 @@ impl Notch {
         }
         self.placed = Some(target);
         cx.notify();
-        cx.defer(move |_| mac::apply(&ns, frame, show));
+        // AppKit tells gpui the new size while it resizes, and gpui drops that news when it
+        // comes during one of its updates (this one, or a deferred call): the window would
+        // keep drawing at its old size, the pill off to the left and the peek cut off. A task
+        // runs after the update.
+        cx.spawn(async move |_, _| mac::apply(&ns, frame, show)).detach();
     }
 
     /// The pointer came or went: the peek follows after a moment.
@@ -490,12 +493,14 @@ fn dim() -> Hsla {
 
 #[cfg(target_os = "macos")]
 impl Render for Notch {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::app::ListMode;
         let peek = Peek::read(self.workspace.read(cx));
         let gap = self.placed.map_or(0., |p| p.gap);
         let pill_h = self.placed.map_or(FALLBACK_HEIGHT, |p| p.pill_h);
-        let open = self.placed.is_some_and(|p| p.open);
+        // Drawn for the size the window has, not the one asked of AppKit, which lands a
+        // moment later: no black block while the peek shrinks back into the pill.
+        let open = window.viewport_size().height > px(pill_h as f32 + 1.);
         let pill = h_flex()
             .flex_none()
             .h(px(pill_h as f32))
