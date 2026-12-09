@@ -204,17 +204,24 @@ impl Workspace {
         )
     }
 
-    fn render_status_bar(&self, p: &Pal, _cx: &mut Context<Self>) -> impl IntoElement {
+    /// When the PRs were last checked and how often, or that a check runs now. The status
+    /// bar and the notch both say it.
+    pub fn refresh_text(&self) -> String {
         // With gh, the listed PRs are checked every `status_seconds` (the setting in
         // Settings); the slower poll only looks for new PRs. Without gh there is only the poll.
+        let (last, every) = if self.cfg.use_gh && self.gh_ok {
+            (self.last_poll.max(self.last_status_check), self.status_interval())
+        } else {
+            (self.last_poll, self.cfg.poll_minutes.max(1) * 60)
+        };
+        refresh_label(self.polling, last, every)
+    }
+
+    fn render_status_bar(&self, p: &Pal, _cx: &mut Context<Self>) -> impl IntoElement {
         let describe = crate::source::status::describe;
         let poll_secs = self.cfg.poll_minutes.max(1) * 60;
         let with_gh = self.cfg.use_gh && self.gh_ok;
-        let (last, every) = if with_gh {
-            (self.last_poll.max(self.last_status_check), self.status_interval())
-        } else {
-            (self.last_poll, poll_secs)
-        };
+        let every = if with_gh { self.status_interval() } else { poll_secs };
         let detail = if with_gh {
             format!(
                 "The listed PRs are checked every {} (Settings, PR status). New PRs and review requests are \
@@ -226,9 +233,9 @@ impl Workspace {
             format!("Branches are checked every {}.", describe(poll_secs))
         };
         let poll =
-            div().id("refresh-status").flex_none().child(refresh_label(self.polling, last, every)).tooltip(
-                move |window, cx| gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx),
-            );
+            div().id("refresh-status").flex_none().child(self.refresh_text()).tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+            });
         h_flex()
             .h(px(24.))
             .px_3()
