@@ -233,14 +233,14 @@ pub enum ListMode {
     Other,
 }
 
-/// The PRs the notch counts, and lists when you hover it, in list order.
+/// The two numbers the notch shows.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Debug, Default)]
-pub struct NotchPrs<'a> {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NotchCounts {
     /// Other people's PRs that wait for your review, or have news since you reviewed them.
-    pub to_review: Vec<&'a PrRecord>,
+    pub to_review: usize,
     /// Your own open PRs.
-    pub mine: Vec<&'a PrRecord>,
+    pub mine: usize,
 }
 
 impl ListMode {
@@ -717,34 +717,19 @@ impl Workspace {
         rec.info.review_requested || rec.info.reviewed.is_some()
     }
 
-    /// What the notch shows, across every project: PRs waiting for your review (picked the
-    /// way "Asks you" counts them) and your own open PRs. Hidden PRs aren't in it.
+    /// What the notch shows, across every project: PRs waiting for your review (counted the
+    /// way "Asks you" counts them) and your own open PRs. Hidden PRs don't count.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn notch_prs(&self) -> NotchPrs<'_> {
-        let mut prs = NotchPrs::default();
+    pub fn notch_counts(&self) -> NotchCounts {
+        let mut counts = NotchCounts::default();
         for r in self.prs.values().filter(|r| !r.closed && !self.is_hidden(r)) {
             if Self::is_mine(r) {
-                prs.mine.push(r);
+                counts.mine += 1;
             } else if Self::is_asking(r) && !r.is_quiet_reviewed() {
-                prs.to_review.push(r);
+                counts.to_review += 1;
             }
         }
-        prs
-    }
-
-    /// Opens a PR picked in the notch: its list, and the PR in view, even if the sidebar
-    /// shows only another project.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn show_from_notch(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(rec) = self.rec(key) else { return };
-        let mode = if Self::is_mine(rec) { ListMode::Mine } else { ListMode::Asks };
-        if !self.in_active_repo(rec) {
-            self.set_active_repo(None, cx);
-        }
-        self.set_list_mode(mode, cx);
-        self.picked.clear();
-        self.select(key.to_string(), cx);
-        cx.notify();
+        counts
     }
 
     /// Turns the notch indicator on or off.
@@ -1301,27 +1286,8 @@ mod list_tests {
         assert_eq!(shown(&ws, cx, ListMode::Mine), vec![91]);
         assert_eq!(shown(&ws, cx, ListMode::Other), vec![92]);
         // The notch counts the request, not the PR you reviewed with nothing new, nor Other.
-        let notch = ws.read_with(cx, |ws, _| {
-            let prs = ws.notch_prs();
-            let nums = |v: &[&PrRecord]| v.iter().map(|r| r.info.number.unwrap()).collect::<Vec<_>>();
-            (nums(&prs.to_review), nums(&prs.mine))
-        });
-        assert_eq!(notch, (vec![90], vec![91]));
-
-        // Picking your PR in the notch opens Mine with it in view, whatever the sidebar showed.
-        let mine_key = mine.info.key();
-        cx.update(|_, cx| {
-            ws.update(cx, |ws, cx| {
-                ws.diff_loading.insert(mine_key.clone());
-                ws.cfg.active_repo = Some("/elsewhere".into());
-                ws.show_from_notch(&mine_key, cx);
-            })
-        });
-        ws.read_with(cx, |ws, _| {
-            assert_eq!((ws.list_mode, ws.selected.as_deref()), (ListMode::Mine, Some(mine_key.as_str())));
-            assert_eq!(ws.cfg.active_repo, None, "the project filter no longer hides it");
-        });
-        cx.update(|_, cx| ws.update(cx, |ws, _| ws.list_mode = ListMode::Other));
+        let counts = ws.read_with(cx, |ws, _| ws.notch_counts());
+        assert_eq!(counts, super::NotchCounts { to_review: 1, mine: 1 });
 
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.select(other_key.clone(), cx)));
         assert!(!ws.read_with(cx, |ws, _| ws.rec(&other_key).unwrap().kept), "opening it keeps nothing");
@@ -1387,7 +1353,7 @@ mod list_tests {
             ws.read_with(cx, |ws, _| {
                 let nums = |it: &mut dyn Iterator<Item = &PrRecord>| it.map(|r| r.info.number.unwrap()).collect();
                 let (shown, hidden): (Vec<u64>, Vec<u64>) = (nums(&mut ws.visible()), nums(&mut ws.hidden_visible()));
-                (shown, hidden, ws.notch_prs().to_review.len())
+                (shown, hidden, ws.notch_counts().to_review)
             })
         };
         assert_eq!(lists(&ws, cx), (vec![80, 81], vec![], 2));

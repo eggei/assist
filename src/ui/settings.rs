@@ -128,9 +128,8 @@ impl Workspace {
                 ),
             ))
             .child(div().text_xs().text_color(p.muted).child(
-                "Left of the notch: PRs waiting for your review. Right of it: your open PRs. Hover it to \
-                 see them and when they were last checked; click one to open it. Without a notch, it sits \
-                 at the top center of the menu bar.",
+                "Left of the notch: PRs waiting for your review. Right of it: your open PRs. Click a side \
+                 to open that list. Without a notch, it sits at the top center of the menu bar.",
             ));
 
         v_flex()

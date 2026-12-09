@@ -27,10 +27,6 @@ To add a repo, open the project picker at the top right, choose **Open projectâ€
 
 Only one assist runs at a time. A second copy says so and quits.
 
-On macOS, closing the window doesn't quit assist. It hides, keeps checking PRs, and the notch stays up. Click the notch, the Dock icon or Cmd+Tab to bring it back. Cmd+Q quits.
-
-The notch shows how many PRs wait for your review (left) and how many of yours are open (right). A dot pulses on it while assist checks for PRs. Hover it to see the PRs and when they were last checked. Click a PR there to open assist on it.
-
 To check the agent plumbing without the UI, run this on a PR the app keeps (one that asks for your review, or one you opened):
 
 ```sh
@@ -74,7 +70,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `max_parallel_reviews` | 2 | reviews that run at once; the rest wait in a queue |
 | `limit_parallel_reviews` | `true` | false starts every queued review at once |
 | `max_inline_diff_kb` | 350 | larger diffs are read from the worktree instead of the prompt |
-| `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right); hover it to list them |
+| `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right) |
 | `hidden_prs` | `[]` | PRs you hid from the list (**Hide** on a row, or right-click it); they wait under **Hidden** at the bottom and don't count in the notch |
 | `[prompts]` | | edited prompts only |
 | `[shortcuts]` | | keyboard shortcuts with other keys than their defaults (below) |
