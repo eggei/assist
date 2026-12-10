@@ -155,6 +155,8 @@ pub struct Workspace {
     pub collapsed_dirs: HashMap<String, HashSet<String>>,
     /// PR key -> the file last opened from the Files tab's tree. Not saved.
     pub selected_file: HashMap<String, String>,
+    /// PR key -> what the Files tab's pinned file header follows from frame to frame.
+    pub sticky_headers: HashMap<String, std::rc::Rc<std::cell::RefCell<crate::ui::sticky::Tracker>>>,
     /// Diff views of walkthrough snippets, by `<pr>|<item>|<head>`.
     pub snippets: HashMap<String, Entity<DiffState>>,
     /// Open under lines picked in a diff.
@@ -449,6 +451,7 @@ impl Workspace {
             handled_now: None,
             collapsed_dirs: HashMap::new(),
             selected_file: HashMap::new(),
+            sticky_headers: HashMap::new(),
             snippets: HashMap::new(),
             composer: None,
             line_pick: None,
@@ -1293,6 +1296,9 @@ impl Workspace {
             d.state.update(cx, |s, cx| {
                 if s.has_line(&pos) {
                     s.scroll_to_line(pos, cx);
+                    if let Some(t) = self.sticky_headers.get(key) {
+                        t.borrow_mut().jumped_to_path(s.files(), file);
+                    }
                 } else {
                     s.scroll_to_file(file, cx);
                 }

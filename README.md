@@ -132,6 +132,8 @@ approve = ""
 
 Highlighting text in the Overview shows a small toolbar above it. **Ask** quotes the text in the review session's box, like Cmd+Shift+C. **Comment** (on someone else's GitHub PR) opens a line comment when the text is code from the diff, and otherwise quotes it in your review's final comment.
 
+In the Files tab, the header of the file you're reading stays at the top of the diff until the next file's header pushes it out. Collapsing the file from that header scrolls back to the header, where the file was.
+
 `worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.
 
 assist also saves the active project, the panel widths and the window frame here. The theme follows the macOS light or dark appearance. Records and settings carry a format number: a file written by a newer assist is read but never overwritten, and settings this build doesn't know are kept.

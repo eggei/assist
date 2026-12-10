@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffDecoration, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffSide,
+    Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffFileStatus, DiffHunkSeparator, DiffLinePosition, DiffLineRange,
+    DiffSide, DiffState,
 };
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -15,6 +16,7 @@ use gpui_kit::*;
 use super::avatars::AVATAR;
 use super::comments;
 use super::file_tree;
+use super::sticky;
 use super::theme::*;
 use crate::app::{Asked, ComposerPlace, Pane, Tab, Workspace};
 use crate::feedback::Block;
@@ -1087,6 +1089,7 @@ impl Workspace {
                 .child(div().text_color(p.red).child(format!("Couldn't load the diff: {err}")))
                 .into_any_element();
         }
+        let tracker = self.sticky_headers.entry(key.clone()).or_default().clone();
         let found = self.find_in_diff(p, &key, cx);
         let Some(d) = self.diffs.get(&key) else {
             return h_flex()
@@ -1212,7 +1215,15 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         let (this, k_ask, k_ask2) = (ws.clone(), key.clone(), key.clone());
         let (state, area_state, area_ws) = (d.state.clone(), d.state.clone(), ws.clone());
+        // Each header reports where it was drawn, for the header pinned at the top.
+        let file_ixs: HashMap<SharedString, usize> =
+            d.state.read(cx).files().iter().enumerate().rev().map(|(i, f)| (f.path().clone(), i)).collect();
+        let probes = tracker.clone();
         let diff = Diff::new(&d.state)
+            .render_header(move |file: &DiffFile, _, _| {
+                let ix = file_ixs.get(file.path()).copied();
+                file_header(&pal, file).relative().when_some(ix, |d, ix| d.child(sticky::probe(&probes, ix)))
+            })
             .on_add_annotation(move |range: &DiffLineRange, window, cx| {
                 let _ =
                     this.update(cx, |ws, cx| ws.open_composer(&k_ask, ComposerPlace::Files, &state, range, window, cx));
@@ -1279,14 +1290,45 @@ impl Workspace {
             .border_b_1()
             .border_color(p.border)
             .child("Press + and drag to pick lines (or select them, then press +) to comment on them or ask the review session.");
-        let diff_column = v_flex().size_full().min_w_0().child(hint).child(comments::pick_area(
-            &area_ws,
-            &key,
-            ComposerPlace::Files,
-            &area_state,
-            div().id("files-diff").flex_1().min_h_0(),
-            diff,
-        ));
+        // The header of the file at the top, pinned over the diff (see `sticky`). Jumps the
+        // pinned header can't follow frame by frame: a drag on the scrollbar, and the keys
+        // that move by pages or to the end.
+        let pinned = tracker.borrow().shown().and_then(|pin| {
+            let s = d.state.read(cx);
+            let file = s.files().get(pin.file)?;
+            let collapsed = s.is_file_collapsed(file.path());
+            Some((pin.file, pinned_header(p, &d.state, file, collapsed).into_any_element()))
+        });
+        let (t_down, t_up, t_out, t_key) = (tracker.clone(), tracker.clone(), tracker.clone(), tracker.clone());
+        let area = div()
+            .id("files-diff")
+            .debug_selector(|| "files-diff".into())
+            .size_full()
+            .capture_any_mouse_down(move |e, _, _| t_down.borrow_mut().pressed(f32::from(e.position.x)))
+            .capture_any_mouse_up(move |_, _, _| t_up.borrow_mut().scrub(false))
+            .on_mouse_up_out(MouseButton::Left, move |_, _, _| t_out.borrow_mut().scrub(false))
+            .capture_key_down(move |e, _, _| {
+                if matches!(e.keystroke.key.as_str(), "pageup" | "pagedown" | "home" | "end") {
+                    t_key.borrow_mut().lost();
+                }
+            });
+        let diff_column = v_flex().size_full().min_w_0().child(hint).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(comments::pick_area(&area_ws, &key, ComposerPlace::Files, &area_state, area, diff))
+                // Inside the diff's 1px border.
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .left(px(1.))
+                        .right(px(1.))
+                        .bottom(px(1.))
+                        .child(sticky::Pinned::new(&tracker, pinned)),
+                ),
+        );
         // Drag the file list's edge to resize it; the width is remembered.
         let ws_resize = cx.entity().downgrade();
         h_resizable("files")
@@ -1376,6 +1418,68 @@ fn stack_cue(p: &Pal, rec: &PrRecord) -> Option<Div> {
     } else {
         return None;
     })
+}
+
+/// What a file's header in the Files tab's diff reads, after its collapse toggle: the path,
+/// the lines added and removed, and whether the file is new, deleted or renamed. The header
+/// in the diff and the copy pinned at the top both come from here, so whatever is added to
+/// it shows on both.
+fn file_header(p: &Pal, file: &DiffFile) -> Div {
+    let name = match (file.original_path(), file.modified_path()) {
+        (Some(old), Some(new)) if old != new => format!("{old} → {new}"),
+        _ => file.path().to_string(),
+    };
+    let status = match file.status() {
+        DiffFileStatus::Added => Some("Added file"),
+        DiffFileStatus::Deleted => Some("Deleted file"),
+        DiffFileStatus::Renamed => Some("Renamed"),
+        DiffFileStatus::Copied => Some("Copied"),
+        _ => None,
+    };
+    // As tall as the toggle beside it: `sticky` counts on the bar's height.
+    h_flex()
+        .h_5()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
+        .child(div().text_xs().text_color(p.muted).child(format!("+{} −{}", file.additions(), file.deletions())))
+        .when_some(status, |d, s| d.child(div().text_xs().text_color(p.muted).child(s)))
+}
+
+/// The header of the file at the top of the diff, pinned over it: the diff's own header bar,
+/// drawn the same way. Collapsing the file from here scrolls back to its header, so the
+/// header stands where the file was rather than wherever the rows below it land.
+fn pinned_header(p: &Pal, state: &Entity<DiffState>, file: &DiffFile, collapsed: bool) -> Stateful<Div> {
+    let (state, path) = (state.clone(), file.path().clone());
+    h_flex()
+        .id("pinned-file-header")
+        .debug_selector(|| "pinned-file-header".into())
+        .w_full()
+        .min_w_0()
+        .pl_1()
+        .pr_3()
+        .py_1()
+        .gap_1()
+        .text_sm()
+        .text_color(p.fg)
+        .bg(p.bg)
+        .border_b_1()
+        .border_color(p.border)
+        .block_mouse_except_scroll()
+        .child(
+            Button::new("pinned-collapse-file")
+                .ghost()
+                .xsmall()
+                .icon(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| {
+                        s.set_file_collapsed(&path, !collapsed, cx);
+                        s.scroll_to_file(&path, cx);
+                    })
+                }),
+        )
+        .child(div().flex_1().min_w_0().child(file_header(p, file)))
 }
 
 /// Width of the chevron slot, and of each level of indent in the file tree.
@@ -1511,6 +1615,94 @@ mod tests {
         cx.simulate_click(up.center(), Modifiers::default());
         draw(cx);
         assert_eq!(ws.read_with(cx, |ws, _| ws.selected.clone()), Some(top_key), "the click opens #13");
+}
+
+    /// Three files, each taller than the window.
+    fn long_patch() -> String {
+        let file = |name: &str, n: usize| {
+            let lines: String = (0..n).map(|i| format!("+line {i}\n")).collect();
+            format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{n} @@\n{lines}")
+        };
+        [file("a.rs", 80), file("b.rs", 120), file("c.rs", 60)].concat()
+    }
+
+    fn scroll(cx: &mut VisualTestContext, at: gpui_kit::Point<gpui_kit::Pixels>, dy: f32) {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: at,
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    /// The header of the file being read stays at the top of the Files tab, the next one
+    /// pushes it out, and collapsing the file from the pinned header lands on its header.
+    #[gpui::test]
+    fn the_file_at_the_top_keeps_its_header_pinned(cx: &mut TestAppContext) {
+        use gpui_kit::component::diff::{DiffFile, DiffState};
+
+        let rec = crate::actions::tests::reviewed();
+        let key = rec.info.key();
+        let (ws, mut vcx) = show(cx, rec, Tab::Files);
+        let cx = &mut vcx;
+        let patch = long_patch();
+        let k = key.clone();
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                let state = cx.new(|cx| DiffState::new(DiffFile::parse(&patch).unwrap(), cx));
+                let files = crate::diff::parse(&patch);
+                ws.diffs.insert(k, crate::app::LoadedDiff { sha: "a".repeat(40), files, state });
+            })
+        });
+        for _ in 0..3 {
+            draw(cx);
+        }
+        let state = ws.read_with(cx, |ws, _| ws.diffs[&key].state.clone());
+        let tracker = ws.read_with(cx, |ws, _| ws.sticky_headers[&key].clone());
+        let shown = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.debug_bounds("pinned-file-header").map(|b| (tracker.borrow().shown().unwrap().file, b))
+        };
+        let area = cx.debug_bounds("files-diff").expect("the diff is drawn");
+        let (view_top, mid) = (area.origin.y + px(1.), area.center());
+        assert!(shown(cx).is_none(), "at the top, a.rs's own header is in place");
+
+        scroll(cx, mid, -200.);
+        let (file, b) = shown(cx).expect("a.rs's header is pinned");
+        assert_eq!(file, 0);
+        assert_eq!(b.origin.y, view_top);
+
+        // b.rs's header at its place at the top: nothing to pin, which also checks that the
+        // headers report where their bar is to the pixel.
+        cx.update(|_, cx| state.update(cx, |s, cx| s.scroll_to_file("b.rs", cx)));
+        assert!(shown(cx).is_none(), "b.rs's header stands at the top itself");
+        scroll(cx, mid, -3.);
+        let (file, b) = shown(cx).expect("b.rs's header is pinned once it moves up");
+        assert_eq!((file, b.origin.y), (1, view_top));
+
+        // A little above b.rs's header, a.rs's pinned header is pushed partly out.
+        cx.update(|_, cx| state.update(cx, |s, cx| s.scroll_to_file("b.rs", cx)));
+        draw(cx);
+        scroll(cx, mid, 10.);
+        let (file, b) = shown(cx).expect("a.rs's header is pinned above b.rs's");
+        assert_eq!(file, 0);
+        assert!(b.origin.y < view_top && b.bottom() > view_top, "pushed partly out: {b:?}");
+        assert!(b.bottom() <= view_top + px(10.), "its bottom meets b.rs's header: {b:?}");
+
+        // Deep inside b.rs, no header is on screen; b.rs stays pinned.
+        cx.update(|_, cx| state.update(cx, |s, cx| s.scroll_to_file("b.rs", cx)));
+        draw(cx);
+        for _ in 0..10 {
+            scroll(cx, mid, -150.);
+        }
+        let (file, b) = shown(cx).expect("b.rs's header stays pinned");
+        assert_eq!(file, 1);
+
+        // Collapsing b.rs from the pinned header brings its header back to the top.
+        cx.simulate_click(point(b.origin.x + px(14.), b.center().y), Modifiers::default());
+        draw(cx);
+        assert!(state.read_with(cx, |s, _| s.is_file_collapsed("b.rs")));
+        assert!(shown(cx).is_none(), "b.rs's header stands at the top");
     }
 
     /// The suggested title is never cut off: a long one wraps onto more lines.
