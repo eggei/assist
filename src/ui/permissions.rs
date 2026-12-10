@@ -3,7 +3,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::Radio;
-use gpui_kit::component::{Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -27,6 +27,7 @@ impl Workspace {
         pick: impl Fn(&mut Workspace, AgentPermissions, &mut Context<Workspace>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
+        let mono = cx.theme().mono_font_family.clone();
         let mut list = v_flex().gap_4();
         for level in AgentPermissions::ALL {
             let id = format!("{prefix}-{}", level.key());
@@ -53,6 +54,18 @@ impl Workspace {
                             ),
                     )
                     .child(div().pl(px(24.)).text_xs().text_color(p.muted).child(level.about()))
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("{id}-command")
+                            })
+                            .pl(px(24.))
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(p.faint)
+                            .child(sel(format!("{id}-command"), level.command_line())),
+                    )
                     .when_some(level.warning(), |d, w| {
                         d.child(
                             div()

@@ -209,6 +209,9 @@ pub(super) mod tests {
         click(&mut cx, "perm-full");
         assert_eq!(ws.read_with(&cx, |ws, _| ws.cfg.agent_permissions), Some(AgentPermissions::Full));
         assert!(cx.debug_bounds("perm-full-warning").is_some());
+        for id in ["perm-read_only-command", "perm-claude_code-command", "perm-full-command"] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}: the flags each level runs with");
+        }
         click(&mut cx, "perm-claude_code");
         assert_eq!(ws.read_with(&cx, |ws, _| ws.cfg.agent_permissions), Some(AgentPermissions::ClaudeCode));
     }

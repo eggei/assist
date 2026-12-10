@@ -124,11 +124,11 @@ impl Run<'_> {
 
     /// `claude -p` with this run's settings, but no output format.
     fn command(&self) -> Command {
+        let level = self.cfg.permissions_for(self.kind);
+        let own_rules = (level == AgentPermissions::ClaudeCode).then(|| permissions::own_rules(self.cwd)).flatten();
+        let permission_args = permissions::cli_args(level, self.tools, own_rules.as_deref());
         let mut cmd = Command::new(&self.cfg.claude_bin);
-        cmd.current_dir(self.cwd)
-            .arg("-p")
-            .args(["--model", self.model])
-            .args(permissions::cli_args(self.cfg.permissions_for(self.kind), self.tools));
+        cmd.current_dir(self.cwd).arg("-p").args(["--model", self.model]).args(permission_args);
         match self.session {
             Session::New(id) => {
                 cmd.args(["--session-id", id]);
@@ -948,9 +948,11 @@ pub fn session_tools(level: AgentPermissions, repo: &Path) -> String {
                 .to_string()
         }
         AgentPermissions::ClaudeCode => format!(
-            "{common} You run with the reviewer's own Claude Code tools, skills, MCP servers and permission rules: \
-             what they allowed runs, anything else is denied. Don't try another way around a denial; the reviewer \
-             sees what was denied and can continue in Claude Code. Don't push or post anything unless they asked."
+            "{common} You run with the reviewer's own Claude Code tools, skills, MCP servers, permission rules and \
+             permission mode, as in their terminal: what those allow runs, anything else is denied. So try what \
+             they ask (gh included) instead of assuming you can't. Don't try another way around a denial; the \
+             reviewer sees what was denied and can continue in Claude Code. Don't push or post anything unless \
+             they asked."
         ),
         AgentPermissions::Full => format!(
             "{common} You run with full access: every tool runs without asking, so do only what the reviewer asked, \
@@ -1109,13 +1111,46 @@ mod tests {
             assert!(auto.contains(&"--safe-mode".to_string()));
 
             let user = args(&run(RunKind::User));
-            let expected = permissions::cli_args(level.unwrap_or(AgentPermissions::ReadOnly), "Read,Grep,Glob");
+            let expected = permissions::cli_args(level.unwrap_or(AgentPermissions::ReadOnly), "Read,Grep,Glob", None);
             assert!(user.windows(expected.len()).any(|w| w == expected.as_slice()), "{level:?}: {user:?}");
             if level.is_some_and(|l| l != AgentPermissions::ReadOnly) {
                 assert!(user.windows(2).any(|w| w == ["--setting-sources", "user"]), "{level:?}: {user:?}");
                 assert!(!user.contains(&"--tools".to_string()), "the default tools: {user:?}");
             }
         }
+    }
+
+    #[test]
+    fn your_runs_at_the_claude_code_level_get_the_rules_of_your_clone() {
+        let clone = std::env::temp_dir().join(format!("assist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(clone.join(".git")).unwrap();
+        std::fs::create_dir_all(clone.join(".claude")).unwrap();
+        std::fs::write(clone.join(".claude/settings.local.json"), r#"{"permissions": {"allow": ["Bash(gh api:*)"]}}"#)
+            .unwrap();
+        let rules = r#"{"permissions":{"allow":["Bash(gh api:*)"]}}"#;
+        for (level, kind, gets_them) in [
+            (AgentPermissions::ClaudeCode, RunKind::User, true),
+            (AgentPermissions::ClaudeCode, RunKind::Automatic, false),
+            (AgentPermissions::Full, RunKind::User, false),
+        ] {
+            let cfg = Config { agent_permissions: Some(level), ..Config::default() };
+            let run = Run {
+                cfg: &cfg,
+                model: "opus",
+                effort: "",
+                cwd: &clone,
+                session: Session::New("s"),
+                system: None,
+                schema: None,
+                kind,
+                tools: "Read,Grep,Glob",
+                extra_dirs: vec![],
+                name: None,
+            };
+            let a = args(&run);
+            assert_eq!(a.windows(2).any(|w| w == ["--settings", rules]), gets_them, "{level:?} {kind:?}: {a:?}");
+        }
+        std::fs::remove_dir_all(clone).unwrap();
     }
 
     #[test]

@@ -6,10 +6,21 @@
 //! So no level loads Claude Code settings from that folder (`.claude/settings.json`,
 //! `.claude/settings.local.json`, their hooks and permission rules), its `.mcp.json` servers,
 //! or its skills, commands and agents: `--setting-sources user` keeps only your own. The
-//! PR's CLAUDE.md is still read at the higher levels, as Claude Code would read it.
+//! Claude Code level adds the permission rules of your own clone of the repo, the ones
+//! `claude` reads when you run it there (see [`own_rules`]). The PR's CLAUDE.md is still
+//! read at the higher levels, as Claude Code would read it.
+
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+/// The tools a read-only run gets unless it names others. Settings shows the read-only
+/// command with these.
+pub const READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
+
+/// Stands for the `--settings` value in the command Settings shows: the rules differ by repo.
+const OWN_RULES_SHOWN: &str = "<your clone's permission rules>";
 
 /// `agent_permissions` in config.toml.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -19,7 +30,8 @@ pub enum AgentPermissions {
     /// automatic run uses.
     ReadOnly,
     /// Claude Code's default tools with your own settings, skills, hooks and user MCP
-    /// servers. Only what your permission rules allow runs; everything else is denied.
+    /// servers, your permission rules and your permission mode (`defaultMode`, e.g. auto).
+    /// What would ask you is denied, since nobody can answer a headless run.
     ClaudeCode,
     /// Every tool runs without asking (`bypassPermissions`), still with only your settings.
     Full,
@@ -46,44 +58,43 @@ impl AgentPermissions {
         }
     }
 
-    /// What the level lets Claude do.
+    /// What the level lets Claude do, in one line.
     pub fn about(self) -> &'static str {
         match self {
-            AgentPermissions::ReadOnly => {
-                "Claude reads the PR's code and answers. It can't run commands, change files or use your \
-                 skills and MCP servers. It acts only through what it proposes in the chat (comments, \
-                 reviews, title and description), and you confirm each one. For anything more, continue \
-                 in Claude Code."
-            }
+            AgentPermissions::ReadOnly => "Reads the PR's code and answers. It acts only through actions you confirm.",
             AgentPermissions::ClaudeCode => {
-                "Claude works like Claude Code in your terminal, with assist's context on the PR. It has \
-                 the default tools and your own settings, skills, hooks and user MCP servers. Only what \
-                 your Claude Code permission rules already allow runs; anything else is denied, and the \
-                 chat shows what was denied with a button to continue in Claude Code."
+                "Works like claude in your terminal: your settings, permission rules and mode. What would ask is denied."
+            }
+            AgentPermissions::Full => "Runs every tool without asking.",
+        }
+    }
+
+    /// What to be careful about, in one line. None for read-only.
+    pub fn warning(self) -> Option<&'static str> {
+        match self {
+            AgentPermissions::ReadOnly => None,
+            AgentPermissions::ClaudeCode => {
+                Some("What your rules allow runs without asking, and Claude reads the PR's CLAUDE.md.")
             }
             AgentPermissions::Full => {
-                "Claude runs every tool without asking: shell commands, file edits, git pushes, gh, your \
-                 MCP servers. It still loads only your own settings."
+                Some("It can push, post and delete, and someone else's PR could steer it. Only if you trust every PR.")
             }
         }
     }
 
-    /// What to be careful about. None for read-only.
-    pub fn warning(self) -> Option<&'static str> {
-        match self {
-            AgentPermissions::ReadOnly => None,
-            AgentPermissions::ClaudeCode => Some(
-                "Anything your allow rules cover runs without a prompt, in a checkout of the PR. Settings, \
-                 hooks and MCP servers from the PR's branch never load, but Claude does read its CLAUDE.md, \
-                 which someone else may have written.",
-            ),
-            AgentPermissions::Full => Some(
-                "Nothing asks first. Claude can push, post on GitHub, delete files and reach anything your \
-                 account can, and text in someone else's PR (code, comments, CLAUDE.md) could steer it. \
-                 Use it only if you trust every PR you open in assist.",
-            ),
-        }
+    /// The command line the level runs with, as Settings shows it. Built by [`cli_args`], so
+    /// it can't drift from what runs.
+    pub fn command_line(self) -> String {
+        let args = cli_args(self, READ_ONLY_TOOLS, Some(OWN_RULES_SHOWN));
+        let words = args.iter().map(|a| if a == OWN_RULES_SHOWN { a.clone() } else { shell_word(a) });
+        std::iter::once("claude -p".to_string()).chain(words).collect::<Vec<_>>().join(" ")
     }
+}
+
+/// `s` as one shell word: quoted unless it's plain.
+fn shell_word(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_,./=:@".contains(c);
+    if !s.is_empty() && s.chars().all(plain) { s.to_string() } else { format!("'{}'", s.replace('\'', r"'\''")) }
 }
 
 /// Reads `agent_permissions`. A value this build doesn't know counts as not set, so assist
@@ -122,9 +133,11 @@ impl RunKind {
     }
 }
 
-/// The `claude -p` flags for a level. `read_only_tools` are the tools a read-only run gets.
-pub fn cli_args(level: AgentPermissions, read_only_tools: &str) -> Vec<String> {
-    let args: Vec<&str> = match level {
+/// The `claude -p` flags for a level. `read_only_tools` are the tools a read-only run gets;
+/// `own_rules` the permission rules of your clone of the repo ([`own_rules`]), which only
+/// the Claude Code level loads.
+pub fn cli_args(level: AgentPermissions, read_only_tools: &str, own_rules: Option<&str>) -> Vec<String> {
+    let mut args: Vec<&str> = match level {
         // Nothing of the user's loads either: cheaper and predictable.
         AgentPermissions::ReadOnly => vec![
             "--safe-mode",
@@ -137,10 +150,78 @@ pub fn cli_args(level: AgentPermissions, read_only_tools: &str) -> Vec<String> {
             "dontAsk",
         ],
         // The user's settings only: never the project or local settings of the PR checkout.
-        AgentPermissions::ClaudeCode => vec!["--setting-sources", "user", "--permission-mode", "dontAsk"],
+        // No --permission-mode, so their own `defaultMode` applies (auto, acceptEdits, …), as
+        // in their terminal; `-p` has nobody to ask, so whatever would ask is denied.
+        AgentPermissions::ClaudeCode => vec!["--setting-sources", "user"],
         AgentPermissions::Full => vec!["--setting-sources", "user", "--permission-mode", "bypassPermissions"],
     };
+    if let (AgentPermissions::ClaudeCode, Some(rules)) = (level, own_rules) {
+        args.extend(["--settings", rules]);
+    }
     args.into_iter().map(String::from).collect()
+}
+
+/// The permission rules `claude` reads in your own clone of the repo, as one settings JSON
+/// for `--settings`: `.claude/settings.json`, then `.claude/settings.local.json`, where
+/// Claude Code saves "don't ask again" answers. `checkout` is the run's working directory, a
+/// worktree of that clone. Only `permissions` is kept: hooks, environment and the rest stay
+/// out, since a hook could run a script from the PR's checkout. None when neither file has
+/// rules.
+pub fn own_rules(checkout: &Path) -> Option<String> {
+    let clone = clone_of(checkout)?;
+    let files: Vec<Value> = ["settings.json", "settings.local.json"]
+        .iter()
+        .filter_map(|f| read_json(&clone.join(".claude").join(f)))
+        .collect();
+    merge_permissions(&files).map(|v| v.to_string())
+}
+
+/// The clone a git worktree was made from. Its `.git` file points at
+/// `<clone>/.git/worktrees/<name>`, whose `commondir` leads back to `<clone>/.git`. A clone
+/// is its own.
+fn clone_of(checkout: &Path) -> Option<PathBuf> {
+    let dot_git = checkout.join(".git");
+    if dot_git.is_dir() {
+        return Some(checkout.to_path_buf());
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let gitdir = checkout.join(text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim());
+    let common = gitdir.join(std::fs::read_to_string(gitdir.join("commondir")).ok()?.trim());
+    let common = common.canonicalize().ok()?;
+    if common.file_name()? != ".git" {
+        return None; // A bare repo: no clone to read settings from.
+    }
+    common.parent().map(Path::to_path_buf)
+}
+
+fn read_json(path: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text)
+        .map_err(|e| log::warn!("{}: not valid JSON ({e}); its permission rules don't load", path.display()))
+        .ok()
+}
+
+/// The `permissions` of settings files, read in order: rule lists add up, and a later file's
+/// other values (such as `defaultMode`) win, as Claude Code merges them.
+fn merge_permissions(files: &[Value]) -> Option<Value> {
+    let mut merged = serde_json::Map::new();
+    for perms in files.iter().filter_map(|f| f.get("permissions")?.as_object()) {
+        for (key, value) in perms {
+            match (merged.get_mut(key), value) {
+                (Some(Value::Array(have)), Value::Array(more)) => {
+                    for v in more {
+                        if !have.contains(v) {
+                            have.push(v.clone());
+                        }
+                    }
+                }
+                _ => {
+                    merged.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    (!merged.is_empty()).then(|| json!({ "permissions": merged }))
 }
 
 /// What Claude wasn't allowed to run, one line each, from the `permission_denials` of a
@@ -182,24 +263,106 @@ mod tests {
 
     #[test]
     fn read_only_loads_nothing_of_yours_and_gets_only_the_tools_it_names() {
-        let args = cli_args(AgentPermissions::ReadOnly, "Read,Grep,Glob");
+        let args = cli_args(AgentPermissions::ReadOnly, "Read,Grep,Glob", Some("{}"));
         assert!(args.contains(&"--safe-mode".into()) && args.contains(&"--strict-mcp-config".into()));
         assert!(has_pair(&args, "--setting-sources", ""));
         assert!(has_pair(&args, "--tools", "Read,Grep,Glob"));
         assert!(has_pair(&args, "--permission-mode", "dontAsk"));
+        assert!(!args.contains(&"--settings".into()), "your clone's rules don't load: {args:?}");
     }
 
     #[test]
     fn the_higher_levels_load_only_your_own_settings() {
-        for (level, mode) in [(AgentPermissions::ClaudeCode, "dontAsk"), (AgentPermissions::Full, "bypassPermissions")]
-        {
-            let args = cli_args(level, "Read,Grep,Glob");
+        for level in [AgentPermissions::ClaudeCode, AgentPermissions::Full] {
+            let args = cli_args(level, "Read,Grep,Glob", None);
             // Never "project" or "local": those come from the PR's checkout.
             assert!(has_pair(&args, "--setting-sources", "user"), "{level:?}: {args:?}");
-            assert!(has_pair(&args, "--permission-mode", mode), "{level:?}: {args:?}");
             assert!(!args.iter().any(|a| a == "--tools" || a == "--safe-mode" || a == "--strict-mcp-config"));
             assert!(!args.iter().any(|a| a.contains("project") || a.contains("local")));
         }
+        let full = cli_args(AgentPermissions::Full, "Read,Grep,Glob", Some("{}"));
+        assert!(has_pair(&full, "--permission-mode", "bypassPermissions"));
+        assert!(!full.contains(&"--settings".into()));
+    }
+
+    #[test]
+    fn the_claude_code_level_keeps_your_permission_mode_and_adds_your_clones_rules() {
+        let rules = r#"{"permissions":{"allow":["Bash(gh api:*)"]}}"#;
+        let args = cli_args(AgentPermissions::ClaudeCode, "Read,Grep,Glob", Some(rules));
+        // No --permission-mode: your own defaultMode (auto, say) decides, as in your terminal.
+        assert!(!args.contains(&"--permission-mode".into()), "{args:?}");
+        assert!(has_pair(&args, "--settings", rules), "{args:?}");
+        assert_eq!(cli_args(AgentPermissions::ClaudeCode, "Read", None), ["--setting-sources", "user"]);
+    }
+
+    #[test]
+    fn settings_shows_the_flags_each_level_runs_with() {
+        assert_eq!(
+            AgentPermissions::ReadOnly.command_line(),
+            "claude -p --safe-mode --strict-mcp-config --setting-sources '' --tools Read,Grep,Glob --permission-mode dontAsk"
+        );
+        assert_eq!(
+            AgentPermissions::ClaudeCode.command_line(),
+            "claude -p --setting-sources user --settings <your clone's permission rules>"
+        );
+        assert_eq!(
+            AgentPermissions::Full.command_line(),
+            "claude -p --setting-sources user --permission-mode bypassPermissions"
+        );
+        // Every flag a run gets is in the line shown.
+        for level in AgentPermissions::ALL {
+            let shown = level.command_line();
+            for arg in cli_args(level, READ_ONLY_TOOLS, None) {
+                let word = if arg.is_empty() { "''".to_string() } else { arg };
+                assert!(shown.split(' ').any(|w| w == word), "{level:?}: {word} isn't in {shown}");
+            }
+        }
+        assert_eq!(shell_word("it's"), r"'it'\''s'");
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("assist-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn reads_the_rules_of_the_clone_a_worktree_was_made_from() {
+        let dir = temp_dir();
+        let clone = dir.join("app");
+        std::fs::create_dir_all(clone.join(".git/worktrees/pr-12")).unwrap();
+        std::fs::create_dir_all(clone.join(".claude")).unwrap();
+        std::fs::write(clone.join(".git/worktrees/pr-12/commondir"), "../..\n").unwrap();
+        let worktree = dir.join("worktrees/pr-12");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".git"), format!("gitdir: {}\n", clone.join(".git/worktrees/pr-12").display()))
+            .unwrap();
+        assert_eq!(clone_of(&worktree), Some(clone.clone()));
+        assert_eq!(clone_of(&clone), Some(clone.clone()), "a clone is its own");
+        assert_eq!(own_rules(&worktree), None, "no settings, no rules");
+
+        std::fs::write(
+            clone.join(".claude/settings.json"),
+            r#"{"permissions": {"allow": ["Bash(npm test:*)"], "defaultMode": "acceptEdits"}, "hooks": {"Stop": []}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            clone.join(".claude/settings.local.json"),
+            r#"{"permissions": {"allow": ["Bash(gh api:*)", "Bash(npm test:*)"], "deny": ["Read(.env)"], "defaultMode": "auto"}, "env": {"X": "1"}}"#,
+        )
+        .unwrap();
+        let rules: Value = serde_json::from_str(&own_rules(&worktree).unwrap()).unwrap();
+        assert_eq!(
+            rules,
+            json!({"permissions": {"allow": ["Bash(npm test:*)", "Bash(gh api:*)"], "deny": ["Read(.env)"], "defaultMode": "auto"}}),
+            "only permissions, lists added up, the local file's mode wins"
+        );
+
+        std::fs::write(clone.join(".claude/settings.local.json"), "{ not json").unwrap();
+        let rules: Value = serde_json::from_str(&own_rules(&worktree).unwrap()).unwrap();
+        assert_eq!(rules["permissions"]["allow"], json!(["Bash(npm test:*)"]), "a broken file is skipped");
+        assert_eq!(own_rules(&dir), None, "not a git checkout");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

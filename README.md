@@ -21,7 +21,7 @@ You need:
 - the `claude` CLI, logged in. Reviews run through `claude -p`, so no API key is needed.
 - `gh`, logged in. This is optional. Without it, assist treats remote branches that are ahead of the default branch as PRs.
 
-When assist is opened from Finder or the Dock, it takes `PATH` from your login shell, so it finds `gh` and `claude` where your terminal does.
+When assist is opened from Finder or the Dock, it takes `PATH` (and `CLAUDE_CONFIG_DIR`, if set) from your login shell, so it finds `gh` and `claude` where your terminal does.
 
 To add a repo, open the project picker at the top right, choose **Open project…** and pick a local clone. The picker switches between projects (or **All projects**) and removes the active one from assist. Every watched repo keeps being polled, so review requests reach you even for projects you aren't looking at.
 
@@ -81,13 +81,17 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 
 Runs assist starts on its own (reviews, picking up a review cut off by quitting, walkthroughs of new commits) are always read-only. The runs you start follow `agent_permissions`: answers in the review session, the questions it escalates to Review Assist, and [Babysit](#babysit)'s fix attempts. assist asks on the first launch (also the first launch after an update that added it) and stays read-only until you pick. **Settings → Claude's permissions** changes it; the next run uses it.
 
-| Level | `agent_permissions` | What Claude can do |
-|---|---|---|
-| Read-only | `read_only` | Read, Grep and Glob in the PR's checkout. None of your settings, skills, hooks or MCP servers load. It acts only through the actions it proposes in the chat, which you confirm. |
-| Your Claude Code permissions (recommended) | `claude_code` | Claude Code's default tools, with your own settings, skills, hooks and user MCP servers. Only what your permission rules already allow runs (`--permission-mode dontAsk`); anything else is denied. It can, for example, create an issue with gh when your rules allow it. |
-| Full access | `full` | Every tool runs without asking (`--permission-mode bypassPermissions`). It can push, post on GitHub and delete files, and text in someone else's PR could steer it. Use it only if you trust every PR you open in assist. |
+| Level | `agent_permissions` | Runs as | What Claude can do |
+|---|---|---|---|
+| Read-only | `read_only` | `claude -p --safe-mode --strict-mcp-config --setting-sources '' --tools Read,Grep,Glob --permission-mode dontAsk` | Read, Grep and Glob in the PR's checkout. None of your settings, skills, hooks or MCP servers load. It acts only through the actions it proposes in the chat, which you confirm. |
+| Your Claude Code permissions (recommended) | `claude_code` | `claude -p --setting-sources user --settings <your clone's permission rules>` | What `claude` does in your terminal: Claude Code's default tools, your own settings, skills, hooks and user MCP servers, your permission rules and your permission mode (`defaultMode`, such as `auto`). What would ask you is denied, since nobody can answer a headless run. It can, for example, reply to and resolve review threads with gh when your rules or mode allow it. |
+| Full access | `full` | `claude -p --setting-sources user --permission-mode bypassPermissions` | Every tool runs without asking. It can push, post on GitHub and delete files, and text in someone else's PR could steer it. Use it only if you trust every PR you open in assist. |
 
-These runs work in a checkout of the PR, which may be someone else's branch. So no level loads Claude Code configuration from that checkout: its `.claude/settings.json` and `.claude/settings.local.json` (hooks, permission rules, environment), its `.mcp.json` servers, and its skills, commands and agents stay out (`--setting-sources user`). At the two higher levels Claude does read the PR's `CLAUDE.md`, as Claude Code would. The session is told to keep file changes in that checkout and to leave your own clone alone.
+Settings shows each level's command under it.
+
+These runs work in a checkout of the PR, which may be someone else's branch. So no level loads Claude Code configuration from that checkout: its `.claude/settings.json` and `.claude/settings.local.json` (hooks, permission rules, environment), its `.mcp.json` servers, and its skills, commands and agents stay out (`--setting-sources user`). At the Claude Code level, the permission rules from `.claude/settings.json` and `.claude/settings.local.json` in your own clone of the repo (where Claude Code saves "don't ask again" answers) come in with `--settings`, only the `permissions` part. At the two higher levels Claude does read the PR's `CLAUDE.md`, as Claude Code would. The session is told to keep file changes in that checkout and to leave your own clone alone.
+
+When assist is opened from Finder or the Dock, it takes `CLAUDE_CONFIG_DIR` from your login shell along with `PATH`, so `claude` uses the same configuration folder as in your terminal. A `CLAUDE_CONFIG_DIR` set only in an alias doesn't reach assist.
 
 When Claude tries something it isn't allowed to, the chat lists it under the answer ("Claude wasn't allowed to run: …") with **Continue in Claude Code**, which opens the same session in your terminal, where Claude Code can ask you.
 
@@ -101,7 +105,7 @@ On your own PR, **Babysit** keeps CI green until it is, then leaves it. The butt
 
 It also stops when the PR is merged or closed, when the branch moves to a commit it didn't push (you pushed), or after 5 attempts. It stops when Claude gives up on a fix that needs you (a change in behavior, loosening a test, a failure that has nothing to do with the PR). It stops when Claude is denied something: it lists what, with **Continue in Claude Code**, which opens babysit's session in your terminal. And it stops when you click **Stop**. It won't push to a branch that isn't on `origin`, such as a PR from a fork. The Overview and the PR's row show where it stands, for example "Babysitting · attempt 2 of 5 · waiting for CI". The state is saved in the PR's record, so babysit carries on after a restart; an attempt cut off by quitting still counts.
 
-Babysit follows `agent_permissions`. At the read-only level Claude can't change anything inside assist, so the button opens Claude Code in your terminal with the babysit prompt instead, as **Fix with Opus** does, and that session pushes and watches CI itself. At the Claude Code level, an attempt gets as far as your permission rules allow: it needs to edit files, run the tests, `git commit` and use `gh run` in assist's worktrees, and it stops at the first denial.
+Babysit follows `agent_permissions`. At the read-only level Claude can't change anything inside assist, so the button opens Claude Code in your terminal with the babysit prompt instead, as **Fix with Opus** does, and that session pushes and watches CI itself. At the Claude Code level, an attempt gets as far as your permission rules and mode allow: it needs to edit files, run the tests, `git commit` and use `gh run` in assist's worktrees, and it stops at the first denial.
 
 ### Keyboard shortcuts
 
