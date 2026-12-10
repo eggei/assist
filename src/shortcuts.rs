@@ -14,6 +14,8 @@ pub enum Shortcut {
     AskSession,
     /// Ask what the review session's box holds in Claude Code in the terminal.
     AskInClaudeCode,
+    /// Open the PR on GitHub in the browser.
+    OpenOnGithub,
 }
 
 /// Where a shortcut works. Two shortcuts on the same keys clash only where both work.
@@ -34,7 +36,8 @@ impl Scope {
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 3] = [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode];
+    pub const ALL: [Shortcut; 4] =
+        [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode, Shortcut::OpenOnGithub];
 
     /// The name in config.toml's `[shortcuts]` table.
     pub fn id(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Shortcut {
             Shortcut::Approve => "approve",
             Shortcut::AskSession => "ask_session",
             Shortcut::AskInClaudeCode => "ask_in_claude_code",
+            Shortcut::OpenOnGithub => "open_on_github",
         }
     }
 
@@ -50,6 +54,7 @@ impl Shortcut {
             Shortcut::Approve => "Approve",
             Shortcut::AskSession => "Ask the review session",
             Shortcut::AskInClaudeCode => "Ask in Claude Code",
+            Shortcut::OpenOnGithub => "Open on GitHub",
         }
     }
 
@@ -64,13 +69,14 @@ impl Shortcut {
             Shortcut::AskInClaudeCode => {
                 "In the review session's box: asks it in Claude Code, like the Claude Code button."
             }
+            Shortcut::OpenOnGithub => "Anywhere in a PR: opens it on GitHub in your browser.",
         }
     }
 
     pub fn scope(self) -> Scope {
         match self {
             Shortcut::Approve => Scope::FinalComment,
-            Shortcut::AskSession => Scope::PrView,
+            Shortcut::AskSession | Shortcut::OpenOnGithub => Scope::PrView,
             Shortcut::AskInClaudeCode => Scope::SessionInput,
         }
     }
@@ -79,6 +85,7 @@ impl Shortcut {
         let (shift, key) = match self {
             Shortcut::Approve | Shortcut::AskInClaudeCode => (false, "enter"),
             Shortcut::AskSession => (true, "c"),
+            Shortcut::OpenOnGithub => (true, "o"),
         };
         Combo { cmd: true, ctrl: false, alt: false, shift, key: key.into() }
     }
@@ -343,6 +350,7 @@ mod tests {
     fn overrides_change_remove_and_reset_shortcuts() {
         let mut o = BTreeMap::new();
         assert_eq!(binding(&o, Shortcut::AskSession), Some(c("cmd-shift-c")));
+        assert_eq!(binding(&o, Shortcut::OpenOnGithub), Some(c("cmd-shift-o")));
         assert!(is_default(&o, Shortcut::AskSession));
 
         set(&mut o, Shortcut::AskSession, Some(c("cmd-k")));

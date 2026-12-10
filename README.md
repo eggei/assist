@@ -112,6 +112,7 @@ In every chat and comment box, Enter sends and Shift+Enter starts a new line. Th
 | Approve | `approve` | Cmd+Enter | in the Review tab's final comment, approves the PR like the Approve button |
 | Ask the review session | `ask_session` | Cmd+Shift+C | anywhere in a PR, puts the cursor in the review session's box; text you selected first is quoted in the message |
 | Ask in Claude Code | `ask_in_claude_code` | Cmd+Enter | in the review session's box, asks it in Claude Code like the Claude Code button |
+| Open on GitHub | `open_on_github` | Cmd+Shift+O | anywhere in a PR, opens it on GitHub in your browser like the Open on GitHub button |
 
 **Settings** lists them: **Record** takes the next key combination you press (Esc cancels), **Remove** leaves a shortcut without keys, and **Reset** brings back its default. It also says when two shortcuts, or a shortcut and one of assist's fixed keys (Cmd+F, Cmd+C and the like), share keys where both work. Changes work right away. In `config.toml` a shortcut's keys are written like `ask_session = "alt-cmd-k"` (modifiers `cmd`, `ctrl`, `alt`, `shift`), and an empty value removes it:
 

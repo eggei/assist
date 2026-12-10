@@ -10,7 +10,7 @@ use gpui_kit::*;
 use super::*;
 use crate::shortcuts::{self, Combo, Shortcut};
 
-actions!(assist_shortcuts, [ApproveReview, AskReviewSession, AskInClaudeCode]);
+actions!(assist_shortcuts, [ApproveReview, AskReviewSession, AskInClaudeCode, OpenOnGithub]);
 
 /// The key context around the Review tab's final comment.
 pub const FINAL_COMMENT: &str = "FinalComment";
@@ -27,6 +27,7 @@ fn key_binding(s: Shortcut, combo: &Combo, cx: &App) -> Option<KeyBinding> {
         Shortcut::Approve => (Box::new(ApproveReview), Some(format!("{FINAL_COMMENT} > Input"))),
         Shortcut::AskSession => (Box::new(AskReviewSession), None),
         Shortcut::AskInClaudeCode => (Box::new(AskInClaudeCode), Some(format!("{SESSION_INPUT} > Input"))),
+        Shortcut::OpenOnGithub => (Box::new(OpenOnGithub), None),
     };
     let context = context.map(|c| Rc::new(KeyBindingContextPredicate::parse(&c).expect("a valid context")));
     KeyBinding::load(&combo.to_string(), action, context, false, None, cx)
@@ -119,6 +120,21 @@ impl Workspace {
             return;
         }
         self.submit_review(&key, ReviewEvent::Approve, cx);
+    }
+
+    /// Opens the PR on GitHub, as the header's Open on GitHub button does.
+    pub fn open_on_github(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        if self.show_settings || self.show_prompts {
+            return;
+        }
+        match self.rec(&key).and_then(|r| r.info.url.clone()) {
+            Some(url) => cx.open_url(&url),
+            None => {
+                self.status = "This is a branch, not a GitHub PR, so there is nothing to open on GitHub.".into();
+                cx.notify();
+            }
+        }
     }
 
     /// Takes what the review session's box holds to Claude Code in the terminal, as the
@@ -340,6 +356,41 @@ mod tests {
         let typed = ws.read_with(cx, |ws, cx| ws.chat_input.read(cx).value().to_string());
         assert_eq!(typed, "> let x = 1;\n\nWhy?");
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::AskSession, cx)));
+    }
+
+    #[gpui::test]
+    fn cmd_shift_o_opens_the_pr_on_github(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        let key = open_pr(&ws, cx, 35, Tab::Files);
+        let url = "https://github.com/o/r/pull/35";
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.get_mut(&key).unwrap().info.url = Some(url.into());
+                window.focus(&ws.focus, cx);
+            })
+        });
+        cx.simulate_keystrokes("cmd-shift-o");
+        assert_eq!(cx.opened_url().as_deref(), Some(url));
+
+        // A branch has no page on GitHub: it says so instead.
+        let branch = open_pr(&ws, cx, 36, Tab::Overview);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| window.focus(&ws.focus, cx)));
+        cx.simulate_keystrokes("cmd-shift-o");
+        let status = ws.read_with(cx, |ws, _| ws.status.clone());
+        assert!(status.contains("not a GitHub PR"), "{status}");
+        assert!(ws.read_with(cx, |ws, _| ws.rec(&branch).unwrap().info.url.is_none()));
+
+        // Removed in Settings, the keys do nothing.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.status.clear();
+                ws.set_shortcut(Shortcut::OpenOnGithub, None, cx);
+            })
+        });
+        cx.simulate_keystrokes("cmd-shift-o");
+        assert_eq!(ws.read_with(cx, |ws, _| ws.status.clone()), "");
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::OpenOnGithub, cx)));
     }
 
     /// Record in Settings: the next combination is saved; Esc cancels; Shift alone isn't enough.

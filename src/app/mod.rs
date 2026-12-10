@@ -44,7 +44,7 @@ pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
-pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession};
+pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession, OpenOnGithub};
 pub use threads::{ReplyBox, ThreadsUi};
 
 use std::collections::{HashMap, HashSet, VecDeque};

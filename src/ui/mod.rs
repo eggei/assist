@@ -32,8 +32,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{
-    ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, Pane,
-    Workspace,
+    ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious,
+    OpenOnGithub, Pane, Workspace,
 };
 use theme::*;
 
@@ -92,6 +92,7 @@ impl Render for Workspace {
                 cx.listener(|this, _: &AskReviewSession, window, cx| this.ask_session_with_selection(window, cx)),
             )
             .on_action(cx.listener(|this, _: &AskInClaudeCode, window, cx| this.chat_ask_in_claude_code(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenOnGithub, _, cx| this.open_on_github(cx)))
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
                 // Esc closes the image zoom first, then the find bar, then forgets the PRs
                 // picked with Cmd+click.
