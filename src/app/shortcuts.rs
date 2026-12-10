@@ -393,6 +393,42 @@ mod tests {
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::OpenOnGithub, cx)));
     }
 
+    /// Buttons show their shortcut's current keys: new keys at once, none once it's removed.
+    #[gpui::test]
+    fn buttons_show_their_shortcuts_current_keys(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        let key = open_pr(&ws, cx, 37, Tab::Overview);
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.get_mut(&key).unwrap().info.url = Some("https://github.com/o/r/pull/37".into());
+                cx.notify();
+            })
+        });
+        draw(cx);
+        assert!(cx.debug_bounds("keys-⇧⌘O").is_some(), "Open on GitHub shows its keys");
+
+        let set = |cx: &mut VisualTestContext, combo: Option<&str>| {
+            cx.update(|_, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.set_shortcut(Shortcut::OpenOnGithub, combo.map(|c| Combo::parse(c).unwrap()), cx)
+                })
+            });
+            draw(cx);
+        };
+        set(cx, Some("alt-cmd-g"));
+        assert!(cx.debug_bounds("keys-⇧⌘O").is_none());
+        assert!(cx.debug_bounds("keys-⌥⌘G").is_some());
+        set(cx, None);
+        assert!(cx.debug_bounds("keys-⌥⌘G").is_none(), "no keys, no hint");
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::OpenOnGithub, cx)));
+
+        // Approve, in the Review tab.
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.tab = Tab::Review));
+        draw(cx);
+        assert!(cx.debug_bounds("keys-⌘↵").is_some(), "Approve shows its keys");
+    }
+
     /// Record in Settings: the next combination is saved; Esc cancels; Shift alone isn't enough.
     #[gpui::test]
     fn recording_a_shortcut_takes_the_next_combination(cx: &mut TestAppContext) {

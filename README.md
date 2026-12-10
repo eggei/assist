@@ -122,6 +122,8 @@ ask_session = "alt-cmd-k"
 approve = ""
 ```
 
+A button whose action has keys shows them, faint, after its label: ⌘↵ on Approve, ⇧⌘O on Open on GitHub, ↵ on the button Enter presses in a comment box, ⎋ on Close. They follow the keys you set, and a shortcut you removed shows none.
+
 Highlighting text in the Overview shows a small toolbar above it. **Ask** quotes the text in the review session's box, like Cmd+Shift+C. **Comment** (on someone else's GitHub PR) opens a line comment when the text is code from the diff, and otherwise quotes it in your review's final comment.
 
 `worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.

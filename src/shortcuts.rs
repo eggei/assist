@@ -144,7 +144,9 @@ impl Combo {
         self.cmd || self.ctrl || self.alt || is_function_key(&self.key)
     }
 
-    /// As the Mac shows it in menus, e.g. ⇧⌘C.
+    /// As the Mac shows it in menus, e.g. ⇧⌘C: the modifiers in macOS's order (⌃⌥⇧⌘), then
+    /// the key as a glyph (↵ ⎋ ⇥ ␣ ← → ↑ ↓) or uppercased. Settings, tooltips and the hints
+    /// on buttons all show keys this way.
     pub fn symbols(&self) -> String {
         let mut out = String::new();
         for (on, sym) in [(self.ctrl, '⌃'), (self.alt, '⌥'), (self.shift, '⇧'), (self.cmd, '⌘')] {
@@ -153,10 +155,10 @@ impl Combo {
             }
         }
         let key = match self.key.as_str() {
-            "enter" => "↩".to_string(),
+            "enter" => "↵".to_string(),
             "escape" => "⎋".to_string(),
             "tab" => "⇥".to_string(),
-            "space" => "Space".to_string(),
+            "space" => "␣".to_string(),
             "backspace" => "⌫".to_string(),
             "delete" => "⌦".to_string(),
             "up" => "↑".to_string(),
@@ -330,8 +332,22 @@ mod tests {
     #[test]
     fn shows_combinations_the_way_macos_menus_do() {
         assert_eq!(c("cmd-shift-c").symbols(), "⇧⌘C");
-        assert_eq!(c("cmd-enter").symbols(), "⌘↩");
+        assert_eq!(c("cmd-enter").symbols(), "⌘↵");
+        // Modifiers come in macOS's order, whatever order they're written in.
         assert_eq!(c("ctrl-alt-shift-cmd-k").symbols(), "⌃⌥⇧⌘K");
+        assert_eq!(c("cmd-shift-alt-ctrl-k").symbols(), "⌃⌥⇧⌘K");
+        assert_eq!(c("cmd-shift-o").symbols(), "⇧⌘O");
+        assert_eq!(c("alt-cmd-k").symbols(), "⌥⌘K");
+        // Special keys get their glyphs; a key on its own shows without modifiers.
+        assert_eq!(c("enter").symbols(), "↵");
+        assert_eq!(c("esc").symbols(), "⎋");
+        assert_eq!(c("ctrl-tab").symbols(), "⌃⇥");
+        assert_eq!(c("alt-space").symbols(), "⌥␣");
+        assert_eq!(c("cmd-left").symbols(), "⌘←");
+        assert_eq!(c("cmd-right").symbols(), "⌘→");
+        assert_eq!(c("alt-up").symbols(), "⌥↑");
+        assert_eq!(c("alt-down").symbols(), "⌥↓");
+        assert_eq!(c("0").symbols(), "0");
         assert_eq!(c("alt-f12").symbols(), "⌥F12");
         assert_eq!(c("cmd-pageup").symbols(), "⌘Page Up");
     }

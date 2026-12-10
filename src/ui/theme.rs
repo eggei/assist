@@ -142,6 +142,29 @@ pub(super) fn repo_header(p: &Pal, name: &str) -> Div {
     div().px_3().pt_3().pb_1().text_xs().text_color(p.muted).font_weight(FontWeight::SEMIBOLD).child(name.to_string())
 }
 
+/// The keys of a button's shortcut, after its label, e.g. "⌘↵". Small and in the button's
+/// own text color, faded, so it reads like a muted label whatever the button's variant
+/// (on a primary button a muted gray would be hard to read). Give it the keys as
+/// [`Combo::symbols`](crate::shortcuts::Combo::symbols) writes them; [`fixed_keycap`] and
+/// `Workspace::keycap` do that for you.
+pub(super) fn keycap(symbols: impl Into<SharedString>) -> Div {
+    let symbols = symbols.into();
+    let name = format!("keys-{symbols}");
+    div()
+        .debug_selector(move || name)
+        .flex_none()
+        .text_xs()
+        .font_weight(FontWeight::NORMAL)
+        .opacity(0.55)
+        .child(symbols)
+}
+
+/// [`keycap`] for one of assist's fixed keys, written as GPUI's keymap writes it
+/// (`cmd-g`, `escape`, `enter`).
+pub(super) fn fixed_keycap(keys: &str) -> Div {
+    keycap(crate::shortcuts::Combo::parse(keys).map(|c| c.symbols()).unwrap_or_else(|_| keys.to_string()))
+}
+
 /// The old small label. Kept only for the development-only prompt feedback feature
 /// (`feedback.rs`), which is removed before release. Everything else uses [`heading`].
 pub(super) fn section_label(p: &Pal, text: &'static str) -> Div {

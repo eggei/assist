@@ -61,6 +61,7 @@ pub(super) fn decorations(p: &Pal, composer: Option<&LineRef>, drafts: &[DraftCo
 pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -> AnyElement {
     let (w_add, w_ask, w_close, w_cc) = (ws.clone(), ws.clone(), ws.clone(), ws.clone());
     let blocked = c.blocked.is_some();
+    let enter_adds = c.enter_adds();
     v_flex()
         .id("composer")
         .mx_2()
@@ -99,6 +100,7 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
                         .primary()
                         .disabled(blocked)
                         .tooltip("Kept in the Review tab until you submit your review")
+                        .when(enter_adds, |b| b.child(fixed_keycap("enter")))
                         .on_click(move |_, window, cx| {
                             w_add.update(cx, |ws, cx| ws.composer_add_comment(window, cx)).ok();
                         }),
@@ -110,6 +112,7 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
                             .xsmall()
                             .ghost()
                             .tooltip("Sends the text and these lines to the review session on the right")
+                            .when(!enter_adds, |b| b.child(fixed_keycap("enter")))
                             .on_click(move |_, window, cx| {
                                 w_ask.update(cx, |ws, cx| ws.composer_ask(window, cx)).ok();
                             }),
