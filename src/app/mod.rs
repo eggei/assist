@@ -371,6 +371,11 @@ impl Workspace {
                 cx.stop_propagation();
             }
         }));
+        // When what had the keyboard is gone (the diff after going to another tab, another
+        // PR's comment box, a menu that closed), the window takes it back. Otherwise a key
+        // reaches only the window's root, and shortcuts for the whole window (Cmd+R, Cmd+F,
+        // Cmd+Shift+C) do nothing until something is clicked.
+        subs.push(cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)));
 
         // Follow the system's light or dark appearance as it changes.
         subs.push(cx.observe_window_appearance(window, |_, window, cx| {
