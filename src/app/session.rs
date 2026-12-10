@@ -411,6 +411,7 @@ impl Workspace {
         if act.status != ActionStatus::Pending {
             return;
         }
+        let line_comment = act.kind == ActionKind::LineComment;
         if !act.is_remote() {
             let item_id = act.item_id.clone();
             let status = |r: &PrRecord| r.item(&item_id).map(|i| (i.id.clone(), i.status));
@@ -424,6 +425,9 @@ impl Workspace {
                 self.item_handled(key, &item);
             }
             self.save(key);
+            if line_comment {
+                self.sync_draft(key, true, cx);
+            }
             cx.notify();
             return;
         }

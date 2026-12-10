@@ -1,5 +1,6 @@
-//! The Review tab: your line comments, a final comment, and the buttons that submit them
-//! to GitHub as one review, the way GitHub's "Finish your review" does.
+//! The Review tab: your comments (on lines, on files, and replies), a final comment, and
+//! the buttons that submit them to GitHub as one review, the way GitHub's "Finish your
+//! review" does. The comments sit on your pending review on GitHub meanwhile.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -41,23 +42,26 @@ impl Workspace {
             d.child(state(format!("now: {s}"), color))
         }));
 
-        // Line comments.
+        // Comments.
         let draft = rec.draft.clone();
         let mut comments = v_flex().gap_2().child(
             h_flex()
                 .gap_2()
-                .child(heading(p, "Line comments"))
+                .child(heading(p, "Comments"))
                 .child(div().text_xs().text_color(p.faint).child(draft.comments.len().to_string())),
         );
         if draft.comments.is_empty() {
             comments = comments.child(div().text_xs().text_color(p.muted).child(
-                "None yet. In Files or a walkthrough snippet, drag over line numbers (or select code) and press + to add one.",
+                "None yet. In Files or a walkthrough snippet, drag over line numbers (or select code) and press + to add \
+                 one, or press Comment on a file's header.",
             ));
         }
         let mono = cx.theme().mono_font_family.clone();
         for c in &draft.comments {
-            let (k_jump, path, line) = (key.clone(), c.lines.path.clone(), c.lines.start);
-            let (k_edit, id_edit, path_e, line_e) = (key.clone(), c.id.clone(), c.lines.path.clone(), c.lines.start);
+            let line = c.lines.start.max(1);
+            let (k_jump, path) = (key.clone(), c.lines.path.clone());
+            let (k_edit, id_edit, path_e) = (key.clone(), c.id.clone(), c.lines.path.clone());
+            let (badge, why) = super::comments::sync_state(p, c);
             let (k_rm, id_rm) = (key.clone(), c.id.clone());
             let stale = !c.head_sha.is_empty() && c.head_sha != rec.info.head_sha;
             let code: String = c.lines.code.lines().take(8).collect::<Vec<_>>().join("\n");
@@ -84,20 +88,32 @@ impl Workspace {
                                     .font_family(mono.clone())
                                     .text_color(p.muted)
                                     .hover(|s| s.text_color(p.fg).underline())
-                                    .child(format!("{} ↗", c.lines.place()))
+                                    .child(format!("{} ↗", c.place()))
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.jump_to(&k_jump, &path, line, cx)),
                                     ),
                             )
                             .when(stale, |d| d.child(state("written on an older commit", p.yellow)))
-                            .child(
-                                Button::new(sid(format!("rv-edit-{}", c.id))).label("Edit").xsmall().ghost().on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.jump_to(&k_edit, &path_e, line_e, cx);
-                                        this.edit_draft_comment(&k_edit, &id_edit, ComposerPlace::Files, window, cx);
-                                    }),
-                                ),
-                            )
+                            .child(badge)
+                            // A reply isn't on the diff's lines, so here it's only removed.
+                            .when(c.reply_to.is_none(), |d| {
+                                d.child(
+                                    Button::new(sid(format!("rv-edit-{}", c.id)))
+                                        .label("Edit")
+                                        .xsmall()
+                                        .ghost()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.jump_to(&k_edit, &path_e, line, cx);
+                                            this.edit_draft_comment(
+                                                &k_edit,
+                                                &id_edit,
+                                                ComposerPlace::Files,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new(sid(format!("rv-rm-{}", c.id))).label("Remove").xsmall().ghost().on_click(
                                     cx.listener(move |this, _, window, cx| {
@@ -119,14 +135,17 @@ impl Workspace {
                                 .child(sel(format!("rv-code-{}", c.id), code)),
                         )
                     })
-                    .child(TextView::markdown(sid(format!("rv-body-{}", c.id)), c.body.clone()).selectable(true)),
+                    .child(TextView::markdown(sid(format!("rv-body-{}", c.id)), c.body.clone()).selectable(true))
+                    .when_some(why, |d, w| d.child(w)),
             );
         }
         if draft.comments.iter().any(|c| !c.head_sha.is_empty() && c.head_sha != rec.info.head_sha) {
-            comments = comments.child(div().text_xs().text_color(p.yellow).child(
-                "New commits arrived after some comments were written. They go out on the commit they were written on, so GitHub may show them as outdated.",
-            ));
+            comments =
+                comments.child(div().text_xs().text_color(p.yellow).child(
+                    "New commits arrived after some comments were written, so GitHub may show them as outdated.",
+                ));
         }
+        comments = comments.child(self.render_pending_note(p, &key, cx));
         col = col.child(comments);
 
         // The final comment and the verdict.
@@ -172,8 +191,53 @@ impl Workspace {
         if let Some(err) = self.submit_errors.get(&key) {
             verdict = verdict.child(div().text_xs().text_color(p.red).child(sel("submit-error", err.clone())));
         }
-        verdict =
-            verdict.child(div().text_xs().text_color(p.muted).child("Everything above goes out as one GitHub review."));
+        verdict = verdict.child(
+            div()
+                .text_xs()
+                .text_color(p.muted)
+                .child("Everything above goes out as one GitHub review: your pending review there."),
+        );
         col.child(verdict)
+    }
+
+    /// Where the comments stand with GitHub: on your pending review (where you can finish it
+    /// too), going up, or why they didn't, with a button to try again.
+    fn render_pending_note(&self, p: &Pal, key: &str, cx: &mut Context<Self>) -> Div {
+        let note = |text: &'static str, color| div().text_xs().text_color(color).child(text);
+        let mut d = v_flex().gap_1();
+        if self.pending.syncing(key) {
+            return d.child(note("Saving to your pending review on GitHub…", p.muted));
+        }
+        let Some(rec) = self.rec(key) else { return d };
+        let err = self.pending.error(key);
+        let refused = rec.draft.comments.iter().any(|c| !c.error.is_empty());
+        if let Some(e) = err {
+            d = d.child(
+                div()
+                    .text_xs()
+                    .text_color(p.red)
+                    .child(format!("Couldn't reach your pending review: {}", short(e, 300))),
+            );
+        }
+        if err.is_some() || refused || rec.draft.needs_push() {
+            let k = key.to_string();
+            d = d.child(
+                h_flex().child(
+                    Button::new("pending-retry")
+                        .label("Save to GitHub")
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Puts these comments on your pending review on GitHub again")
+                        .on_click(cx.listener(move |this, _, _, cx| this.sync_draft(&k, true, cx))),
+                ),
+            );
+        } else if !rec.draft.comments.is_empty() {
+            d = d.child(note(
+                "These are on your pending review on GitHub, shown there as Pending and only to you. You can finish the \
+                 review here or on github.com.",
+                p.muted,
+            ));
+        }
+        d
     }
 }

@@ -4,7 +4,7 @@
 //! - `review`: running, recovering and canceling reviews
 //! - `session`: the review session chat and the actions it proposes
 //! - `composer`: review comments and questions on lines picked in a diff
-//! - `review_draft`: your review in the Review tab, and submitting it to GitHub
+//! - `review_draft`: your review, kept on your pending review on GitHub, and submitting it
 //! - `prompt_editor`: the prompt editor
 //! - `settings`: the settings view
 //! - `shortcuts`: keyboard shortcuts: their keys in the keymap, what they do, recording them
@@ -41,6 +41,7 @@ pub use find::{
 };
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use review_draft::PendingUi;
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
@@ -219,6 +220,8 @@ pub struct Workspace {
     pub overview_press: Option<Point<Pixels>>,
     /// The Conversation's comment threads.
     pub threads: ThreadsUi,
+    /// Drafts going up to (and coming from) your pending reviews on GitHub.
+    pub pending: PendingUi,
     subs: Vec<Subscription>,
 }
 
@@ -476,6 +479,7 @@ impl Workspace {
             selection_bar: None,
             overview_press: None,
             threads: ThreadsUi::default(),
+            pending: PendingUi::default(),
             subs,
         };
         window.focus(&this.focus, cx);
@@ -1016,6 +1020,7 @@ impl Workspace {
         self.expanded_items.retain(|k| !k.starts_with(&prefix));
         self.review_inputs.remove(key);
         self.submit_errors.remove(key);
+        self.pending.forget(key);
         if self.composer.as_ref().is_some_and(|c| c.key == key) {
             self.composer = None;
         }
@@ -1055,6 +1060,7 @@ impl Workspace {
         self.focused_item = None;
         self.ensure_diff(&key, cx);
         self.ensure_conversation(&key, false, cx);
+        self.sync_draft(&key, false, cx);
         cx.notify();
     }
 

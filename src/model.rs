@@ -702,9 +702,21 @@ pub struct LineRef {
 }
 
 impl LineRef {
+    /// The whole file, for a comment on the file rather than on lines of it.
+    pub fn file(path: impl Into<String>) -> Self {
+        Self { path: path.into(), start: 0, end: 0, modified: true, code: String::new() }
+    }
+
+    /// True for the whole file (no lines).
+    pub fn is_file(&self) -> bool {
+        self.start == 0
+    }
+
     pub fn place(&self) -> String {
         let side = if self.modified { "" } else { " (old version)" };
-        if self.start == self.end {
+        if self.is_file() {
+            self.path.clone()
+        } else if self.start == self.end {
             format!("{}:{}{side}", self.path, self.start)
         } else {
             format!("{}:{}-{}{side}", self.path, self.start, self.end)
@@ -712,10 +724,14 @@ impl LineRef {
     }
 }
 
-/// A comment on lines of the diff, waiting to go out with your review.
+/// A comment in your review: on lines of the diff, on a whole file, or a reply in a thread
+/// already on GitHub. It sits on your pending review on GitHub (shown there as "Pending")
+/// until the review is submitted.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DraftComment {
     pub id: String,
+    /// Where it goes; no lines (see [`LineRef::is_file`]) for a comment on the whole file.
+    /// For a reply, the place of the thread it answers.
     pub lines: LineRef,
     pub body: String,
     /// The PR head the line numbers belong to.
@@ -724,9 +740,65 @@ pub struct DraftComment {
     /// Only that item shows it; the Files and Review tabs show every comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
+    /// A reply in a thread already on GitHub, instead of a thread of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<ReplyTo>,
+    /// The comment on your pending review on GitHub, once it's there. None for one that
+    /// hasn't gone up yet (written offline, or kept by an assist from before pending reviews).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<GithubComment>,
+    /// Why the last try to put it on GitHub failed (a line outside the diff, say).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
 }
 
-/// Your review as you write it in the Review tab, until you submit it.
+impl DraftComment {
+    pub fn new(lines: LineRef, body: String, head_sha: String, item: Option<String>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            lines,
+            body,
+            head_sha,
+            item,
+            reply_to: None,
+            github: None,
+            error: String::new(),
+        }
+    }
+
+    /// GitHub doesn't have it as it reads now: it isn't there yet, or it was edited since.
+    pub fn needs_push(&self) -> bool {
+        self.github.as_ref().is_none_or(|g| g.body != self.body)
+    }
+
+    /// "Reply to ann on src/a.rs:3", "src/a.rs:3" or "src/a.rs".
+    pub fn place(&self) -> String {
+        match &self.reply_to {
+            Some(r) if r.author.is_empty() => format!("Reply on {}", self.lines.place()),
+            Some(r) => format!("Reply to {} on {}", r.author, self.lines.place()),
+            None => self.lines.place(),
+        }
+    }
+}
+
+/// The thread a reply goes in: GitHub's id (number) of its first comment, and who wrote it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplyTo {
+    pub comment: String,
+    #[serde(default)]
+    pub author: String,
+}
+
+/// A draft comment as it is on GitHub: its node id, and the text GitHub has.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GithubComment {
+    pub id: String,
+    #[serde(default)]
+    pub body: String,
+}
+
+/// Your review as you write it in the Review tab, until you submit it. Its comments live
+/// on your pending review on GitHub too, so you can finish it here or on github.com.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReviewDraft {
     #[serde(default)]
@@ -734,11 +806,35 @@ pub struct ReviewDraft {
     /// The review's own comment.
     #[serde(default)]
     pub body: String,
+    /// GitHub's node id of your pending review, once there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_review: Option<String>,
+    /// Pending comments you removed in assist that are still on GitHub, by node id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to_delete: Vec<String>,
 }
 
 impl ReviewDraft {
     pub fn is_empty(&self) -> bool {
         self.comments.is_empty() && self.body.trim().is_empty()
+    }
+
+    /// Something here isn't on GitHub yet: a new or edited comment, or a removal.
+    pub fn needs_push(&self) -> bool {
+        !self.to_delete.is_empty() || self.comments.iter().any(DraftComment::needs_push)
+    }
+
+    /// Removes a comment, and remembers to delete it on GitHub if it's there.
+    pub fn remove(&mut self, id: &str) {
+        let gone = self.comments.iter().filter(|c| c.id == id).filter_map(|c| c.github.as_ref()).map(|g| g.id.clone());
+        let gone: Vec<String> = gone.collect();
+        self.comments.retain(|c| c.id != id);
+        self.to_delete.extend(gone);
+    }
+
+    /// The replies in your review to the thread `root` (its first comment's id) starts.
+    pub fn replies_to<'a>(&'a self, root: &'a str) -> impl Iterator<Item = &'a DraftComment> {
+        self.comments.iter().filter(move |c| c.reply_to.as_ref().is_some_and(|r| r.comment == root))
     }
 
     /// The line comments written from one walkthrough item, whatever lines they're on.
@@ -1534,10 +1630,12 @@ mod tests {
     fn an_item_shows_only_the_comments_written_from_it() {
         let comment = |id: &str, item: Option<&str>| DraftComment {
             id: id.into(),
-            lines: LineRef { path: "src/a.rs".into(), start: 10, end: 12, modified: true, code: String::new() },
-            body: "x".into(),
-            head_sha: "abc".into(),
-            item: item.map(String::from),
+            ..DraftComment::new(
+                LineRef { path: "src/a.rs".into(), start: 10, end: 12, modified: true, code: String::new() },
+                "x".into(),
+                "abc".into(),
+                item.map(String::from),
+            )
         };
         // All on the same lines, so matching by place would show every one under W1.
         let draft = ReviewDraft {
@@ -1547,7 +1645,7 @@ mod tests {
                 comment("from-files", None),
                 comment("mine-too", Some("W1")),
             ],
-            body: String::new(),
+            ..Default::default()
         };
         let ids = |item: &str| draft.written_from(item).map(|c| c.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids("W1"), ["mine", "mine-too"]);
@@ -1559,5 +1657,48 @@ mod tests {
         let c: DraftComment = serde_json::from_str(old).unwrap();
         assert_eq!(c.item, None);
         assert!(!serde_json::to_string(&c).unwrap().contains("\"item\""));
+    }
+
+    #[test]
+    fn a_draft_knows_what_github_has_yet() {
+        // Saved before pending reviews: nothing on GitHub, so it all goes up.
+        let old = r#"{"comments":[{"id":"a","lines":{"path":"a.rs","start":1,"end":1,"modified":true},"body":"b","head_sha":"c"}],"body":""}"#;
+        let mut draft: ReviewDraft = serde_json::from_str(old).unwrap();
+        assert_eq!((draft.github_review.clone(), draft.to_delete.len()), (None, 0));
+        assert!(draft.comments[0].github.is_none() && draft.comments[0].reply_to.is_none());
+        assert!(draft.needs_push());
+        let saved = serde_json::to_string(&draft).unwrap();
+        assert!(!saved.contains("github") && !saved.contains("to_delete") && !saved.contains("error"));
+
+        // On GitHub as written: nothing to push, until it's edited.
+        draft.comments[0].github = Some(GithubComment { id: "PRRC_1".into(), body: "b".into() });
+        assert!(!draft.needs_push());
+        draft.comments[0].body = "b, edited".into();
+        assert!(draft.needs_push());
+
+        // Removing it deletes it on GitHub next; one only here just goes.
+        draft.comments.push(DraftComment::new(LineRef::file("README.md"), "Docs?".into(), "c".into(), None));
+        let (on_github, local) = (draft.comments[0].id.clone(), draft.comments[1].id.clone());
+        draft.remove(&local);
+        assert!(draft.to_delete.is_empty());
+        draft.remove(&on_github);
+        assert_eq!((draft.comments.len(), draft.to_delete.clone()), (0, vec!["PRRC_1".to_string()]));
+        assert!(draft.needs_push());
+    }
+
+    #[test]
+    fn draft_comments_say_where_they_go() {
+        let lines = LineRef { path: "src/a.rs".into(), start: 3, end: 3, modified: true, code: String::new() };
+        let mut c = DraftComment::new(lines.clone(), "x".into(), "c".into(), None);
+        assert_eq!(c.place(), "src/a.rs:3");
+        c.reply_to = Some(ReplyTo { comment: "42".into(), author: "ann".into() });
+        assert_eq!(c.place(), "Reply to ann on src/a.rs:3");
+        let file = LineRef::file("README.md");
+        assert!(file.is_file() && !lines.is_file());
+        assert_eq!(file.place(), "README.md");
+
+        let draft = ReviewDraft { comments: vec![c.clone()], ..Default::default() };
+        assert_eq!(draft.replies_to("42").count(), 1);
+        assert_eq!(draft.replies_to("7").count(), 0);
     }
 }
