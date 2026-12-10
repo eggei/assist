@@ -236,10 +236,6 @@ pub fn sort(prs: &mut Prs) {
 /// every other PR is a group of its own. The list's order is kept otherwise. PRs whose place
 /// in their stack isn't known go to the top of it, in list order.
 pub fn stack_groups(rows: Vec<PrRecord>) -> Vec<Vec<PrRecord>> {
-    let same_stack = |a: &PrRecord, b: &PrRecord| {
-        a.info.repo_path == b.info.repo_path
-            && matches!((&a.info.stack, &b.info.stack), (Some(x), Some(y)) if x.id == y.id)
-    };
     let mut taken = vec![false; rows.len()];
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for i in 0..rows.len() {
@@ -251,14 +247,8 @@ pub fn stack_groups(rows: Vec<PrRecord>) -> Vec<Vec<PrRecord>> {
         } else {
             vec![i]
         };
-        // Highest place first. A PR whose place isn't known (0) counts as above every known
-        // one; the sort is stable, so those keep list order.
-        group.sort_by_key(|&j| {
-            std::cmp::Reverse(rows[j].info.stack.as_ref().map_or(0, |s| match s.position {
-                0 => usize::MAX,
-                n => n,
-            }))
-        });
+        // The sort is stable, so PRs at the same place keep list order.
+        group.sort_by_key(|&j| top_first(rows[j].info.stack.as_ref().map_or(0, |s| s.position)));
         for &j in &group {
             taken[j] = true;
         }
@@ -266,6 +256,98 @@ pub fn stack_groups(rows: Vec<PrRecord>) -> Vec<Vec<PrRecord>> {
     }
     let mut rows: Vec<Option<PrRecord>> = rows.into_iter().map(Some).collect();
     groups.into_iter().map(|g| g.into_iter().filter_map(|j| rows[j].take()).collect()).collect()
+}
+
+/// Both PRs are in one stack of one repo.
+fn same_stack(a: &PrRecord, b: &PrRecord) -> bool {
+    a.info.repo_path == b.info.repo_path && matches!((&a.info.stack, &b.info.stack), (Some(x), Some(y)) if x.id == y.id)
+}
+
+/// Sorts places in a stack highest first. A place that isn't known (0) counts as above
+/// every known one.
+fn top_first(position: usize) -> std::cmp::Reverse<usize> {
+    std::cmp::Reverse(match position {
+        0 => usize::MAX,
+        n => n,
+    })
+}
+
+/// One PR of a stack, as the Overview's stack navigator lists it.
+#[derive(Debug)]
+pub struct StackEntry<'a> {
+    /// `#12`, or the branch.
+    pub label: String,
+    /// Empty when nobody said.
+    pub title: String,
+    /// The PR as assist keeps it; None for one it doesn't keep.
+    pub rec: Option<&'a PrRecord>,
+    /// The PR you're looking at.
+    pub here: bool,
+    /// The GitHub page of a PR assist doesn't keep, when that's known.
+    pub url: Option<String>,
+}
+
+/// The stack a PR is in, for the Overview.
+#[derive(Debug)]
+pub struct StackNav<'a> {
+    /// Top first, the PR on the base branch last, in the PR list's order.
+    pub entries: Vec<StackEntry<'a>>,
+    /// The branch the bottom PR merges into, when known.
+    pub base: Option<String>,
+}
+
+/// The whole stack `current` is in: the PRs of it that assist keeps (`kept`, in list order,
+/// `current` among them), then the stack's other open PRs, ordered like the PR list orders a
+/// stack. None when `current` isn't stacked or nothing else of its stack is known.
+pub fn stack_nav<'a>(current: &'a PrRecord, kept: impl IntoIterator<Item = &'a PrRecord>) -> Option<StackNav<'a>> {
+    let stack = current.info.stack.as_ref()?;
+    let here = current.info.key();
+    let mut recs: Vec<&PrRecord> =
+        kept.into_iter().filter(|r| same_stack(current, r) && (!r.closed || r.info.key() == here)).collect();
+    if !recs.iter().any(|r| r.info.key() == here) {
+        recs.insert(0, current);
+    }
+    let place = |r: &PrRecord| r.info.stack.as_ref().map_or(0, |s| s.position);
+    let mut entries: Vec<(usize, StackEntry)> = recs
+        .iter()
+        .map(|r| {
+            let entry = StackEntry {
+                label: r.info.label(),
+                title: r.info.title.clone(),
+                rec: Some(*r),
+                here: r.info.key() == here,
+                url: None,
+            };
+            (place(r), entry)
+        })
+        .collect();
+    for m in &stack.members {
+        if entries.iter().any(|(_, e)| e.label == m.label) {
+            continue;
+        }
+        let url = m
+            .label
+            .strip_prefix('#')
+            .filter(|n| n.parse::<u64>().is_ok())
+            .and_then(|n| sibling_url(current.info.url.as_deref()?, n));
+        let entry = StackEntry { label: m.label.clone(), title: m.title.clone(), rec: None, here: false, url };
+        entries.push((m.position, entry));
+    }
+    if entries.len() < 2 {
+        return None;
+    }
+    entries.sort_by_key(|(position, _)| top_first(*position));
+    // Without the stack's own word, the bottom PR's base when assist keeps that PR.
+    let base = stack.base.clone().or_else(|| {
+        entries.last().filter(|(position, _)| *position == 1).and_then(|(_, e)| Some(e.rec?.info.base.clone()))
+    });
+    Some(StackNav { entries: entries.into_iter().map(|(_, e)| e).collect(), base })
+}
+
+/// The page of PR `number` in the repo of the PR whose page is `url`.
+fn sibling_url(url: &str, number: &str) -> Option<String> {
+    let (repo, last) = url.trim_end_matches('/').rsplit_once('/')?;
+    (repo.ends_with("/pull") && last.parse::<u64>().is_ok()).then(|| format!("{repo}/{number}"))
 }
 
 /// Splits groups into those that still need you and those that are approved. A stack folds
@@ -443,7 +525,7 @@ mod tests {
     fn a_stack_is_listed_together_top_to_bottom() {
         use crate::model::StackPos;
         let in_stack = |n: u64, id: &str, position: usize| {
-            let stack = Some(StackPos { id: id.into(), position, size: 3, below: None });
+            let stack = Some(StackPos { id: id.into(), position, size: 3, ..Default::default() });
             PrRecord::new(PrInfo { stack, ..info(n) })
         };
         // Newest first, as `sort` leaves them.
@@ -465,11 +547,93 @@ mod tests {
         assert_eq!(groups, vec![vec![9, 7, 5], vec![8], vec![6, 4], vec![3, 1], vec![2]]);
     }
 
+    /// A PR of stack `gh-1` at `position` of 4, with GitHub's list of the whole stack:
+    /// #11 at the bottom, then #12, #13 and #14.
+    fn in_gh_stack(n: u64, position: usize) -> PrRecord {
+        use crate::model::{StackMember, StackPos};
+        let members = (1..=4)
+            .map(|p| StackMember { label: format!("#{}", 10 + p), title: format!("Part {p}"), position: p })
+            .collect();
+        let stack =
+            StackPos { id: "gh-1".into(), position, size: 4, members, base: Some("main".into()), ..Default::default() };
+        let url = Some(format!("https://github.com/o/r/pull/{n}"));
+        PrRecord::new(PrInfo { stack: Some(stack), url, ..info(n) })
+    }
+
+    #[test]
+    fn the_stack_navigator_lists_the_whole_stack_top_first() {
+        let asks =
+            PrRecord { info: PrInfo { review_requested: true, ..in_gh_stack(13, 3).info }, ..in_gh_stack(13, 3) };
+        let kept = vec![in_gh_stack(14, 4), PrRecord::new(info(9)), asks.clone(), in_gh_stack(11, 1)];
+        let nav = stack_nav(&kept[2], &kept).expect("a stacked PR has a navigator");
+        let rows: Vec<(&str, &str, bool, bool)> =
+            nav.entries.iter().map(|e| (e.label.as_str(), e.title.as_str(), e.rec.is_some(), e.here)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("#14", "PR 14", true, false),
+                ("#13", "PR 13", true, true),
+                ("#12", "Part 2", false, false),
+                ("#11", "PR 11", true, false)
+            ],
+            "kept PRs by their own title, the one assist doesn't keep by the stack's, the PR asking you marked"
+        );
+        assert_eq!(nav.entries[2].url.as_deref(), Some("https://github.com/o/r/pull/12"), "opens on GitHub");
+        assert!(nav.entries.iter().filter(|e| e.rec.is_some()).all(|e| e.url.is_none()));
+        assert_eq!(nav.base.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn the_stack_navigator_keeps_to_one_stack() {
+        assert!(stack_nav(&PrRecord::new(info(1)), &[]).is_none(), "not stacked");
+        let other_repo = PrRecord {
+            info: PrInfo { repo_path: "/elsewhere".into(), ..in_gh_stack(12, 2).info },
+            ..in_gh_stack(12, 2)
+        };
+        let closed = PrRecord { closed: true, ..in_gh_stack(14, 4) };
+        let mut other_stack = in_gh_stack(15, 2);
+        other_stack.info.stack.as_mut().unwrap().id = "gh-2".into();
+        let current = in_gh_stack(13, 3);
+        let kept = [other_repo, closed, other_stack, current.clone()];
+        let nav = stack_nav(&kept[3], &kept).unwrap();
+        let labels: Vec<(&str, bool)> = nav.entries.iter().map(|e| (e.label.as_str(), e.rec.is_some())).collect();
+        assert_eq!(labels, [("#14", false), ("#13", true), ("#12", false), ("#11", false)]);
+    }
+
+    #[test]
+    fn an_old_record_shows_the_stack_assist_keeps() {
+        use crate::model::StackPos;
+        // Saved before stacks listed their PRs: only what assist keeps, and the bottom PR's base.
+        let old = |n: u64, position| {
+            let stack = Some(StackPos { id: "br-x".into(), position, size: 3, ..Default::default() });
+            PrRecord::new(PrInfo {
+                stack,
+                base: if position == 1 { "develop".into() } else { format!("b{}", n - 1) },
+                ..info(n)
+            })
+        };
+        let kept = [old(21, 1), old(23, 3)];
+        let nav = stack_nav(&kept[0], &kept).unwrap();
+        let labels: Vec<&str> = nav.entries.iter().map(|e| e.label.as_str()).collect();
+        assert_eq!(labels, ["#23", "#21"]);
+        assert_eq!(nav.base.as_deref(), Some("develop"));
+        assert!(stack_nav(&kept[0], &kept[..1]).is_none(), "alone, there is nothing to go to");
+        let top_only = [old(23, 3)];
+        assert!(stack_nav(&top_only[0], &top_only).is_none());
+    }
+
+    #[test]
+    fn a_stack_member_opens_beside_the_pr_on_github() {
+        assert_eq!(sibling_url("https://github.com/o/r/pull/7", "8").as_deref(), Some("https://github.com/o/r/pull/8"));
+        assert_eq!(sibling_url("https://ghe.corp/o/r/pull/7/", "8").as_deref(), Some("https://ghe.corp/o/r/pull/8"));
+        assert_eq!(sibling_url("https://github.com/o/r", "8"), None);
+    }
+
     #[test]
     fn a_stack_reads_top_first_whatever_order_the_list_has() {
         use crate::model::StackPos;
         let in_stack = |n: u64, position: usize| {
-            let stack = Some(StackPos { id: "gh-1".into(), position, size: 4, below: None });
+            let stack = Some(StackPos { id: "gh-1".into(), position, size: 4, ..Default::default() });
             PrRecord::new(PrInfo { stack, ..info(n) })
         };
         // Oldest first, and a PR whose place isn't known yet.
@@ -482,7 +646,7 @@ mod tests {
     fn a_stack_folds_into_approved_only_when_all_of_it_is_approved() {
         use crate::model::{MyReview, StackPos};
         let rec = |n: u64, stacked: bool, approved: bool| {
-            let stack = stacked.then(|| StackPos { id: "gh-1".into(), position: 0, size: 2, below: None });
+            let stack = stacked.then(|| StackPos { id: "gh-1".into(), position: 0, size: 2, ..Default::default() });
             let my_review = approved.then_some(MyReview::Approved);
             PrRecord::new(PrInfo { stack, my_review, ..info(n) })
         };

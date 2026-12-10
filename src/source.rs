@@ -12,7 +12,7 @@ use serde::Deserialize;
 
 use crate::model::{
     ActionKind, BlockReason, Ci, DraftComment, MergeBlock, MyReview, OwnStatus, PrInfo, PrRecord, ReviewEvent,
-    ReviewedStatus, SourceKind, StackPos,
+    ReviewedStatus, SourceKind, StackMember, StackPos,
 };
 use crate::{process, store};
 
@@ -484,8 +484,17 @@ struct GhStack {
     number: u64,
     #[serde(default)]
     open: bool,
+    /// The branch the stack merges into.
+    #[serde(default)]
+    base: Option<GhRef>,
     #[serde(default)]
     pull_requests: Vec<GhStackPr>,
+}
+
+#[derive(Deserialize)]
+struct GhRef {
+    #[serde(rename = "ref")]
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -496,7 +505,8 @@ struct GhStackPr {
 }
 
 /// Places in GitHub's stacked PRs, by PR number. Only open PRs count, and it takes two
-/// of them to make a stack.
+/// of them to make a stack. GitHub names the PRs by number only, so their titles are
+/// left for [`name_members`].
 fn positions_from_stacks(stacks: &[GhStack]) -> HashMap<u64, StackPos> {
     let mut out = HashMap::new();
     for s in stacks.iter().filter(|s| s.open) {
@@ -505,6 +515,11 @@ fn positions_from_stacks(stacks: &[GhStack]) -> HashMap<u64, StackPos> {
         if open.len() < 2 {
             continue;
         }
+        let members: Vec<StackMember> = open
+            .iter()
+            .enumerate()
+            .map(|(i, n)| StackMember { label: format!("#{n}"), title: String::new(), position: i + 1 })
+            .collect();
         for (i, n) in open.iter().enumerate() {
             out.insert(
                 *n,
@@ -513,11 +528,22 @@ fn positions_from_stacks(stacks: &[GhStack]) -> HashMap<u64, StackPos> {
                     position: i + 1,
                     size: open.len(),
                     below: i.checked_sub(1).map(|b| format!("#{}", open[b])),
+                    members: members.clone(),
+                    base: s.base.as_ref().map(|b| b.name.clone()).filter(|b| !b.is_empty()),
                 },
             );
         }
     }
     out
+}
+
+/// Fills in the titles a stack's members lack, by label.
+fn name_members(stack: &mut StackPos, titles: &HashMap<String, String>) {
+    for m in stack.members.iter_mut().filter(|m| m.title.is_empty()) {
+        if let Some(t) = titles.get(&m.label) {
+            m.title = t.clone();
+        }
+    }
 }
 
 /// An open PR (or branch) and the branch it's based on, for working out stacks without
@@ -527,6 +553,7 @@ struct Link {
     base: String,
     /// How the PR list names it: `#12`, or the branch.
     label: String,
+    title: String,
 }
 
 fn parent_of<'a>(by_head: &HashMap<&str, &'a Link>, l: &Link) -> Option<&'a Link> {
@@ -556,12 +583,31 @@ fn positions_from_bases(links: &[Link]) -> HashMap<String, StackPos> {
         let s = size.entry(root.as_str()).or_default();
         *s = (*s).max(depth + 1);
     }
+    // Each stack's PRs from the bottom up; at the same height, in the links' order.
+    let mut members: HashMap<&str, Vec<StackMember>> = HashMap::new();
+    for (l, (depth, root)) in links.iter().zip(&walked) {
+        let m = StackMember { label: l.label.clone(), title: l.title.clone(), position: depth + 1 };
+        members.entry(root.as_str()).or_default().push(m);
+    }
+    for m in members.values_mut() {
+        m.sort_by_key(|m| m.position);
+    }
     let mut out = HashMap::new();
     for (l, (depth, root)) in links.iter().zip(&walked) {
         let n = size[root.as_str()];
         if n >= 2 {
             let below = parent_of(&by_head, l).map(|p| p.label.clone());
-            out.insert(l.head.clone(), StackPos { id: format!("br-{root}"), position: depth + 1, size: n, below });
+            out.insert(
+                l.head.clone(),
+                StackPos {
+                    id: format!("br-{root}"),
+                    position: depth + 1,
+                    size: n,
+                    below,
+                    members: members[root.as_str()].clone(),
+                    base: by_head.get(root.as_str()).map(|r| r.base.clone()),
+                },
+            );
         }
     }
     out
@@ -569,6 +615,7 @@ fn positions_from_bases(links: &[Link]) -> HashMap<String, StackPos> {
 
 /// Marks the PRs that are stacked. GitHub's stacks come first; PRs outside them are chained
 /// through their base branches, using every open PR (`all_open` says `prs` already is that).
+/// The same list names the PRs of a stack that `prs` doesn't have.
 fn add_gh_stacks(repo: &Path, prs: &mut [PrInfo], all_open: bool) {
     let Some(name) = prs.first().map(|p| p.repo_name.clone()) else { return };
     let stacks = run("gh", &["api", &format!("repos/{name}/stacks?per_page=100")], repo)
@@ -584,32 +631,53 @@ fn add_gh_stacks(repo: &Path, prs: &mut [PrInfo], all_open: bool) {
         p.stack = p.number.and_then(|n| from_github.get(&n).cloned());
     }
     let trunk = default_branch(repo);
-    if prs.iter().all(|p| p.stack.is_some() || p.base == trunk) {
-        return;
+    let to_chain = !prs.iter().all(|p| p.stack.is_some() || p.base == trunk);
+    let unnamed = prs
+        .iter()
+        .filter_map(|p| p.stack.as_ref())
+        .flat_map(|s| &s.members)
+        .any(|m| !prs.iter().any(|p| p.label() == m.label));
+    let links = if to_chain || unnamed { open_links(repo, &name, prs, all_open) } else { None };
+    if to_chain && let Some(links) = &links {
+        let chains = positions_from_bases(links);
+        for p in prs.iter_mut().filter(|p| p.stack.is_none()) {
+            p.stack = chains.get(&p.branch).cloned();
+        }
     }
-    let link = |n: u64, head: &str, base: &str| Link { head: head.into(), base: base.into(), label: format!("#{n}") };
-    let links: Vec<Link> = if all_open {
-        prs.iter().filter_map(|p| Some(link(p.number?, &p.branch, &p.base))).collect()
-    } else {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Branches {
-            number: u64,
-            head_ref_name: String,
-            base_ref_name: String,
-        }
-        let args = ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName,baseRefName"];
-        match run("gh", &args, repo).and_then(|s| Ok(serde_json::from_str::<Vec<Branches>>(&s)?)) {
-            Ok(all) => all.iter().map(|b| link(b.number, &b.head_ref_name, &b.base_ref_name)).collect(),
-            Err(e) => {
-                log::warn!("listing branches of {name} for stacks: {e:#}");
-                return;
-            }
-        }
+    let mut titles: HashMap<String, String> =
+        links.iter().flatten().map(|l| (l.label.clone(), l.title.clone())).collect();
+    titles.extend(prs.iter().map(|p| (p.label(), p.title.clone())));
+    for s in prs.iter_mut().filter_map(|p| p.stack.as_mut()) {
+        name_members(s, &titles);
+    }
+}
+
+/// Every open PR's branches and title. `prs` is that list already when `all_open`.
+fn open_links(repo: &Path, name: &str, prs: &[PrInfo], all_open: bool) -> Option<Vec<Link>> {
+    let link = |n: u64, head: &str, base: &str, title: &str| Link {
+        head: head.into(),
+        base: base.into(),
+        label: format!("#{n}"),
+        title: title.into(),
     };
-    let chains = positions_from_bases(&links);
-    for p in prs.iter_mut().filter(|p| p.stack.is_none()) {
-        p.stack = chains.get(&p.branch).cloned();
+    if all_open {
+        return Some(prs.iter().filter_map(|p| Some(link(p.number?, &p.branch, &p.base, &p.title))).collect());
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Branches {
+        number: u64,
+        title: String,
+        head_ref_name: String,
+        base_ref_name: String,
+    }
+    let args = ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,headRefName,baseRefName"];
+    match run("gh", &args, repo).and_then(|s| Ok(serde_json::from_str::<Vec<Branches>>(&s)?)) {
+        Ok(all) => Some(all.iter().map(|b| link(b.number, &b.head_ref_name, &b.base_ref_name, &b.title)).collect()),
+        Err(e) => {
+            log::warn!("listing branches of {name} for stacks: {e:#}");
+            None
+        }
     }
 }
 
@@ -630,6 +698,7 @@ fn add_git_stacks(repo: &Path, branches: &mut [PrInfo], ahead: &HashMap<String, 
             head: b.branch.clone(),
             base: parent.map_or_else(|| b.base.clone(), |p| p.branch.clone()),
             label: b.branch.clone(),
+            title: b.title.clone(),
         });
     }
     let chains = positions_from_bases(&links);
@@ -1527,16 +1596,49 @@ mod tests {
         ]"#;
         let stacks: Vec<GhStack> = serde_json::from_str(json).unwrap();
         let pos = positions_from_stacks(&stacks);
-        assert_eq!(pos[&39], StackPos { id: "gh-40".into(), position: 1, size: 3, below: None });
+        let unnamed = |n: u64, position| StackMember { label: format!("#{n}"), title: String::new(), position };
+        assert_eq!(
+            pos[&39],
+            StackPos {
+                id: "gh-40".into(),
+                position: 1,
+                size: 3,
+                below: None,
+                members: vec![unnamed(39, 1), unnamed(43, 2), unnamed(44, 3)],
+                base: Some("main".into()),
+            }
+        );
         assert_eq!(pos[&44].describe(), "stack 3/3 · on #43");
+        assert_eq!(pos[&44].members, pos[&39].members, "every PR of the stack lists all of it");
         assert!(!pos.contains_key(&29), "one open PR left isn't a stack");
         assert!(!pos.contains_key(&18), "a closed stack");
     }
 
     #[test]
+    fn a_stacks_prs_get_their_titles_by_label() {
+        let mut s = StackPos {
+            members: vec![
+                StackMember { label: "#39".into(), title: String::new(), position: 1 },
+                StackMember { label: "#43".into(), title: "Kept title".into(), position: 2 },
+                StackMember { label: "#44".into(), title: String::new(), position: 3 },
+            ],
+            ..Default::default()
+        };
+        let titles: HashMap<String, String> =
+            [("#39", "Add types"), ("#43", "Other")].map(|(l, t)| (l.to_string(), t.to_string())).into();
+        name_members(&mut s, &titles);
+        let names: Vec<&str> = s.members.iter().map(|m| m.title.as_str()).collect();
+        assert_eq!(names, ["Add types", "Kept title", ""], "a title it has stays; one nobody knows stays empty");
+    }
+
+    #[test]
     fn prs_on_other_prs_branches_form_stacks() {
-        let link =
-            |n: u64, head: &str, base: &str| Link { head: head.into(), base: base.into(), label: format!("#{n}") };
+        let link = |n: u64, head: &str, base: &str| Link {
+            head: head.into(),
+            base: base.into(),
+            label: format!("#{n}"),
+            title: format!("PR {n}"),
+        };
         let links = vec![
             link(78, "types", "main"),
             link(79, "publish", "types"),
@@ -1548,7 +1650,17 @@ mod tests {
             link(91, "loop-b", "loop-a"),
         ];
         let pos = positions_from_bases(&links);
-        assert_eq!(pos["types"], StackPos { id: "br-types".into(), position: 1, size: 4, below: None });
+        let types = &pos["types"];
+        assert_eq!((types.id.as_str(), types.position, types.size, &types.below), ("br-types", 1, 4, &None));
+        assert_eq!(types.base.as_deref(), Some("main"));
+        let members: Vec<(&str, &str, usize)> =
+            types.members.iter().map(|m| (m.label.as_str(), m.title.as_str(), m.position)).collect();
+        assert_eq!(
+            members,
+            [("#78", "PR 78", 1), ("#79", "PR 79", 2), ("#81", "PR 81", 3), ("#80", "PR 80", 3), ("#83", "PR 83", 4)],
+            "the whole stack from the bottom up, and nothing outside it"
+        );
+        assert_eq!(pos["picker"].members, types.members);
         assert_eq!(pos["picker"].describe(), "stack 4/4 · on #81");
         assert_eq!(pos["vocalize"].describe(), "stack 3/4 · on #79");
         assert!(!pos.contains_key("alone"));

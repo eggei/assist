@@ -234,7 +234,7 @@ fn renumber(items: &mut [WalkItem], first: usize) {
 
 /// A PR's place in a stack: GitHub's stacked PRs (`gh stack`), or PRs (or branches) that
 /// build on each other's branches.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackPos {
     /// The same for every PR of one stack: GitHub's stack number, or the bottom branch.
     pub id: String,
@@ -244,6 +244,25 @@ pub struct StackPos {
     pub size: usize,
     /// The PR (`#12`) or branch this one sits on. None at the bottom.
     pub below: Option<String>,
+    /// Every open PR of the stack, this one too, from the bottom up, including those assist
+    /// doesn't keep. Empty in records saved before assist listed them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<StackMember>,
+    /// The branch the bottom of the stack merges into, when the listing says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// One open PR of a stack, as the listing names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackMember {
+    /// `#12`, or the branch of a branch-based PR: what [`PrInfo::label`] says.
+    pub label: String,
+    /// Empty when the listing didn't say.
+    #[serde(default)]
+    pub title: String,
+    /// Its place, as in [`StackPos::position`].
+    pub position: usize,
 }
 
 impl StackPos {
