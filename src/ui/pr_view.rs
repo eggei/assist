@@ -312,6 +312,10 @@ impl Workspace {
         if let Some(status) = self.render_own_status(p, rec, cx) {
             col = col.child(status);
         }
+        // In a stack: the whole of it, with this PR's place, and a way to the others.
+        if let Some(stack) = self.render_stack_nav(p, rec, cx) {
+            col = col.child(stack);
+        }
         let Some(r) = &rec.review else {
             // Before a review: the author's own description and the conversation so far.
             let k = key.clone();
@@ -528,6 +532,62 @@ impl Workspace {
                     .text_color(p.faint)
                     .child(format!("Reviewed {}", r.created_at.with_timezone(&chrono::Local).format("%b %d %H:%M"))),
             ),
+        )
+    }
+
+    /// The stack the PR is in, from the top down to the base branch as the PR list orders it,
+    /// with this PR marked. A click on another PR of the stack opens it here; one assist
+    /// doesn't keep opens on GitHub.
+    fn render_stack_nav(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let nav = crate::sync::stack_nav(rec, self.prs.values())?;
+        // A thin rule on the left, as the PR list draws a stack.
+        let mut rows = v_flex().gap_0p5().pl_1().ml(px(4.)).border_l_1().border_color(p.border);
+        for e in &nav.entries {
+            let id = format!("stack-row-{}", e.label);
+            let selector = id.clone();
+            let row = h_flex()
+                .id(sid(id))
+                .debug_selector(move || selector)
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded(px(4.))
+                .text_sm()
+                .child(div().flex_none().text_xs().text_color(p.faint).child(e.label.clone()))
+                .child(div().flex_1().min_w_0().truncate().child(e.title.clone()));
+            let row = match (e.here, e.rec, e.url.clone()) {
+                (true, _, _) => row.bg(p.selected).font_weight(FontWeight::MEDIUM).child(state("you are here", p.fg)),
+                (false, Some(other), _) => {
+                    let key = other.info.key();
+                    row.cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .children(stack_cue(p, other))
+                        .on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx)))
+                }
+                (false, None, Some(url)) => row
+                    .cursor_pointer()
+                    .text_color(p.muted)
+                    .hover(|s| s.bg(p.hover).text_color(p.fg))
+                    .child(Icon::new(IconName::ExternalLink).size_3().flex_none())
+                    .on_click(move |_, _, cx| cx.open_url(&url)),
+                (false, None, None) => row.text_color(p.muted),
+            };
+            rows = rows.child(row);
+        }
+        let count = nav.entries.len();
+        Some(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(heading(p, "Stack"))
+                        .child(div().text_xs().text_color(p.faint).child(format!("{count} PRs"))),
+                )
+                .child(rows)
+                .when_some(nav.base, |d, base| {
+                    d.child(div().pl(px(17.)).text_xs().text_color(p.muted).child(format!("on {base}")))
+                }),
         )
     }
 
@@ -1298,6 +1358,26 @@ fn header_meta(p: &Pal, rec: &PrRecord) -> Vec<Part> {
     parts
 }
 
+/// Where another PR of the stack stands, in a word, when that isn't the default.
+fn stack_cue(p: &Pal, rec: &PrRecord) -> Option<Div> {
+    let i = &rec.info;
+    Some(if i.is_approved() {
+        state("approved", p.green)
+    } else if i.my_review == Some(MyReview::ChangesRequested)
+        || i.review_decision.as_deref() == Some("CHANGES_REQUESTED")
+    {
+        state("changes requested", p.red)
+    } else if i.review_requested {
+        state("asks you", p.yellow)
+    } else if Workspace::is_mine(rec) {
+        state("yours", p.muted)
+    } else if i.is_draft {
+        state("draft", p.muted)
+    } else {
+        return None;
+    })
+}
+
 /// Width of the chevron slot, and of each level of indent in the file tree.
 const TREE_INDENT: f32 = 12.;
 
@@ -1391,6 +1471,46 @@ mod tests {
         draw(cx);
         assert!(!is_open(cx), "a click on the header folds it");
         assert!(cx.debug_bounds("item-head-W1").is_none(), "folded to one line");
+    }
+
+    /// On a stacked PR the Overview lists the whole stack with this PR marked, and a click on
+    /// another PR of it opens that one.
+    #[gpui::test]
+    fn the_overview_goes_to_another_pr_of_the_stack(cx: &mut TestAppContext) {
+        use crate::model::{PrInfo, StackMember, StackPos};
+        let stacked = |n: u64, position| {
+            let members = (1..=3)
+                .map(|p| StackMember { label: format!("#{}", 10 + p), title: format!("Part {p}"), position: p })
+                .collect();
+            let stack = StackPos { id: "gh-1".into(), position, size: 3, members, ..Default::default() };
+            let url = Some(format!("https://github.com/o/r/pull/{n}"));
+            // From git, so opening it asks GitHub for nothing.
+            let source = crate::model::SourceKind::Git;
+            PrRecord::new(PrInfo { stack: Some(stack), url, source, ..crate::actions::tests::info(n) })
+        };
+        let asks = PrRecord { info: PrInfo { review_requested: true, ..stacked(11, 1).info }, ..stacked(11, 1) };
+        let top = stacked(13, 3);
+        let (top_key, top_sha) = (top.info.key(), top.info.head_sha.clone());
+        let (ws, mut vcx) = show(cx, asks, Tab::Overview);
+        let cx = &mut vcx;
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.insert(top_key.clone(), top);
+                // Nor does it load the diff.
+                let state = cx.new(|cx| gpui_kit::component::diff::DiffState::new(Vec::new(), cx));
+                ws.diffs.insert(top_key.clone(), crate::app::LoadedDiff { sha: top_sha, files: Vec::new(), state });
+            })
+        });
+        draw(cx);
+
+        let here = cx.debug_bounds("stack-row-#11").expect("the PR asking you is listed");
+        let up = cx.debug_bounds("stack-row-#13").expect("the top of the stack is listed");
+        let between = cx.debug_bounds("stack-row-#12").expect("a PR assist doesn't keep is listed too");
+        assert!(up.origin.y < between.origin.y && between.origin.y < here.origin.y, "top first, as the list has it");
+
+        cx.simulate_click(up.center(), Modifiers::default());
+        draw(cx);
+        assert_eq!(ws.read_with(cx, |ws, _| ws.selected.clone()), Some(top_key), "the click opens #13");
     }
 
     /// The suggested title is never cut off: a long one wraps onto more lines.

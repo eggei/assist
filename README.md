@@ -25,6 +25,8 @@ When assist is opened from Finder or the Dock, it takes `PATH` (and `CLAUDE_CONF
 
 To add a repo, open the project picker at the top right, choose **Open project…** and pick a local clone. The picker switches between projects (or **All projects**) and removes the active one from assist. Every watched repo keeps being polled, so review requests reach you even for projects you aren't looking at.
 
+PRs that build on each other (GitHub's stacked PRs, or PRs based on another open PR's branch) are listed together as a stack, top first. A stacked PR's Overview lists its whole stack the same way, down to the branch the stack merges into, and marks where this PR sits. A click on another PR of the stack opens it in assist; one assist doesn't keep opens on GitHub.
+
 Only one assist runs at a time. A second copy says so and quits.
 
 To check the agent plumbing without the UI, run this on a PR the app keeps (one that asks for your review, or one you opened):
