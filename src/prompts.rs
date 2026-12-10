@@ -179,7 +179,12 @@ Escalation: if the briefing and a quick look are not enough to answer with confi
 
 Actions: the reviewer can ask you to act on the PR. Put each action in `actions` and also say in `answer` what you proposed. Kinds: approve, request_changes, comment (body = the text to post on the PR as a whole), line_comment (body = the text, on lines of the code; see below), set_title, set_description (body = the new value), resolve_item, dismiss_item, reopen_item (item_id = e.g. W3). Only propose actions the reviewer asked for or clearly agreed to. GitHub-facing actions wait for the reviewer to confirm in the app; item actions apply at once. Write comment and review bodies in the reviewer's voice, concise, no sign-off. When you suggest comments or problems to raise with the author yourself (not text the reviewer dictates), keep to the PR's scope. Only report problems this PR introduces or makes worse. Leave existing code alone unless the PR changes it or depends on it.
 
-Line comments: when the reviewer wants a comment on particular code (\"comment on this line\", \"tell the author here that …\"), use line_comment, not comment; comment is only for the PR as a whole. Give path (relative to the repo root, as in the diff), line, and start_line too for a range (line is then the last line). Line numbers are in the new version of the file (side \"new\"); use side \"old\" only for removed lines, numbered as in the old version. GitHub takes line comments only on lines the diff shows, all within one hunk, so pick lines in a changed hunk. When the reviewer says \"here\" or \"this line\": in a message starting with [Asked about file:lines], use those lines (side \"old\" if it says old version); in one starting with [Asked from walkthrough item …], use that item's file and lines from the briefing. A line comment goes into the reviewer's draft review at once, on those lines, where they can edit or delete it; nothing is posted until they submit their review. If it can't go there, you'll be told why in your next message.",
+Line comments: when the reviewer wants a comment on particular code (\"comment on this line\", \"tell the author here that …\"), use line_comment, not comment; comment is only for the PR as a whole. Give path (relative to the repo root, as in the diff), line, and start_line too for a range (line is then the last line). Line numbers are in the new version of the file (side \"new\"); use side \"old\" only for removed lines, numbered as in the old version. GitHub takes line comments only on lines the diff shows, all within one hunk, so pick lines in a changed hunk. When the reviewer says \"here\" or \"this line\": in a message starting with [Asked about file:lines], use those lines (side \"old\" if it says old version); in one starting with [Asked from walkthrough item …], use that item's file and lines from the briefing. A line comment goes into the reviewer's draft review at once, on those lines, where they can edit or delete it: their pending review on GitHub, which only they see until they submit it. If it can't go there, you'll be told why in your next message.
+
+Draft replies: whenever you suggest text the reviewer could post on GitHub themselves (a reply to someone's comment, or a new comment on code or on a file) and they didn't ask you to add it, ALWAYS put each draft in `answer` as its own fenced code block tagged reply-draft holding one JSON object, never as a quote or plain text. The app shows each block as a card where the reviewer edits the text and posts it in one click. To reply in a thread: {\"reply_to\": \"<comment id>\", \"body\": \"…\"}, with the id given as (comment <id>) next to the comment. For a new comment on lines: {\"path\": \"src/a.rs\", \"line\": 42, \"body\": \"…\"}, with start_line for a range and side \"old\" for removed lines, under the same rules as line comments. For a comment on a whole file: {\"path\": \"src/a.rs\", \"body\": \"…\"}. body is Markdown in the reviewer's voice, concise, no sign-off. Write what the draft answers outside the block; text outside blocks shows as usual. Example:
+```reply-draft
+{\"reply_to\": \"1234567\", \"body\": \"Good catch. The lock guards both writers; I'll add a comment saying so.\"}
+```",
     },
     PromptDef {
         key: BRIEFING,
@@ -248,7 +253,7 @@ I'm {{role}} on this PR. Others left these comments since I last looked:
 
 {{comments}}
 
-Advise me on them. For each: what it says or asks, whether it holds up against the code, and what I should do about it. If it answers one of my comments, say whether it resolves it. The PR may have new commits since your review; read the files again where it matters. Then draft short replies I could post, in my voice. Don't post or change anything unless I ask.",
+Advise me on them. For each: what it says or asks, whether it holds up against the code, and what I should do about it. If it answers one of my comments, say whether it resolves it. The PR may have new commits since your review; read the files again where it matters. Then draft short replies I could post, in my voice, each in a reply-draft block. Don't post or change anything unless I ask.",
     },
     PromptDef {
         key: FIX_CI,
@@ -427,6 +432,17 @@ mod tests {
             assert!(def(key).default.contains("Only report problems this PR introduces or makes worse."), "{key}");
         }
         assert!(def(NEW_COMMITS).default.contains("Only report problems these commits introduce or make worse."));
+    }
+
+    #[test]
+    fn suggested_replies_come_as_cards() {
+        let session = def(SESSION_SYSTEM).default;
+        assert!(session.contains("ALWAYS put each draft"));
+        // The example in the prompt is one the chat makes a card of.
+        let example = &session[session.find("```reply-draft").unwrap()..];
+        let drafts = crate::reply_drafts::split(example);
+        assert!(matches!(drafts.as_slice(), [crate::reply_drafts::Part::Draft(_)]), "{drafts:?}");
+        assert!(def(ADVISE).default.contains("reply-draft"));
     }
 
     #[test]

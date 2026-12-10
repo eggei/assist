@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -797,6 +798,43 @@ pub struct GithubComment {
     pub body: String,
 }
 
+/// A draft reply or comment the review session proposed in the chat, as you left it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplyCard {
+    /// The text as you edited it; empty while it's the text proposed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    #[serde(default)]
+    pub state: CardState,
+    /// Why the last try to post it failed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+    /// The comment it became in your draft review, when it went on your pending review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
+}
+
+impl ReplyCard {
+    /// The card of the `n`th draft in the chat message written at `at`.
+    pub fn id(at: DateTime<Utc>, n: usize) -> String {
+        format!("{}-{n}", at.timestamp_millis())
+    }
+}
+
+/// Where a proposed draft stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardState {
+    /// Waiting for you to post or discard it.
+    #[default]
+    Open,
+    /// Posted on GitHub.
+    Posted,
+    /// On your pending review, to go out with it.
+    Pending,
+    Discarded,
+}
+
 /// Your review as you write it in the Review tab, until you submit it. Its comments live
 /// on your pending review on GitHub too, so you can finish it here or on github.com.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -982,6 +1020,10 @@ pub struct PrRecord {
     /// Text typed but not yet sent or added.
     #[serde(default, skip_serializing_if = "Unsent::is_empty")]
     pub unsent: Unsent,
+    /// The draft replies and comments the review session proposed in the chat, as you
+    /// left them, by card id (see [`ReplyCard::id`]). A card not here is untouched.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reply_cards: BTreeMap<String, ReplyCard>,
     /// Your own PR as you last saw it. None until assist first sees it as yours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
@@ -1020,6 +1062,7 @@ impl PrRecord {
             pending_review: None,
             draft: ReviewDraft::default(),
             unsent: Unsent::default(),
+            reply_cards: BTreeMap::new(),
             seen: None,
             babysit: None,
             format: crate::store::FORMAT,

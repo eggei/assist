@@ -13,6 +13,7 @@
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
 //! - `threads`: the comment threads in the Overview's Conversation
+//! - `reply_cards`: draft replies the review session proposes, as cards in the chat
 
 mod babysit;
 mod composer;
@@ -22,6 +23,7 @@ mod image_view;
 mod joint;
 mod own;
 mod prompt_editor;
+mod reply_cards;
 mod review;
 mod review_draft;
 mod row_menu;
@@ -41,6 +43,7 @@ pub use find::{
 };
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use reply_cards::ReplyCardsUi;
 pub use review_draft::PendingUi;
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
@@ -222,6 +225,8 @@ pub struct Workspace {
     pub threads: ThreadsUi,
     /// Drafts going up to (and coming from) your pending reviews on GitHub.
     pub pending: PendingUi,
+    /// The draft replies the review session proposed, as cards in the chat.
+    pub reply_cards: ReplyCardsUi,
     subs: Vec<Subscription>,
 }
 
@@ -480,6 +485,7 @@ impl Workspace {
             overview_press: None,
             threads: ThreadsUi::default(),
             pending: PendingUi::default(),
+            reply_cards: ReplyCardsUi::default(),
             subs,
         };
         window.focus(&this.focus, cx);
@@ -1021,6 +1027,7 @@ impl Workspace {
         self.review_inputs.remove(key);
         self.submit_errors.remove(key);
         self.pending.forget(key);
+        self.reply_cards.forget(key);
         if self.composer.as_ref().is_some_and(|c| c.key == key) {
             self.composer = None;
         }
