@@ -8,7 +8,7 @@ use std::fmt;
 /// An action you can run from the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Shortcut {
-    /// Approve the PR from the Review tab's final comment.
+    /// Approve the PR from the Review tab, after a confirmation.
     Approve,
     /// Focus the review session's box, quoting any selected text.
     AskSession,
@@ -31,8 +31,8 @@ pub enum Scope {
     Window,
     /// Anywhere in the PR view.
     PrView,
-    /// While typing in the Review tab's final comment.
-    FinalComment,
+    /// Anywhere in the Review tab, its text boxes included.
+    ReviewTab,
     /// While typing in the review session's box.
     SessionInput,
 }
@@ -83,7 +83,10 @@ impl Shortcut {
     /// When it works and what it does, for the Settings view.
     pub fn about(self) -> &'static str {
         match self {
-            Shortcut::Approve => "In the Review tab's final comment: approves the PR, like the Approve button.",
+            Shortcut::Approve => {
+                "In the Review tab, even while typing: asks to approve the PR, like the Approve \
+                 button. Enter confirms, Esc cancels."
+            }
             Shortcut::AskSession => {
                 "Anywhere in a PR: puts the cursor in the review session's box, with any text you \
                  selected quoted in it."
@@ -103,7 +106,7 @@ impl Shortcut {
 
     pub fn scope(self) -> Scope {
         match self {
-            Shortcut::Approve => Scope::FinalComment,
+            Shortcut::Approve => Scope::ReviewTab,
             Shortcut::AskSession | Shortcut::RefreshPr | Shortcut::OpenOnGithub => Scope::PrView,
             Shortcut::AskInClaudeCode => Scope::SessionInput,
             Shortcut::NextPr | Shortcut::PreviousPr => Scope::Window,
@@ -278,8 +281,12 @@ pub fn is_default(overrides: &BTreeMap<String, String>, s: Shortcut) -> bool {
 }
 
 /// Keys assist or the text boxes already use, everywhere.
-const BUILT_IN: [(&str, &str); 10] = [
+const BUILT_IN: [(&str, &str); 14] = [
     ("cmd-q", "Quit"),
+    ("cmd-1", "Overview tab"),
+    ("cmd-2", "Walkthrough tab"),
+    ("cmd-3", "Files tab"),
+    ("cmd-4", "Review tab"),
     ("cmd-f", "Find"),
     ("cmd-g", "Find next"),
     ("shift-cmd-g", "Find previous"),

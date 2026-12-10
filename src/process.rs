@@ -479,7 +479,9 @@ mod tests {
             let out = block_on(job_at(priority, None, || {
                 let mut cmd = Command::new("sh");
                 cmd.args(["-c", "ps -o pri= -p $$"]);
-                output(cmd, None, Duration::from_secs(5)).unwrap()
+                // Generous: on a busy machine (a full `cargo test`, a build) macOS gives a
+                // background process very little time, and even this `ps` can take seconds.
+                output(cmd, None, Duration::from_secs(60)).unwrap()
             }));
             String::from_utf8_lossy(&out.stdout).trim().parse::<i32>().unwrap()
         };

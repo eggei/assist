@@ -36,7 +36,8 @@ use gpui_kit::*;
 
 use crate::app::{
     ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, NextPr,
-    OpenOnGithub, Pane, Part, PartView, PreviousPr, RefreshPr, Workspace,
+    OpenOnGithub, Pane, Part, PartView, PreviousPr, RefreshPr, ShowFiles, ShowOverview, ShowReview, ShowWalkthrough,
+    Tab, Workspace,
 };
 use theme::*;
 
@@ -82,6 +83,7 @@ impl Render for Workspace {
             );
         let zoom = self.render_zoom(&p, window, cx);
         let onboarding = self.render_onboarding(&p, cx);
+        let approve_confirm = self.render_approve_confirm(&p, cx);
         v_flex()
             .id("workspace")
             .key_context(FIND_CONTEXT)
@@ -98,6 +100,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenOnGithub, _, cx| this.open_on_github(cx)))
             .on_action(cx.listener(|this, _: &NextPr, _, cx| this.step_pr(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousPr, _, cx| this.step_pr(false, cx)))
+            .on_action(cx.listener(|this, _: &ShowOverview, _, cx| this.show_tab(Tab::Overview, cx)))
+            .on_action(cx.listener(|this, _: &ShowWalkthrough, _, cx| this.show_tab(Tab::Walkthrough, cx)))
+            .on_action(cx.listener(|this, _: &ShowFiles, _, cx| this.show_tab(Tab::Files, cx)))
+            .on_action(cx.listener(|this, _: &ShowReview, _, cx| this.show_tab(Tab::Review, cx)))
             .on_action(cx.listener(|this, _: &CloseFind, window, cx| {
                 // Esc closes the image zoom first, then the find bar, then forgets the PRs
                 // picked with Cmd+click.
@@ -115,6 +121,7 @@ impl Render for Workspace {
             .child(self.render_status_bar(&p, cx))
             .children(self.render_row_menu())
             .when_some(zoom, |d, z| d.child(z))
+            .children(approve_confirm)
             .when_some(onboarding, |d, o| d.child(o))
     }
 }
