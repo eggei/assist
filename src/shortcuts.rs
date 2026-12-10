@@ -14,6 +14,8 @@ pub enum Shortcut {
     AskSession,
     /// Ask what the review session's box holds in Claude Code in the terminal.
     AskInClaudeCode,
+    /// Get the latest on the open PR from GitHub, like the refresh button in its header.
+    RefreshPr,
 }
 
 /// Where a shortcut works. Two shortcuts on the same keys clash only where both work.
@@ -34,7 +36,8 @@ impl Scope {
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 3] = [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode];
+    pub const ALL: [Shortcut; 4] =
+        [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode, Shortcut::RefreshPr];
 
     /// The name in config.toml's `[shortcuts]` table.
     pub fn id(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Shortcut {
             Shortcut::Approve => "approve",
             Shortcut::AskSession => "ask_session",
             Shortcut::AskInClaudeCode => "ask_in_claude_code",
+            Shortcut::RefreshPr => "refresh_pr",
         }
     }
 
@@ -50,6 +54,7 @@ impl Shortcut {
             Shortcut::Approve => "Approve",
             Shortcut::AskSession => "Ask the review session",
             Shortcut::AskInClaudeCode => "Ask in Claude Code",
+            Shortcut::RefreshPr => "Refresh the PR",
         }
     }
 
@@ -64,13 +69,17 @@ impl Shortcut {
             Shortcut::AskInClaudeCode => {
                 "In the review session's box: asks it in Claude Code, like the Claude Code button."
             }
+            Shortcut::RefreshPr => {
+                "Anywhere in a PR: gets the latest on it from GitHub (reviews, CI, new commits, \
+                 comments, the description), like the refresh button next to its title."
+            }
         }
     }
 
     pub fn scope(self) -> Scope {
         match self {
             Shortcut::Approve => Scope::FinalComment,
-            Shortcut::AskSession => Scope::PrView,
+            Shortcut::AskSession | Shortcut::RefreshPr => Scope::PrView,
             Shortcut::AskInClaudeCode => Scope::SessionInput,
         }
     }
@@ -79,6 +88,7 @@ impl Shortcut {
         let (shift, key) = match self {
             Shortcut::Approve | Shortcut::AskInClaudeCode => (false, "enter"),
             Shortcut::AskSession => (true, "c"),
+            Shortcut::RefreshPr => (false, "r"),
         };
         Combo { cmd: true, ctrl: false, alt: false, shift, key: key.into() }
     }

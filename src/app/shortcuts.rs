@@ -10,7 +10,7 @@ use gpui_kit::*;
 use super::*;
 use crate::shortcuts::{self, Combo, Shortcut};
 
-actions!(assist_shortcuts, [ApproveReview, AskReviewSession, AskInClaudeCode]);
+actions!(assist_shortcuts, [ApproveReview, AskReviewSession, AskInClaudeCode, RefreshPr]);
 
 /// The key context around the Review tab's final comment.
 pub const FINAL_COMMENT: &str = "FinalComment";
@@ -27,6 +27,7 @@ fn key_binding(s: Shortcut, combo: &Combo, cx: &App) -> Option<KeyBinding> {
         Shortcut::Approve => (Box::new(ApproveReview), Some(format!("{FINAL_COMMENT} > Input"))),
         Shortcut::AskSession => (Box::new(AskReviewSession), None),
         Shortcut::AskInClaudeCode => (Box::new(AskInClaudeCode), Some(format!("{SESSION_INPUT} > Input"))),
+        Shortcut::RefreshPr => (Box::new(RefreshPr), None),
     };
     let context = context.map(|c| Rc::new(KeyBindingContextPredicate::parse(&c).expect("a valid context")));
     KeyBinding::load(&combo.to_string(), action, context, false, None, cx)
@@ -119,6 +120,15 @@ impl Workspace {
             return;
         }
         self.submit_review(&key, ReviewEvent::Approve, cx);
+    }
+
+    /// Refreshes the open PR, as its refresh button does.
+    pub fn refresh_by_shortcut(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        if self.show_settings || self.show_prompts {
+            return;
+        }
+        self.refresh_pr(&key, cx);
     }
 
     /// Takes what the review session's box holds to Claude Code in the terminal, as the

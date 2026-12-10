@@ -87,6 +87,33 @@ pub fn diff_cache(key: &str, sha: &str) -> PathBuf {
     diffs_dir().join(format!("{key}__{}.diff", &sha[..sha.len().min(12)]))
 }
 
+/// A cached diff of an earlier head of the PR, the newest one: `(its sha's first 12
+/// characters, the file)`. Shown while the diff of the PR's head is made.
+pub fn earlier_diff(key: &str) -> Option<(String, PathBuf)> {
+    let prefix = format!("{key}__");
+    let entries = std::fs::read_dir(diffs_dir()).ok()?;
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let sha = name.strip_prefix(&prefix)?.strip_suffix(".diff")?.to_string();
+            // Not a walkthrough's `<since>..<head>`.
+            if sha.is_empty() || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            let modified = e.metadata().and_then(|m| m.modified()).ok()?;
+            Some((modified, sha, e.path()))
+        })
+        .max_by_key(|(modified, _, _)| *modified)
+        .map(|(_, sha, path)| (sha, path))
+}
+
+/// The PR's comments as GitHub last gave them (see `source::cached_conversation`). Next to
+/// the diffs, so a merged PR's go with them.
+pub fn conversation_cache(key: &str) -> PathBuf {
+    diffs_dir().join(format!("{key}__comments.json"))
+}
+
 /// The changes between two heads of a PR that a walkthrough of new commits reads.
 pub fn delta_cache(key: &str, since: &str, head: &str) -> PathBuf {
     diffs_dir().join(format!("{key}__{}..{}.diff", &since[..since.len().min(12)], &head[..head.len().min(12)]))
@@ -138,6 +165,26 @@ mod tests {
         let rec: PrRecord = serde_json::from_value(v).unwrap();
         let back = serde_json::to_value(&rec).unwrap();
         assert_eq!(back["from_the_future"], json!({"x": 1}));
+    }
+
+    #[test]
+    fn finds_the_newest_cached_diff_of_an_earlier_head() {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        let key = "o_r__pr-store-earlier";
+        assert_eq!(earlier_diff(key), None);
+        std::fs::create_dir_all(diffs_dir()).unwrap();
+        let (old, new) = ("1".repeat(40), "2".repeat(40));
+        std::fs::write(diff_cache(key, &old), "old").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(diff_cache(key, &new), "new").unwrap();
+        // Neither a walkthrough's diff of new commits nor the cached comments.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(delta_cache(key, &old, &new), "delta").unwrap();
+        std::fs::write(conversation_cache(key), "{}").unwrap();
+        std::fs::write(diff_cache("o_r__pr-store-earlier-not", &new), "another PR").unwrap();
+        assert_eq!(earlier_diff(key), Some(("2".repeat(12), diff_cache(key, &new))));
     }
 
     #[test]

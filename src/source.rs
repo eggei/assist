@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{
     ActionKind, BlockReason, Ci, DraftComment, MergeBlock, MyReview, OwnStatus, PrInfo, PrRecord, ReviewEvent,
@@ -1000,7 +1000,8 @@ pub fn session_worktree(rec: &PrRecord) -> Result<PathBuf> {
 }
 
 /// A comment on the PR: in its conversation, as a review, or on a line of code.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PrComment {
     /// GitHub's id: the number of a comment on code, the node id of the others.
     pub id: String,
@@ -1088,7 +1089,8 @@ pub fn threads(comments: &[PrComment], resolved: &HashSet<String>) -> Vec<Thread
 }
 
 /// The code a review comment is attached to, as GitHub keeps it with the comment.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CodeRef {
     pub path: String,
     /// The lines it's on, first and last (the same for one line); 0 for a comment on the
@@ -1126,8 +1128,10 @@ impl CodeRef {
 const SNIPPET_MAX: usize = 20;
 
 /// What GitHub says about a PR beyond the list: everyone's comments, oldest first, and
-/// where reviews stand.
-#[derive(Clone, Debug, Default)]
+/// where reviews stand. Kept PRs keep the last one fetched on disk (see
+/// [`cached_conversation`]), so they open with their comments while GitHub is asked again.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Conversation {
     pub comments: Vec<PrComment>,
     pub my_review: Option<MyReview>,
@@ -1218,6 +1222,24 @@ impl GhInline {
 /// review. Empty for branch-based PRs.
 pub fn conversation(pr: &PrInfo) -> Result<Conversation> {
     load_conversation(pr, true)
+}
+
+/// The conversation last fetched for the PR `key`, if it was kept (see [`keep_conversation`]).
+pub fn cached_conversation(key: &str) -> Option<Conversation> {
+    let text = std::fs::read(store::conversation_cache(key)).ok()?;
+    serde_json::from_slice(&text).inspect_err(|e| log::warn!("cached comments of {key}: {e}")).ok()
+}
+
+/// Writes the conversation to the cache, for the next time the PR opens before GitHub answers.
+pub fn keep_conversation(key: &str, c: &Conversation) -> Result<()> {
+    let path = store::conversation_cache(key);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(c)?)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
 }
 
 /// `with_resolved`: also ask which threads are resolved (one more call).
@@ -1687,6 +1709,41 @@ mod tests {
         );
         let own = own_status(&pr(&other_workflow_fails));
         assert_eq!((own.ci, own.failed_checks), (Some(Ci::Failing), vec!["test".to_string()]));
+    }
+
+    #[test]
+    fn a_kept_conversation_reads_back_as_it_was() {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        let key = "o_r__pr-source-cached";
+        let _ = std::fs::remove_file(store::conversation_cache(key));
+        assert!(cached_conversation(key).is_none());
+        let code =
+            CodeRef { path: "src/a.rs".into(), start: 3, end: 4, outdated: true, hunk: "@@ -1 +1 @@\n+x".into() };
+        let c = Conversation {
+            comments: vec![PrComment {
+                id: "7".into(),
+                author: "ann".into(),
+                place: "on src/a.rs:3-4".into(),
+                body: "Why?".into(),
+                at: DateTime::from_timestamp(1_800_000_000, 0),
+                in_reply_to: Some("6".into()),
+                reply_to: Some(("bob".into(), "Done".into())),
+                code: Some(code),
+                ..Default::default()
+            }],
+            my_review: Some(MyReview::Approved),
+            review_decision: Some("APPROVED".into()),
+            resolved: HashSet::from(["6".to_string()]),
+        };
+        keep_conversation(key, &c).unwrap();
+        let back = cached_conversation(key).unwrap();
+        assert_eq!(back.comments, c.comments);
+        assert_eq!((back.my_review, back.review_decision, back.resolved), (c.my_review, c.review_decision, c.resolved));
+        // A cache that doesn't read is no cache.
+        std::fs::write(store::conversation_cache(key), "not json").unwrap();
+        assert!(cached_conversation(key).is_none());
     }
 
     #[test]

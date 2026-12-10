@@ -121,6 +121,42 @@ impl Workspace {
             .child(div().flex_1().min_h_0().w_full().child(body))
     }
 
+    /// The refresh button of a PR on GitHub: spins while you're waiting on it. While assist
+    /// fetches the PR's comments or diff in the background, what's shown is from the cache
+    /// and a quiet "updating…" says so.
+    fn render_refresh(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if rec.info.source != SourceKind::Gh || rec.info.number.is_none() {
+            return None;
+        }
+        let key = rec.info.key();
+        let refreshing = self.refreshing.contains(&key);
+        let updating = !refreshing && (self.conversation_loading(&key) || self.diff_updating(&key));
+        let hint = self.shortcut_hint(crate::shortcuts::Shortcut::RefreshPr);
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .when(updating, |d| {
+                    d.child(
+                        div().text_xs().text_color(p.faint).debug_selector(|| "pr-updating".into()).child("updating…"),
+                    )
+                })
+                .child(
+                    Button::new("refresh-pr")
+                        .icon(gpui_kit::assets::IconName::RefreshCw)
+                        .small()
+                        .ghost()
+                        .loading(refreshing)
+                        .tooltip(if refreshing {
+                            "Getting the latest from GitHub…".to_string()
+                        } else {
+                            format!("Get the latest on this PR from GitHub: reviews, CI, new commits, comments{hint}")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.refresh_pr(&key, cx))),
+                ),
+        )
+    }
+
     pub(super) fn render_header(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> impl IntoElement {
         let key = rec.info.key();
         let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
@@ -187,6 +223,7 @@ impl Workspace {
                                 .on_click(cx.listener(move |this, _, _, cx| this.cancel_review(&k3, cx))),
                         )
                     })
+                    .children(self.render_refresh(p, rec, cx))
                     .when_some(url, |d, url| {
                         d.child(
                             Button::new("open")

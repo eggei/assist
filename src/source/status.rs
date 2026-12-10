@@ -100,14 +100,26 @@ pub struct PrStatus {
     pub own: Option<OwnStatus>,
     /// Someone else's PR that you have reviewed.
     pub reviewed: Option<ReviewedStatus>,
+    /// The description, only when asked for ([`one`]): the routine check leaves it to the poll.
+    pub body: Option<String>,
 }
 
 /// Checks the PRs of one repo, a query per [`PRS_PER_QUERY`] of them.
 pub fn statuses(repo: &Path, prs: &[Watched]) -> Result<Vec<PrStatus>> {
+    ask(repo, prs, false)
+}
+
+/// Checks one PR, with its description too: what refreshing a PR asks. None when GitHub
+/// doesn't know the PR.
+pub fn one(repo: &Path, pr: Watched) -> Result<Option<PrStatus>> {
+    Ok(ask(repo, &[pr], true)?.pop())
+}
+
+fn ask(repo: &Path, prs: &[Watched], body: bool) -> Result<Vec<PrStatus>> {
     let me = viewer();
     let mut out = Vec::new();
     for chunk in prs.chunks(PRS_PER_QUERY) {
-        let query = query(chunk);
+        let query = query(chunk, body);
         let args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", &format!("query={query}")];
         let answer: serde_json::Value = serde_json::from_str(&run("gh", &args, repo)?)?;
         let found = answer.pointer("/data/repository").ok_or_else(|| anyhow!("GitHub's answer has no repository"))?;
@@ -121,8 +133,10 @@ pub fn statuses(repo: &Path, prs: &[Watched]) -> Result<Vec<PrStatus>> {
     Ok(out)
 }
 
-/// The query for one chunk: each PR under the alias `pr<number>`.
-fn query(chunk: &[Watched]) -> String {
+/// The query for one chunk: each PR under the alias `pr<number>`, with its description
+/// when `body`.
+fn query(chunk: &[Watched], body: bool) -> String {
+    let body = if body { "body " } else { "" };
     let one = |w: &Watched| {
         let n = w.number;
         let own = if w.own {
@@ -136,7 +150,7 @@ fn query(chunk: &[Watched]) -> String {
             String::new()
         };
         format!(
-            "pr{n}: pullRequest(number: {n}) {{ number state title url isDraft headRefName baseRefName headRefOid \
+            "pr{n}: pullRequest(number: {n}) {{ number state title {body}url isDraft headRefName baseRefName headRefOid \
              reviewDecision author {{ login avatarUrl(size: 64) }} latestReviews(first: 50) {{ nodes {{ author {{ login }} state }} }} \
              reviewRequests(first: 50) {{ nodes {{ requestedReviewer {{ ... on User {{ login }} }} }} }} \
              comments(last: 30) {{ nodes {{ author {{ login }} createdAt }} }} \
@@ -193,6 +207,7 @@ fn parse(pr: &serde_json::Value, own: bool, me: Option<&str>) -> Result<PrStatus
         my_review,
         own,
         reviewed,
+        body: pr.get("body").is_some().then_some(p.body),
     })
 }
 
@@ -247,7 +262,7 @@ mod tests {
 
     #[test]
     fn asks_for_each_pr_under_its_own_name_and_more_for_yours() {
-        let q = query(&[Watched { number: 7, own: false }, Watched { number: 9, own: true }]);
+        let q = query(&[Watched { number: 7, own: false }, Watched { number: 9, own: true }], false);
         assert!(q.contains("pr7: pullRequest(number: 7)") && q.contains("pr9: pullRequest(number: 9)"));
         assert_eq!(q.matches("statusCheckRollup").count(), 1, "CI only for your own PR");
         assert!(q.contains("isRequired(pullRequestNumber: 9)"));
@@ -257,6 +272,17 @@ mod tests {
             "each PR's author comes with an avatar"
         );
         assert_eq!(q.matches('{').count(), q.matches('}').count());
+        assert!(!q.contains(" body url"), "the routine check leaves the description to the poll");
+    }
+
+    #[test]
+    fn refreshing_one_pr_also_brings_its_description() {
+        let q = query(&[Watched { number: 7, own: false }], true);
+        assert!(q.contains("title body url"));
+        let mut pr = answer("OPEN", "ann");
+        assert_eq!(parse(&pr, false, Some("me")).unwrap().body, None, "not asked for, so not known");
+        pr["body"] = "Fixes the flaky test.".into();
+        assert_eq!(parse(&pr, false, Some("me")).unwrap().body.as_deref(), Some("Fixes the flaky test."));
     }
 
     fn answer(state: &str, author: &str) -> serde_json::Value {
@@ -352,7 +378,7 @@ mod tests {
 
     #[test]
     fn asks_when_each_check_ran_and_in_which_workflow() {
-        let q = query(&[Watched { number: 9, own: true }]);
+        let q = query(&[Watched { number: 9, own: true }], false);
         assert!(q.contains("startedAt checkSuite { workflowRun { workflow { name } } }"));
         assert!(q.contains("startedAt: createdAt"), "a commit status's time, under the same name");
     }

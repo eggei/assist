@@ -174,6 +174,9 @@ pub fn apply_status(rec: &mut PrRecord, st: &PrStatus, auto_review: bool) -> App
     let moved = rec.info.head_sha != st.head_sha;
     let info = &mut rec.info;
     info.title.clone_from(&st.title);
+    if let Some(body) = &st.body {
+        info.body.clone_from(body);
+    }
     if st.author_avatar.is_some() {
         info.author_avatar.clone_from(&st.author_avatar);
     }
@@ -512,6 +515,7 @@ mod tests {
             review_requested: rec.info.review_requested,
             own: rec.info.own.clone(),
             reviewed: rec.info.reviewed.clone(),
+            body: None,
         }
     }
 
@@ -553,6 +557,17 @@ mod tests {
         let mut rec = PrRecord::new(info(1));
         let st = status(&rec);
         assert_eq!(apply_status(&mut rec, &st, true), Applied::default());
+    }
+
+    #[test]
+    fn a_refresh_brings_the_new_description_and_a_routine_check_leaves_it() {
+        let mut rec = PrRecord::new(PrInfo { body: "Old words".into(), ..info(1) });
+        let st = status(&rec);
+        assert!(!apply_status(&mut rec, &st, true).changed, "a check without the description keeps it");
+        assert_eq!(rec.info.body, "Old words");
+        let st = PrStatus { body: Some("New words".into()), ..status(&rec) };
+        assert!(apply_status(&mut rec, &st, true).changed);
+        assert_eq!(rec.info.body, "New words");
     }
 
     #[test]
