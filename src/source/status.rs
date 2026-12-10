@@ -376,10 +376,41 @@ mod tests {
         assert_eq!((own.ci, own.failed_checks), (Some(Ci::Failing), vec!["rspec".to_string()]));
     }
 
+    /// From a real PR: a workflow run cancelled when a newer one started on the same commit,
+    /// where the newer run split a job in two (`js-setup` became `js-setup (lint)` and
+    /// `js-setup (cache)`). Nothing in the newer run has the cancelled job's name, so only
+    /// knowing which run is newest leaves it out.
+    #[test]
+    fn a_newer_run_of_a_workflow_replaces_every_check_of_the_older_one() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../fixtures/status-new-run.json")).unwrap();
+        let own = parse(&fixture, true, Some("me")).unwrap().own.unwrap();
+        assert_eq!((own.ci, own.failed_checks), (Some(Ci::Passing), vec![]));
+        assert_eq!(own.block_reasons, vec![BlockReason::ReviewRequired]);
+
+        // A job of the newer run that fails still counts.
+        let mut red = fixture.clone();
+        let nodes = red.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes").unwrap();
+        let lint = nodes.as_array_mut().unwrap().iter_mut().find(|n| n["name"] == "js-setup (lint)").unwrap();
+        lint["conclusion"] = "FAILURE".into();
+        let own = parse(&red, true, Some("me")).unwrap().own.unwrap();
+        assert_eq!((own.ci, own.failed_checks), (Some(Ci::Failing), vec!["js-setup (lint)".to_string()]));
+
+        // Without the run's id under checkSuite, the link to the job says which run it is.
+        let mut linked = fixture;
+        let nodes = linked.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes").unwrap();
+        for n in nodes.as_array_mut().unwrap() {
+            if let Some(run) = n.pointer_mut("/checkSuite/workflowRun").filter(|r| r.is_object()) {
+                run.as_object_mut().unwrap().remove("databaseId");
+            }
+        }
+        let own = parse(&linked, true, Some("me")).unwrap().own.unwrap();
+        assert_eq!((own.ci, own.failed_checks), (Some(Ci::Passing), vec![]));
+    }
+
     #[test]
     fn asks_when_each_check_ran_and_in_which_workflow() {
         let q = query(&[Watched { number: 9, own: true }], false);
-        assert!(q.contains("startedAt checkSuite { workflowRun { workflow { name } } }"));
+        assert!(q.contains("startedAt detailsUrl checkSuite { workflowRun { databaseId event workflow { name } } }"));
         assert!(q.contains("startedAt: createdAt"), "a commit status's time, under the same name");
     }
 }

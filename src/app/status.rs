@@ -251,7 +251,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 
     use crate::app::{Tab, Workspace};
     use crate::model::*;
@@ -386,6 +386,56 @@ mod tests {
         let (status, shown) = ws.read_with(cx, |ws, _| (ws.status.clone(), comments(ws, &key)));
         assert!(status.starts_with("Couldn't refresh #42"), "{status}");
         assert_eq!(shown, Some(vec!["Cached words".to_string()]));
+        let _ = std::fs::remove_file(store::conversation_cache(&key));
+    }
+
+    /// Cmd+R refreshes the open PR wherever the keyboard is: typing in the chat box, in the
+    /// diff, or on something no longer drawn (the diff after going to another tab, a menu
+    /// that closed).
+    #[gpui::test]
+    fn cmd_r_refreshes_the_open_pr_wherever_focus_is(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        let rec = cached_pr(43);
+        let key = rec.info.key();
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.cfg.shortcuts.clear();
+                crate::app::shortcuts::bind(&ws.cfg.shortcuts, cx);
+                ws.prs.insert(key.clone(), rec);
+                ws.tab = Tab::Files;
+                ws.select(key.clone(), cx);
+            })
+        });
+        wait(&ws, cx, |ws| !ws.conversation_loading(&key) && !ws.diff_updating(&key) && ws.diffs.contains_key(&key));
+        draw(cx);
+        let (chat, diff) = ws.read_with(cx, |ws, cx| {
+            (ws.chat_input.read(cx).focus_handle(cx), ws.diffs[&key].state.read(cx).focus_handle(cx))
+        });
+        let gone = cx.update(|_, cx| cx.focus_handle());
+        let places = [
+            ("the chat box", chat, Tab::Files),
+            ("the diff", diff.clone(), Tab::Files),
+            ("the diff, in the Overview", diff, Tab::Overview),
+            ("nothing drawn", gone, Tab::Overview),
+        ];
+        for (place, focus, tab) in places {
+            cx.update(|window, cx| {
+                window.focus(&focus, cx);
+                ws.update(cx, |ws, cx| {
+                    ws.status.clear();
+                    ws.tab = tab;
+                    cx.notify();
+                });
+            });
+            draw(cx);
+            cx.simulate_keystrokes("cmd-r");
+            wait(&ws, cx, |ws| ws.refreshing.is_empty() && !ws.conversation_loading(&key));
+            let status = ws.read_with(cx, |ws, _| ws.status.clone());
+            assert!(status.starts_with("Couldn't refresh #43"), "focus on {place}: {status:?}");
+        }
+        let typed = ws.read_with(cx, |ws, cx| ws.chat_input.read(cx).value().to_string());
+        assert_eq!(typed, "", "Cmd+R types nothing");
         let _ = std::fs::remove_file(store::conversation_cache(&key));
     }
 }
