@@ -18,6 +18,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod sidebar;
+pub(crate) mod sticky;
 mod theme;
 mod threads;
 

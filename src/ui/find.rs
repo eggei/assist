@@ -199,6 +199,9 @@ impl Workspace {
             }
         }
         if let Some(pos) = reveal {
+            if let Some(t) = self.sticky_headers.get(key) {
+                t.borrow_mut().jumped_to_path(d.state.read(cx).files(), pos.path());
+            }
             d.state.update(cx, |s, cx| s.scroll_to_line(pos, cx));
         }
         spans
