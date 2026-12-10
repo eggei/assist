@@ -58,7 +58,9 @@ impl Workspace {
     pub(super) fn render_chat_log(&mut self, p: &Pal, cx: &mut Context<Self>) -> AnyElement {
         let Some(key) = self.selected.clone() else { return div().into_any_element() };
         // Only what the messages need: the record also holds the review and the walkthroughs.
-        let Some(chat) = self.rec(&key).map(|r| r.chat.clone()) else { return div().into_any_element() };
+        let Some((chat, repo)) = self.rec(&key).map(|r| (r.chat.clone(), r.info.repo_name.clone())) else {
+            return div().into_any_element();
+        };
         if chat.len() != self.last_chat_len {
             self.last_chat_len = chat.len();
             self.chat_scroll.scroll_to_bottom();
@@ -97,7 +99,7 @@ impl Workspace {
                             .child(div().flex_1().text_xs().text_color(p.muted).child("Assist"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
-                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
+                    .child(self.md_view_with_prs(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, &repo, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 // A different speaker: a thin rule on the left marks it.
                 Role::Assist => v_flex()
@@ -110,7 +112,7 @@ impl Workspace {
                             .child(div().flex_1().text_xs().text_color(p.muted).child("Review Assist"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
-                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
+                    .child(self.md_view_with_prs(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, &repo, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Note => {
                     let text = self.find_sel(p, Pane::Chat, &scroll, format!("m-{i}"), m.text.clone());
@@ -138,7 +140,7 @@ impl Workspace {
                     )
                     .into_any_element()
             } else {
-                self.md_view(p, Pane::Chat, &scroll, id, &text, cx).into_any_element()
+                self.md_view_with_prs(p, Pane::Chat, &scroll, id, &text, &repo, cx).into_any_element()
             };
             let who = div().text_xs().text_color(p.muted);
             msgs = msgs.child(match role {

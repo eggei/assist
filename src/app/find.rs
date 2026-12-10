@@ -39,7 +39,7 @@ pub enum Pane {
 /// A Markdown view whose matches can be highlighted, and the highlights it was last given.
 pub struct MdView {
     pub state: Entity<TextViewState>,
-    /// The text it was made from.
+    /// The text it was made from (before PR numbers became links).
     pub text: String,
     /// The pane it's drawn in.
     pub pane: Pane,

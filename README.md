@@ -123,6 +123,8 @@ approve = ""
 
 Highlighting text in the Overview shows a small toolbar above it. **Ask** quotes the text in the review session's box, like Cmd+Shift+C. **Comment** (on someone else's GitHub PR) opens a line comment when the text is code from the diff, and otherwise quotes it in your review's final comment.
 
+PR numbers in the review session's answers (`#123`, `owner/repo#123`, or a link to one of the repo's PRs) are links. Hovering one shows the PR's title, author and state: from assist's own list when it has the PR, otherwise looked up once with `gh pr view` ("Loading…" until then). A click opens the PR in assist when it lists it, otherwise on GitHub. Numbers in code, in headings and in colors like `#123abc` stay plain text.
+
 `worktrees/` and `diffs/` are excluded from Time Machine, since git can make them again. Work nobody is waiting on (polls, fetches, checkouts, reviews) runs at a low priority, so it doesn't slow down other apps.
 
 assist also saves the active project, the panel widths and the window frame here. The theme follows the macOS light or dark appearance. Records and settings carry a format number: a file written by a newer assist is read but never overwritten, and settings this build doesn't know are kept.

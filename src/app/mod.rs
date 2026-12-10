@@ -14,6 +14,7 @@
 //! - `feedback`: prompt feedback and guidance (development only)
 //! - `threads`: the comment threads in the Overview's Conversation
 //! - `parts`: the views the window's big parts draw in, so typing doesn't draw them again
+//! - `pr_refs`: PR numbers in Claude's answers: their titles on hover, and opening them
 
 mod babysit;
 mod composer;
@@ -23,6 +24,7 @@ mod image_view;
 mod joint;
 mod own;
 mod parts;
+mod pr_refs;
 mod prompt_editor;
 mod review;
 mod review_draft;
@@ -44,6 +46,7 @@ pub use find::{
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use parts::{Part, PartView, Parts};
+pub use pr_refs::{Lookup, PrRefs, PrSummary};
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
@@ -487,6 +490,7 @@ impl Workspace {
             parts: Parts::new(),
             subs,
         };
+        PrRefs::install(cx);
         window.focus(&this.focus, cx);
         // Reviews cut off by quitting: the ones whose claude session is known are picked up
         // from it; the rest go back to "not reviewed".

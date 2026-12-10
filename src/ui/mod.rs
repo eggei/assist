@@ -10,6 +10,7 @@ mod find;
 mod images;
 mod own;
 mod permissions;
+mod pr_refs;
 mod pr_view;
 mod prompt_editor;
 mod review_tab;
