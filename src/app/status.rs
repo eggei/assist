@@ -81,6 +81,64 @@ impl Workspace {
         self.check_statuses(Some(key.to_string()), cx);
     }
 
+    /// The refresh button in the PR's header (and its shortcut): asks GitHub about this one PR
+    /// now, whatever the schedule. Where it stands (reviews, CI, new commits, title and
+    /// description) comes from the status check's query and is folded in the same way; its
+    /// comments and threads are fetched again; and when its head moved, the diff of the new
+    /// head is made. Only PRs on GitHub have anything to ask.
+    pub fn refresh_pr(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(rec) = self.rec(key) else { return };
+        let Some(number) = rec.info.number.filter(|_| rec.info.source == SourceKind::Gh) else { return };
+        if self.refreshing.contains(key) {
+            return;
+        }
+        let repo = rec.info.repo_path.clone();
+        let label = rec.info.label();
+        let watched = Watched { number, own: rec.info.own.is_some() };
+        let key = key.to_string();
+        self.refreshing.insert(key.clone());
+        // A fetch of the comments already on its way will do.
+        let conversation = (!self.conversation_loading(&key)).then(|| {
+            self.conv_loading.insert(key.clone());
+            self.conversation_job(&key)
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let r = repo.clone();
+            let status = process::job(None, move || status::one(&r, watched));
+            let comments = async move {
+                match conversation {
+                    Some(job) => Some(job.await),
+                    None => None,
+                }
+            };
+            let (status, comments) = futures::join!(status, comments);
+            this.update(cx, |this, cx| {
+                this.refreshing.remove(&key);
+                let mut errors = Vec::new();
+                // Before the comments are taken in, so a change here doesn't fetch them again.
+                match status {
+                    Ok(Some(st)) => this.apply_statuses(&repo, vec![st], cx),
+                    Ok(None) => errors.push("GitHub didn't say how it stands".to_string()),
+                    Err(e) => errors.push(format!("{e:#}")),
+                }
+                if let Some(res) = comments {
+                    this.conv_loading.remove(&key);
+                    errors.extend(this.fold_conversation(&key, res, cx).map(|e| format!("comments: {e}")));
+                }
+                // The diff of the head it has now, if that moved.
+                this.ensure_diff(&key, cx);
+                if !errors.is_empty() {
+                    log::warn!("refreshing {key}: {}", errors.join("; "));
+                    this.status = format!("Couldn't refresh {label}: {}", errors.join("; "));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// What you said on a PR (a review, or a plain comment when `review` is None) shows in
     /// the list and the notch at once (see [`actions::spoke`]); then GitHub is asked.
     pub(super) fn after_speaking(&mut self, key: &str, review: Option<MyReview>, cx: &mut Context<Self>) {
@@ -184,5 +242,150 @@ impl Workspace {
             self.ensure_conversation(&key, true, cx);
         }
         self.check_gone(gone, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+
+    use crate::app::{Tab, Workspace};
+    use crate::model::*;
+    use crate::source::{self, Conversation, PrComment};
+    use crate::store;
+
+    fn stage(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        source::set_viewer("me");
+        cx.update(gpui_kit::init);
+        // Jobs run on their own threads and wake the window from there.
+        cx.executor().allow_parking();
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            window.resize(size(px(1400.), px(900.)));
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        (ws, VisualTestContext::from_window(window.into(), cx))
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
+    }
+
+    /// Runs the window until `done`, while jobs on their own threads finish.
+    fn wait(ws: &Entity<Workspace>, cx: &mut VisualTestContext, done: impl Fn(&Workspace) -> bool) {
+        for _ in 0..500 {
+            cx.run_until_parked();
+            if ws.read_with(cx, |ws, _| done(ws)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out");
+    }
+
+    /// A kept PR of a repo that isn't there, so every gh and git call fails at once. Its
+    /// comments and the diff of an earlier head are in the cache from an earlier run.
+    fn cached_pr(n: u64) -> PrRecord {
+        let mut info = crate::actions::tests::info(n);
+        info.repo_path = std::env::temp_dir().join("assist-no-such-repo");
+        let key = info.key();
+        let comment =
+            PrComment { id: "1".into(), author: "ann".into(), body: "Cached words".into(), ..Default::default() };
+        source::keep_conversation(&key, &Conversation { comments: vec![comment], ..Default::default() }).unwrap();
+        let earlier = store::diff_cache(&key, &"b".repeat(40));
+        std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        std::fs::write(earlier, "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-old\n+new\n").unwrap();
+        let mut rec = PrRecord::new(info);
+        rec.kept = true;
+        rec
+    }
+
+    fn comments(ws: &Workspace, key: &str) -> Option<Vec<String>> {
+        match ws.conversations.get(key) {
+            Some((_, Ok(c))) => Some(c.comments.iter().map(|c| c.body.clone()).collect()),
+            _ => None,
+        }
+    }
+
+    /// A PR kept from an earlier run opens with what the cache holds while GitHub and git are
+    /// asked again, and keeps showing it when they can't answer.
+    #[gpui::test]
+    fn a_cached_pr_opens_at_once_and_updates_in_the_background(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        let rec = cached_pr(41);
+        let key = rec.info.key();
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.prs.insert(key.clone(), rec);
+                ws.tab = Tab::Overview;
+                ws.select(key.clone(), cx);
+            })
+        });
+        let shown = ws.read_with(cx, |ws, _| (comments(ws, &key), ws.conversation_loading(&key)));
+        assert_eq!(shown, (Some(vec!["Cached words".to_string()]), true), "the cached comments, while they're fetched");
+        draw(cx);
+        assert!(cx.debug_bounds("pr-updating").is_some(), "the header says it's updating");
+
+        // The head's diff has to be made; the earlier head's shows meanwhile.
+        wait(&ws, cx, |ws| ws.diffs.contains_key(&key));
+        let sha = ws.read_with(cx, |ws, _| ws.diffs[&key].sha.clone());
+        assert_eq!(sha, "b".repeat(12));
+
+        wait(&ws, cx, |ws| !ws.conversation_loading(&key) && !ws.diff_updating(&key));
+        let left = ws.read_with(cx, |ws, _| (comments(ws, &key), ws.diffs.contains_key(&key)));
+        assert_eq!(
+            left,
+            (Some(vec!["Cached words".to_string()]), true),
+            "GitHub couldn't answer: what was shown stays"
+        );
+        let _ = std::fs::remove_file(store::conversation_cache(&key));
+    }
+
+    /// The refresh button (or Cmd+R) asks GitHub about the PR now; it spins until the answer
+    /// is in, and what went wrong shows in the status bar.
+    #[gpui::test]
+    fn refreshing_a_pr_spins_until_done_and_says_what_went_wrong(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        let rec = cached_pr(42);
+        let key = rec.info.key();
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.cfg.shortcuts.clear();
+                crate::app::shortcuts::bind(&ws.cfg.shortcuts, cx);
+                ws.prs.insert(key.clone(), rec);
+                ws.tab = Tab::Overview;
+                ws.select(key.clone(), cx);
+            })
+        });
+        wait(&ws, cx, |ws| !ws.conversation_loading(&key) && !ws.diff_updating(&key));
+        draw(cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| window.focus(&ws.focus, cx)));
+        cx.simulate_keystrokes("cmd-r");
+        let started = ws.read_with(cx, |ws, _| (ws.refreshing.contains(&key), ws.conversation_loading(&key)));
+        assert_eq!(started, (true, true), "Cmd+R refreshes the PR and its comments");
+        draw(cx);
+        assert!(cx.debug_bounds("pr-updating").is_none(), "the button spins instead");
+
+        wait(&ws, cx, |ws| ws.refreshing.is_empty());
+        let (status, shown) = ws.read_with(cx, |ws, _| (ws.status.clone(), comments(ws, &key)));
+        assert!(status.starts_with("Couldn't refresh #42"), "{status}");
+        assert_eq!(shown, Some(vec!["Cached words".to_string()]));
+        let _ = std::fs::remove_file(store::conversation_cache(&key));
     }
 }

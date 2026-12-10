@@ -44,7 +44,7 @@ pub use own::{FIX_EFFORT, FIX_MODEL};
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
-pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession};
+pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession, RefreshPr};
 pub use threads::{ReplyBox, ThreadsUi};
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -126,6 +126,8 @@ pub struct Workspace {
     pub poll_canceled: bool,
     /// A scheduled status check is running (see `status.rs`).
     status_checking: bool,
+    /// PRs being refreshed with their refresh button (see `Workspace::refresh_pr`).
+    pub refreshing: HashSet<String>,
     last_sweep: Option<Instant>,
     pub chat_input: Entity<TextareaState>,
     pub item_inputs: HashMap<String, Entity<TextareaState>>,
@@ -263,6 +265,14 @@ pub fn snippet_lines(files: &[FilePatch], item: &WalkItem) -> Vec<diff::DLine> {
 /// new line in it, and Cmd+Enter is left to the keyboard shortcuts.
 pub fn sends(ev: &InputEvent) -> bool {
     matches!(ev, InputEvent::PressEnter { secondary: false, shift: false })
+}
+
+/// Whether the PR is yours, `viewer` being your GitHub login if gh has said it yet.
+fn mine(viewer: Option<&str>, rec: &PrRecord) -> bool {
+    match viewer {
+        Some(me) => rec.info.author.eq_ignore_ascii_case(me),
+        None => rec.info.own.is_some(),
+    }
 }
 
 /// The job tag of the PR list's polls, so a cancel stops their gh and git commands.
@@ -422,6 +432,7 @@ impl Workspace {
             poll_progress: (0, 0),
             poll_canceled: false,
             status_checking: false,
+            refreshing: HashSet::new(),
             last_sweep: None,
             chat_input,
             item_inputs: HashMap::new(),
@@ -707,9 +718,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the PR is yours, once your GitHub login is known.
+    /// Whether the PR is yours. Until gh has said who you are (it isn't asked before the
+    /// first poll), what the record saved counts: GitHub listed it as yours.
     pub fn is_mine(rec: &PrRecord) -> bool {
-        source::known_viewer().is_some_and(|me| rec.info.author.eq_ignore_ascii_case(&me))
+        mine(source::known_viewer().as_deref(), rec)
     }
 
     /// It asks for your review, or you reviewed it: "Asks you" lists it until it's merged.
@@ -1080,33 +1092,84 @@ impl Workspace {
         if !force && self.conversations.get(key).is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(60)) {
             return;
         }
-        let info = rec.info.clone();
         let key = key.to_string();
+        self.show_cached_conversation(&key, cx);
+        let job = self.conversation_job(&key);
         self.conv_loading.insert(key.clone());
         cx.spawn(async move |this, cx| {
-            let res = process::job(None, move || source::conversation(&info)).await;
+            let res = job.await;
             this.update(cx, |this, cx| {
                 this.conv_loading.remove(&key);
-                if let Err(e) = &res {
-                    log::warn!("loading comments of {key}: {e:#}");
-                }
-                if let Ok(c) = &res
-                    && let Some(r) = this.rec_mut(&key)
-                    && (r.info.my_review != c.my_review || r.info.review_decision != c.review_decision)
-                {
-                    r.info.my_review = c.my_review;
-                    r.info.review_decision = c.review_decision.clone();
-                    this.save(&key);
-                }
-                if let Ok(c) = &res {
-                    this.ensure_images(c.comments.iter().map(|c| c.body.as_str()), cx);
-                }
-                this.conversations.insert(key, (Instant::now(), res.map_err(|e| format!("{e:#}"))));
+                this.fold_conversation(&key, res, cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// A PR opened for the first time this run shows the comments it had when assist last
+    /// fetched them, until GitHub answers again. Only kept PRs have them on disk.
+    fn show_cached_conversation(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.conversations.contains_key(key) {
+            return;
+        }
+        let Some(c) = source::cached_conversation(key) else { return };
+        self.ensure_images(c.comments.iter().map(|c| c.body.as_str()), cx);
+        // As old as can be, so the next look asks GitHub.
+        let at = Instant::now().checked_sub(Duration::from_secs(3600)).unwrap_or_else(Instant::now);
+        self.conversations.insert(key.to_string(), (at, Ok(c)));
+    }
+
+    /// Fetches the PR's conversation off the main thread; a kept PR's is also written to
+    /// the cache there.
+    fn conversation_job(
+        &self,
+        key: &str,
+    ) -> impl std::future::Future<Output = anyhow::Result<source::Conversation>> + 'static + use<> {
+        let rec = self.rec(key);
+        let info = rec.map(|r| r.info.clone());
+        let keep = rec.is_some_and(|r| r.kept);
+        let key = key.to_string();
+        process::job(None, move || {
+            let info = info.ok_or_else(|| anyhow::anyhow!("{key} is gone"))?;
+            let c = source::conversation(&info)?;
+            if keep && let Err(e) = source::keep_conversation(&key, &c) {
+                log::warn!("caching the comments of {key}: {e:#}");
+            }
+            Ok(c)
+        })
+    }
+
+    /// Takes in a fetched conversation, and with it where your review stands. When GitHub
+    /// couldn't be asked, the comments already shown stay. Returns the error, if any.
+    fn fold_conversation(
+        &mut self,
+        key: &str,
+        res: anyhow::Result<source::Conversation>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let c = match res {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("loading comments of {key}: {e:#}");
+                let e = format!("{e:#}");
+                if !self.conversations.get(key).is_some_and(|(_, c)| c.is_ok()) {
+                    self.conversations.insert(key.to_string(), (Instant::now(), Err(e.clone())));
+                }
+                return Some(e);
+            }
+        };
+        if let Some(r) = self.rec_mut(key)
+            && (r.info.my_review != c.my_review || r.info.review_decision != c.review_decision)
+        {
+            r.info.my_review = c.my_review;
+            r.info.review_decision = c.review_decision.clone();
+            self.save(key);
+        }
+        self.ensure_images(c.comments.iter().map(|c| c.body.as_str()), cx);
+        self.conversations.insert(key.to_string(), (Instant::now(), Ok(c)));
+        None
     }
 
     pub fn conversation_loading(&self, key: &str) -> bool {
@@ -1121,22 +1184,36 @@ impl Workspace {
         }
         let (info, keep) = (rec.info.clone(), rec.kept);
         let key = key.to_string();
+        // Nothing to show yet, and the head's diff has to be made with git: the diff of an
+        // earlier head, cached, shows until it's ready.
+        let earlier = !self.diffs.contains_key(&key) && !store::diff_cache(&key, &sha).exists();
         self.diff_loading.insert(key.clone());
         self.diff_errors.remove(&key);
         cx.spawn(async move |this, cx| {
+            if earlier {
+                let k = key.clone();
+                let found = process::job(None, move || {
+                    let (sha, path) = store::earlier_diff(&k)?;
+                    std::fs::read_to_string(path).ok().map(|text| (sha, text))
+                })
+                .await;
+                if let Some((old, text)) = found {
+                    let shown = this.update(cx, |this, cx| {
+                        if !this.diffs.contains_key(&key) {
+                            this.show_diff(&key, old, &text, cx);
+                            cx.notify();
+                        }
+                    });
+                    if shown.is_err() {
+                        return;
+                    }
+                }
+            }
             let res = process::job(None, move || source::diff(&info, keep)).await;
             this.update(cx, |this, cx| {
                 this.diff_loading.remove(&key);
                 match res {
-                    Ok(text) => {
-                        let files = diff::parse(&text);
-                        let parsed = DiffFile::parse(&text).unwrap_or_else(|e| {
-                            log::warn!("diff view parse error: {e}");
-                            Vec::new()
-                        });
-                        let state = cx.new(|cx| DiffState::new(parsed, cx));
-                        this.diffs.insert(key.clone(), LoadedDiff { sha, files, state });
-                    }
+                    Ok(text) => this.show_diff(&key, sha, &text, cx),
                     Err(e) => {
                         this.diff_errors.insert(key.clone(), e.to_string());
                     }
@@ -1146,6 +1223,22 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    fn show_diff(&mut self, key: &str, sha: String, text: &str, cx: &mut Context<Self>) {
+        let files = diff::parse(text);
+        let parsed = DiffFile::parse(text).unwrap_or_else(|e| {
+            log::warn!("diff view parse error: {e}");
+            Vec::new()
+        });
+        let state = cx.new(|cx| DiffState::new(parsed, cx));
+        self.diffs.insert(key.to_string(), LoadedDiff { sha, files, state });
+    }
+
+    /// The diff shown is of an earlier head than the PR's, while the head's is made.
+    pub fn diff_updating(&self, key: &str) -> bool {
+        self.diff_loading.contains(key)
+            && self.diffs.get(key).zip(self.rec(key)).is_some_and(|(d, r)| d.sha != r.info.head_sha)
     }
 
     /// The diff view for a walkthrough item's snippet, made once per PR head.
@@ -1241,6 +1334,18 @@ mod list_tests {
         let mut rec = PrRecord::new(info);
         rec.kept = requested;
         rec
+    }
+
+    /// Before the first poll asks gh who you are, your own PRs are told by what was saved
+    /// with them, so Mine lists them right away.
+    #[test]
+    fn your_own_prs_are_known_before_gh_says_who_you_are() {
+        let mut mine = pr(1, "Me", false);
+        mine.info.own = Some(OwnStatus::default());
+        let theirs = pr(2, "ann", false);
+        assert!(super::mine(None, &mine) && !super::mine(None, &theirs));
+        assert!(super::mine(Some("me"), &mine) && !super::mine(Some("me"), &theirs));
+        assert!(super::mine(Some("me"), &pr(3, "me", false)), "gh's word decides once it's known");
     }
 
     /// Each list shows its PRs; opening one from Other saves nothing, and Review keeps it.

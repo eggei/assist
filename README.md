@@ -43,7 +43,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `prs/<key>.json` | one record per kept PR: review, walkthroughs of later commits, walkthrough state, chat, actions, draft review |
 | `worktrees/<key>@<sha>` | detached worktree at the PR head, where the agents read code |
 | `worktrees/<key>@babysit` | babysit's own detached worktree of your PR, where it fixes CI ([below](#babysit)) |
-| `diffs/` | cached diffs |
+| `diffs/` | cached diffs and PR comments, so a PR opens without waiting on git or GitHub |
 | `images/` | downloaded images from descriptions and comments, and people's GitHub avatars (one per person, fetched again after a week) |
 | `guidance.json` | prompt guidance learned from your feedback, with every version (development only, see [docs/prompt-feedback.md](docs/prompt-feedback.md)) |
 | `usage.json` | tokens assist's Claude runs used, by day, for the last 90 days. The status bar shows today and the last 7 days. Claude's own usage pages can't tell assist's runs apart, so this is where assist's share shows |
@@ -76,6 +76,8 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `[shortcuts]` | | keyboard shortcuts with other keys than their defaults (below) |
 
 **Settings** at the top right sets how many reviews run at once, or turns the limit off, shows the model and effort each role runs on, and changes what Claude may do.
+
+PRs you had before open at once from what assist saved: the record, the cached comments and the last diff it made. Meanwhile it asks GitHub and git again and updates the view in place; the PR's header says "updating…" until it's done. The refresh button next to the PR's title (Cmd+R) asks GitHub about that one PR right away: reviews, CI, new commits, comments and the description, and the diff when the head moved. When it fails, the status bar says why. For CI, a check that ran again on the same commit counts only by its latest run, as in `gh pr checks`, so a re-run that passes turns the PR green.
 
 ### What Claude may do
 
@@ -116,6 +118,7 @@ In every chat and comment box, Enter sends and Shift+Enter starts a new line. Th
 | Approve | `approve` | Cmd+Enter | in the Review tab's final comment, approves the PR like the Approve button |
 | Ask the review session | `ask_session` | Cmd+Shift+C | anywhere in a PR, puts the cursor in the review session's box; text you selected first is quoted in the message |
 | Ask in Claude Code | `ask_in_claude_code` | Cmd+Enter | in the review session's box, asks it in Claude Code like the Claude Code button |
+| Refresh the PR | `refresh_pr` | Cmd+R | anywhere in a PR, gets the latest on it from GitHub like the refresh button next to its title |
 
 **Settings** lists them: **Record** takes the next key combination you press (Esc cancels), **Remove** leaves a shortcut without keys, and **Reset** brings back its default. It also says when two shortcuts, or a shortcut and one of assist's fixed keys (Cmd+F, Cmd+C and the like), share keys where both work. Changes work right away. In `config.toml` a shortcut's keys are written like `ask_session = "alt-cmd-k"` (modifiers `cmd`, `ctrl`, `alt`, `shift`), and an empty value removes it:
 
