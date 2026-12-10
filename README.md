@@ -77,7 +77,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 
 **Settings** at the top right sets how many reviews run at once, or turns the limit off, shows the model and effort each role runs on, and changes what Claude may do.
 
-PRs you had before open at once from what assist saved: the record, the cached comments and the last diff it made. Meanwhile it asks GitHub and git again and updates the view in place; the PR's header says "updating…" until it's done. The refresh button next to the PR's title (Cmd+R) asks GitHub about that one PR right away: reviews, CI, new commits, comments and the description, and the diff when the head moved. When it fails, the status bar says why. For CI, a check that ran again on the same commit counts only by its latest run, as in `gh pr checks`, so a re-run that passes turns the PR green.
+PRs you had before open at once from what assist saved: the record, the cached comments and the last diff it made. Meanwhile it asks GitHub and git again and updates the view in place; the PR's header says "updating…" until it's done. The refresh button next to the PR's title (Cmd+R) asks GitHub about that one PR right away: reviews, CI, new commits, comments and the description, and the diff when the head moved. When it fails, the status bar says why. For CI, only the newest run of each workflow on the head commit counts, and in it the latest run of each check, so a re-run that passes turns the PR green even when the run it replaced was cancelled or had jobs under other names.
 
 ### What Claude may do
 

@@ -112,12 +112,17 @@ struct GhCheck {
     workflow_name: String,
     #[serde(default, rename = "checkSuite")]
     check_suite: Option<serde_json::Value>,
+    /// The check's page. For a GitHub Actions job it holds the run's id, the only place
+    /// `gh pr list` gives it (see [`GhCheck::run`]).
+    #[serde(default, rename = "detailsUrl", deserialize_with = "lenient")]
+    details_url: String,
 }
 
 /// What a GraphQL query asks about each of a commit's checks, for PR `n`.
 fn check_fields(n: u64) -> String {
     format!(
-        "... on CheckRun {{ name status conclusion startedAt checkSuite {{ workflowRun {{ workflow {{ name }} }} }} \
+        "... on CheckRun {{ name status conclusion startedAt detailsUrl \
+         checkSuite {{ workflowRun {{ databaseId event workflow {{ name }} }} }} \
          isRequired(pullRequestNumber: {n}) }} \
          ... on StatusContext {{ context state startedAt: createdAt isRequired(pullRequestNumber: {n}) }}"
     )
@@ -158,17 +163,43 @@ impl GhCheck {
         let nested = self.check_suite.as_ref().and_then(|s| s.pointer("/workflowRun/workflow/name"));
         nested.and_then(|n| n.as_str()).unwrap_or_default()
     }
+
+    /// The id of the workflow run a check run belongs to: GraphQL gives it under
+    /// `checkSuite`, `gh pr list` only in the link to the job (`.../actions/runs/<id>/job/...`).
+    fn run(&self) -> Option<u64> {
+        let nested = self.check_suite.as_ref().and_then(|s| s.pointer("/workflowRun/databaseId"));
+        nested.and_then(|id| id.as_u64()).or_else(|| {
+            let rest = self.details_url.split_once("/actions/runs/")?.1;
+            rest.split('/').next()?.parse().ok()
+        })
+    }
+
+    /// What started the check's workflow run (`pull_request`, `push`, ...), when GraphQL says.
+    fn event(&self) -> &str {
+        let nested = self.check_suite.as_ref().and_then(|s| s.pointer("/workflowRun/event"));
+        nested.and_then(|e| e.as_str()).unwrap_or_default()
+    }
 }
 
 /// The checks that count. A commit keeps every run of its checks: a job re-run on the same
 /// commit, or a workflow run cancelled when a newer one started, stays in the list next to
-/// the run that replaced it, under the same name. Only the latest of a workflow's check of
-/// one name counts, as on GitHub's checks page and in `gh pr checks`; one that hasn't
-/// started yet is the latest. List order is kept.
+/// the run that replaced it. Only the newest run of a workflow (per event that started it)
+/// counts, so a job the newer run left out or renamed (`build` became `build (lint)` and
+/// `build (cache)`) doesn't keep the cancelled run red. Within that run, only the latest
+/// of a check of one name counts, as on GitHub's checks page; one that hasn't started yet
+/// is the latest. List order is kept.
 fn latest(checks: &[GhCheck]) -> Vec<&GhCheck> {
+    let mut newest_run: HashMap<(&str, &str), u64> = HashMap::new();
+    for c in checks {
+        if let Some(run) = c.run() {
+            let newest = newest_run.entry((c.workflow(), c.event())).or_insert(run);
+            *newest = (*newest).max(run);
+        }
+    }
+    let current = |c: &GhCheck| c.run().is_none_or(|run| newest_run.get(&(c.workflow(), c.event())) == Some(&run));
     let rank = |c: &GhCheck| (c.started_at.is_none(), c.started_at);
     let mut newest: HashMap<(&str, &str), usize> = HashMap::new();
-    for (i, c) in checks.iter().enumerate() {
+    for (i, c) in checks.iter().enumerate().filter(|(_, c)| current(c)) {
         let slot = newest.entry((c.workflow(), c.label())).or_insert(i);
         if rank(c) >= rank(&checks[*slot]) {
             *slot = i;
