@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffDecoration, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffSide,
+    Diff, DiffAnnotation, DiffDecoration, DiffFile, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffSide,
 };
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
@@ -1083,8 +1083,25 @@ impl Workspace {
 
         // Walkthrough items, your draft comments and the composer appear under the line
         // they point at. One annotation per line holds all of them.
-        let drafts = rec.draft.comments.clone();
+        // Replies show under their threads in the Conversation, not here.
+        let drafts: Vec<DraftComment> = rec.draft.comments.iter().filter(|c| c.reply_to.is_none()).cloned().collect();
         let composer = self.composer.clone().filter(|c| c.is_at(&key, &ComposerPlace::Files));
+        // Comments on whole files (GitHub's, yours and the composer) go under the file's header.
+        let file_threads: Vec<crate::source::Thread> = match self.conversations.get(&key) {
+            Some((_, Ok(conv))) => {
+                conv.threads().into_iter().filter(|t| t.root.code.as_ref().is_some_and(|c| c.start == 0)).collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut file_paths: Vec<String> = file_threads
+            .iter()
+            .filter_map(|t| t.root.code.as_ref().map(|c| c.path.clone()))
+            .chain(drafts.iter().filter(|c| c.lines.is_file()).map(|c| c.lines.path.clone()))
+            .chain(composer.iter().filter(|c| c.lines.is_file()).map(|c| c.lines.path.clone()))
+            .filter(|path| d.files.iter().any(|f| &f.path == path))
+            .collect();
+        file_paths.sort();
+        file_paths.dedup();
         let mut at: Vec<DiffLinePosition> = items
             .iter()
             .filter(|i| i.status == ItemStatus::Open)
@@ -1109,13 +1126,31 @@ impl Workspace {
                 let id = format!("ann-{}-{}-{}", pos.path(), pos.side() == DiffSide::Modified, pos.line());
                 DiffAnnotation::line(sid(id), pos)
             })
+            .chain(file_paths.into_iter().map(|path| DiffAnnotation::file(sid(format!("file-ann-{path}")), path)))
             .collect();
         let decorations = comments::decorations(p, composer.as_ref().map(|c| &c.lines), &drafts);
         let pal = *p;
         let ws = cx.entity().downgrade();
         let (this, k_ask, k_ask2) = (ws.clone(), key.clone(), key.clone());
         let (state, area_state, area_ws) = (d.state.clone(), d.state.clone(), ws.clone());
+        // Your own PR has no review to comment in, and a branch has no GitHub.
+        let can_comment = rec.info.source == SourceKind::Gh && !self.is_own_pr(&key);
+        let (w_file, k_file) = (ws.clone(), key.clone());
         let diff = Diff::new(&d.state)
+            .when(can_comment, |diff| {
+                diff.render_header_suffix(move |file: &DiffFile, _, _| {
+                    let (w, k, path) = (w_file.clone(), k_file.clone(), file.path().to_string());
+                    Button::new(sid(format!("file-comment-{path}")))
+                        .icon(IconName::Plus)
+                        .label("Comment")
+                        .xsmall()
+                        .ghost()
+                        .tooltip("Comment on the whole file")
+                        .on_click(move |_, window, cx| {
+                            w.update(cx, |ws, cx| ws.open_file_composer(&k, &path, window, cx)).ok();
+                        })
+                })
+            })
             .on_add_annotation(move |range: &DiffLineRange, window, cx| {
                 let _ =
                     this.update(cx, |ws, cx| ws.open_composer(&k_ask, ComposerPlace::Files, &state, range, window, cx));
@@ -1124,7 +1159,32 @@ impl Workspace {
             .decorations(decorations)
             .span_highlights(found)
             .render_annotation(move |ann: &DiffAnnotation, _, _| {
-                let Some(pos) = ann.position() else { return v_flex() };
+                let Some(pos) = ann.position() else {
+                    let path = ann.path().as_ref();
+                    let on_file = |l: &LineRef| l.is_file() && l.path == path;
+                    let editing =
+                        |c: &DraftComment| composer.as_ref().is_some_and(|k| k.editing.as_ref() == Some(&c.id));
+                    return v_flex()
+                        .gap_1()
+                        .children(
+                            file_threads
+                                .iter()
+                                .filter(|t| t.root.code.as_ref().is_some_and(|c| c.path == path))
+                                .map(|t| comments::file_thread(&pal, t)),
+                        )
+                        .children(
+                            drafts
+                                .iter()
+                                .filter(|c| on_file(&c.lines) && !editing(c))
+                                .map(|c| comments::draft_card(&pal, &ws, &k_ask2, c, ComposerPlace::Files, false)),
+                        )
+                        .children(
+                            composer
+                                .as_ref()
+                                .filter(|c| on_file(&c.lines))
+                                .map(|c| comments::composer_card(&pal, &ws, c)),
+                        );
+                };
                 let (path, line, modified) = (ann.path().as_ref(), pos.line(), pos.side() == DiffSide::Modified);
                 let mut col = v_flex().gap_1();
                 for it in items
