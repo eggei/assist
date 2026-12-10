@@ -54,6 +54,7 @@ fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
         gpui_kit::init(cx);
         Theme::sync_system_appearance(None, cx);
+        ui::apply_palette(cx);
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.bind_keys(app::find_key_bindings());
         cx.on_action(|_: &Quit, cx| cx.quit());

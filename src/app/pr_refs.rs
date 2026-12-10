@@ -20,6 +20,10 @@ pub struct PrSummary {
     pub author: String,
     /// "Open", "Draft", "Merged" or "Closed".
     pub state: String,
+    /// Its place in its stack, e.g. "5th of 11", for a PR assist lists in a stack.
+    pub place: Option<String>,
+    /// Where its review stands, e.g. "Reviewed, no findings", for a PR assist lists.
+    pub review: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +134,19 @@ impl Workspace {
         } else {
             "Open"
         };
-        Some(PrSummary { title: r.info.title.clone(), author: r.info.author.clone(), state: state.into() })
+        let place = r
+            .info
+            .stack
+            .as_ref()
+            .filter(|s| s.position > 0 && s.size > 1)
+            .map(|s| format!("{} of {}", crate::model::ordinal(s.position), s.size));
+        Some(PrSummary {
+            title: r.info.title.clone(),
+            author: r.info.author.clone(),
+            state: state.into(),
+            place,
+            review: Some(r.review_state()),
+        })
     }
 
     /// Opens `pr` when assist lists it. False if it doesn't.
@@ -176,7 +192,13 @@ fn summary_of(v: GhView) -> PrSummary {
         _ if v.is_draft => "Draft",
         _ => "Open",
     };
-    PrSummary { title: v.title, author: v.author.map(|a| a.login).unwrap_or_default(), state: state.into() }
+    PrSummary {
+        title: v.title,
+        author: v.author.map(|a| a.login).unwrap_or_default(),
+        state: state.into(),
+        place: None,
+        review: None,
+    }
 }
 
 #[cfg(test)]
@@ -197,7 +219,13 @@ mod tests {
     fn counted(pr: PrRef) -> LocalBoxFuture<'static, Result<PrSummary>> {
         LOOKUPS.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            Ok(PrSummary { title: format!("PR {}", pr.number), author: "ann".into(), state: "Open".into() })
+            Ok(PrSummary {
+                title: format!("PR {}", pr.number),
+                author: "ann".into(),
+                state: "Open".into(),
+                place: None,
+                review: None,
+            })
         })
     }
 
@@ -213,7 +241,8 @@ mod tests {
         });
         assert_eq!(now(cx), Some(Lookup::Loading));
         cx.run_until_parked();
-        let found = PrSummary { title: "PR 5".into(), author: "ann".into(), state: "Open".into() };
+        let found =
+            PrSummary { title: "PR 5".into(), author: "ann".into(), state: "Open".into(), place: None, review: None };
         assert_eq!(now(cx), Some(Lookup::Found(found)));
         titles.update(cx, |t, cx| t.want(&pr, cx));
         assert_eq!(LOOKUPS.load(Ordering::SeqCst), 1);
@@ -225,7 +254,16 @@ mod tests {
             r#"{"author":{"id":"x","is_bot":false,"login":"ann","name":"Ann"},"isDraft":false,"state":"MERGED","title":"Fix it"}"#,
         )
         .unwrap();
-        assert_eq!(summary_of(v), PrSummary { title: "Fix it".into(), author: "ann".into(), state: "Merged".into() });
+        assert_eq!(
+            summary_of(v),
+            PrSummary {
+                title: "Fix it".into(),
+                author: "ann".into(),
+                state: "Merged".into(),
+                place: None,
+                review: None
+            }
+        );
         let v: GhView = serde_json::from_str(r#"{"author":null,"isDraft":true,"state":"OPEN","title":"t"}"#).unwrap();
         assert_eq!(summary_of(v).state, "Draft");
     }

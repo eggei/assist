@@ -16,6 +16,8 @@ pub enum Shortcut {
     AskInClaudeCode,
     /// Get the latest on the open PR from GitHub, like the refresh button in its header.
     RefreshPr,
+    /// Review the open PR again from the start, like Re-review in its right-click menu.
+    ReReview,
     /// Open the PR on GitHub in the browser.
     OpenOnGithub,
     /// Select the next PR in the PR list.
@@ -45,11 +47,12 @@ impl Scope {
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 7] = [
+    pub const ALL: [Shortcut; 8] = [
         Shortcut::Approve,
         Shortcut::AskSession,
         Shortcut::AskInClaudeCode,
         Shortcut::RefreshPr,
+        Shortcut::ReReview,
         Shortcut::OpenOnGithub,
         Shortcut::NextPr,
         Shortcut::PreviousPr,
@@ -62,6 +65,7 @@ impl Shortcut {
             Shortcut::AskSession => "ask_session",
             Shortcut::AskInClaudeCode => "ask_in_claude_code",
             Shortcut::RefreshPr => "refresh_pr",
+            Shortcut::ReReview => "re_review",
             Shortcut::OpenOnGithub => "open_on_github",
             Shortcut::NextPr => "next_pr",
             Shortcut::PreviousPr => "previous_pr",
@@ -74,6 +78,7 @@ impl Shortcut {
             Shortcut::AskSession => "Ask the review session",
             Shortcut::AskInClaudeCode => "Ask in Claude Code",
             Shortcut::RefreshPr => "Refresh the PR",
+            Shortcut::ReReview => "Review again",
             Shortcut::OpenOnGithub => "Open on GitHub",
             Shortcut::NextPr => "Next PR",
             Shortcut::PreviousPr => "Previous PR",
@@ -98,6 +103,10 @@ impl Shortcut {
                 "Anywhere in a PR: gets the latest on it from GitHub (reviews, CI, new commits, \
                  comments, the description), like the refresh button next to its title."
             }
+            Shortcut::ReReview => {
+                "Anywhere in a PR: reviews it again from the start, like Re-review in the PR \
+                 list's right-click menu. Before its first review, reviews it."
+            }
             Shortcut::OpenOnGithub => "Anywhere in a PR: opens it on GitHub in your browser.",
             Shortcut::NextPr => "Anywhere but a text box: selects the PR below the open one in the PR list.",
             Shortcut::PreviousPr => "Anywhere but a text box: selects the PR above the open one in the PR list.",
@@ -107,7 +116,7 @@ impl Shortcut {
     pub fn scope(self) -> Scope {
         match self {
             Shortcut::Approve => Scope::ReviewTab,
-            Shortcut::AskSession | Shortcut::RefreshPr | Shortcut::OpenOnGithub => Scope::PrView,
+            Shortcut::AskSession | Shortcut::RefreshPr | Shortcut::ReReview | Shortcut::OpenOnGithub => Scope::PrView,
             Shortcut::AskInClaudeCode => Scope::SessionInput,
             Shortcut::NextPr | Shortcut::PreviousPr => Scope::Window,
         }
@@ -118,6 +127,7 @@ impl Shortcut {
             Shortcut::Approve | Shortcut::AskInClaudeCode => (true, false, "enter"),
             Shortcut::AskSession => (true, true, "c"),
             Shortcut::RefreshPr => (true, false, "r"),
+            Shortcut::ReReview => (true, true, "r"),
             Shortcut::OpenOnGithub => (true, true, "o"),
             Shortcut::NextPr => (false, true, "down"),
             Shortcut::PreviousPr => (false, true, "up"),

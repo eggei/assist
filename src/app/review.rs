@@ -439,6 +439,7 @@ mod tests {
             cost_usd: 0.,
             created_at: chrono::Utc::now(),
             worktree: None,
+            ..Default::default()
         };
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.finish_round(&key, Ok(round), cx)));
         let (walk, stale, id) = ws.read_with(cx, |ws, _| {

@@ -155,43 +155,33 @@ impl Workspace {
         )
     }
 
+    /// The PR's title, and under it one small line: who, which PR, which branch into which.
+    /// On the right only refresh and GitHub, as icons. Re-review is in the PR list's
+    /// right-click menu (and on its shortcut).
     pub(super) fn render_header(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> impl IntoElement {
         let key = rec.info.key();
         let busy = matches!(rec.status, ReviewStatus::Reviewing | ReviewStatus::Queued);
-        let review_label = match (rec.status, rec.review.is_some()) {
-            (ReviewStatus::Reviewing, _) => "Reviewing…",
-            (ReviewStatus::Queued, _) => "Queued…",
-            (_, true) => "Re-review",
-            (_, false) => "Review",
-        };
-        let (k1, k3) = (key.clone(), key.clone());
+        let k3 = key.clone();
         let url = rec.info.url.clone();
+        let github_hint = self.shortcut_hint(Shortcut::OpenOnGithub);
         v_flex()
-            .px_4()
-            .py_3()
-            .gap_1()
-            .border_b_1()
-            .border_color(p.border)
+            .px_5()
+            .pt_4()
+            .pb_3()
+            .gap_1p5()
             .child(
-                // The title wraps instead of being cut off; the label and the buttons stay on
-                // its first line (the label at the title's size, so the two line up).
+                // The title wraps instead of being cut off; the buttons stay on its first line.
                 h_flex()
                     .gap_2()
                     .items_start()
                     .child(
                         div()
-                            .flex_none()
-                            .text_lg()
-                            .text_color(p.muted)
-                            .debug_selector(|| "pr-label".into())
-                            .child(rec.info.label()),
-                    )
-                    .child(
-                        div()
                             .flex_1()
                             .min_w_0()
-                            .text_lg()
+                            .text_size(px(18.))
+                            .line_height(px(26.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg)
                             .debug_selector(|| "pr-title".into())
                             .child(sel(
                                 "pr-title",
@@ -202,20 +192,10 @@ impl Workspace {
                                     .unwrap_or_else(|| rec.info.title.clone()),
                             )),
                     )
-                    .child(
-                        Button::new("review")
-                            .label(review_label)
-                            .small()
-                            // Outline, not primary: each tab's own main action is the one primary.
-                            .when(rec.review.is_none(), |b| b.outline())
-                            .when(rec.review.is_some(), |b| b.ghost())
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k1, cx))),
-                    )
                     .when(busy, |d| {
                         d.child(
                             Button::new("cancel-review")
-                                .label("Cancel")
+                                .label("Cancel review")
                                 .small()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, _, cx| this.cancel_review(&k3, cx))),
@@ -225,16 +205,15 @@ impl Workspace {
                     .when_some(url, |d, url| {
                         d.child(
                             Button::new("open")
-                                .icon(gpui_kit::assets::IconName::ExternalLink)
-                                .label("Open on GitHub")
+                                .icon(gpui_kit::assets::IconName::Github)
                                 .small()
                                 .ghost()
-                                .children(self.keycap(Shortcut::OpenOnGithub))
+                                .tooltip(format!("Open on GitHub{github_hint}"))
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                     }),
             )
-            // The author's avatar before "{author} wants to merge…".
+            // The author's avatar before "author · #12 · branch → base".
             .child(
                 h_flex()
                     .gap_1p5()
@@ -246,6 +225,7 @@ impl Workspace {
                             .text_xs()
                             .text_color(p.muted)
                             .truncate()
+                            .debug_selector(|| "pr-label".into())
                             .child(meta_line(p, header_meta(p, rec))),
                     ),
             )
@@ -266,34 +246,11 @@ impl Workspace {
             })
     }
 
-    /// The author's notes to reviewers, as written. Shown right after the verdict.
-    fn render_author_notes(
-        &mut self,
-        p: &Pal,
-        key: &str,
-        notes: &[String],
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        // A quote: a thin rule on the left, in the author's words.
-        let mut quote = v_flex().gap_2().pl(px(12.)).border_l_2().border_color(p.border);
-        let scroll = self.finder.overview_scroll.clone();
-        for (i, n) in notes.iter().enumerate() {
-            quote = quote.child(self.md_view(p, Pane::Main, &scroll, sid(format!("author-note-{i}")), n, cx));
-        }
-        v_flex()
-            .gap_2()
-            .child(h_flex().child(heading(p, "From the author").flex_1()).child(self.feedback_button(
-                p,
-                key,
-                Block::AuthorNotes,
-                cx,
-            )))
-            .child(quote)
-    }
-
-    /// The first thing you see of a reviewed PR, meant to be read in under a minute:
-    /// the verdict with a few numbers, the author's notes, then what the PR really does.
-    /// The author's full text stays on GitHub.
+    /// The Overview, written like a news story: the most important understanding first, so
+    /// you can stop reading at any point. For a stacked PR, what the whole stack does comes
+    /// before anything else. Then what changed since your review (if anything did), what
+    /// this PR does, how it works, what it touches, what needs a look and whether it should
+    /// merge. The conversation, the session's briefing and the activity fold away below.
     pub(super) fn render_overview(
         &mut self,
         p: &Pal,
@@ -304,16 +261,21 @@ impl Workspace {
         let key = rec.info.key();
         let scroll = self.finder.overview_scroll.clone();
         // The sections, in a column narrow enough to read; space separates them, not boxes.
-        let mut col = v_flex().w_full().max_w(px(720.)).gap_6();
-        let pane = |col| div().id("overview").track_scroll(&scroll).size_full().overflow_y_scroll().p_4().child(col);
+        let mut col = v_flex().w_full().max_w(px(680.)).gap(px(30.)).pb_8();
+        let pane =
+            |col| div().id("overview").track_scroll(&scroll).size_full().overflow_y_scroll().px_6().py_5().child(col);
+        // In a stack: the whole of it first, with this PR's place, and a way to the others.
+        let stacked = match self.render_stack_story(p, rec, cx) {
+            Some(stack) => {
+                col = col.child(stack);
+                true
+            }
+            None => false,
+        };
         // On your own PR: where it stands and what changed since you last looked. On a PR you
         // reviewed: what others said since.
         if let Some(status) = self.render_own_status(p, rec, cx) {
             col = col.child(status);
-        }
-        // In a stack: the whole of it, with this PR's place, and a way to the others.
-        if let Some(stack) = self.render_stack_nav(p, rec, cx) {
-            col = col.child(stack);
         }
         let Some(r) = &rec.review else {
             // Before a review: the author's own description and the conversation so far.
@@ -329,6 +291,7 @@ impl Workspace {
                         .when(own_primary, |b| b.outline())
                         .small()
                         .disabled(busy)
+                        .children((!busy).then(|| self.keycap(Shortcut::ReReview)).flatten())
                         .on_click(cx.listener(move |this, _, _, cx| this.request_review(&k, cx))),
                 ),
             );
@@ -338,256 +301,504 @@ impl Workspace {
             } else {
                 self.markdown_body(p, "pr-body".into(), body, cx)
             }));
-            return pane(col.child(self.render_conversation(p, rec, window, cx)));
+            return pane(col.child(self.render_conversation(p, rec, true, window, cx)));
         };
+        let repo = rec.info.repo_name.clone();
 
-        // Verdict, numbers, and the way in. The numbers count the walkthroughs of new commits too.
-        let current: Vec<&WalkItem> = rec.current_items().collect();
-        let open = |kind: ItemKind| current.iter().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
-        let mut stats = Vec::new();
-        for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
-            let n = open(kind);
-            if n > 0 {
-                let text = format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-                stats.push(Part::Marked(text, kind_color(p, kind), FontWeight::MEDIUM));
+        // What changed since your review, when something did.
+        match rec.since_review() {
+            SinceReview::Nothing => {}
+            SinceReview::Quiet => {
+                col = col.child(
+                    div()
+                        .debug_selector(|| "since-review-quiet".into())
+                        .text_sm()
+                        .text_color(p.muted)
+                        .child(QUIET_SINCE_REVIEW),
+                );
+            }
+            SinceReview::Changed(rounds) => {
+                let day = day_label(r.created_at, chrono::Utc::now());
+                let mut block = v_flex()
+                    .debug_selector(|| "since-review".into())
+                    .gap_2()
+                    .pl(px(14.))
+                    .border_l_2()
+                    .border_color(p.yellow)
+                    .child(heading(p, format!("Since your review {day}")).text_size(px(15.)));
+                for (i, round) in rounds.iter().rev().enumerate() {
+                    let when = day_label(round.created_at, chrono::Utc::now());
+                    block = block
+                        .child(div().text_xs().text_color(p.muted).child(format!("{} · {when}", round.describe())))
+                        .child(div().text_size(px(15.)).line_height(px(24.)).text_color(p.fg).child(
+                            self.md_view_with_prs(
+                                p,
+                                Pane::Main,
+                                &scroll,
+                                sid(format!("since-{i}")),
+                                &round.overall,
+                                &repo,
+                                cx,
+                            ),
+                        ));
+                    if !round.how_to_look.trim().is_empty() {
+                        block = block.child(div().text_sm().line_height(px(22.)).text_color(p.body).child(
+                            self.md_view_with_prs(
+                                p,
+                                Pane::Main,
+                                &scroll,
+                                sid(format!("since-look-{i}")),
+                                &round.how_to_look,
+                                &repo,
+                                cx,
+                            ),
+                        ));
+                    }
+                }
+                col = col.child(block);
             }
         }
-        if let Some(d) = self.diffs.get(&key) {
-            let (adds, dels) = d.files.iter().fold((0, 0), |(a, b), f| (a + f.additions, b + f.deletions));
-            stats.push(Part::Plain(format!(
-                "{} file{}, +{adds} −{dels}",
-                d.files.len(),
-                if d.files.len() == 1 { "" } else { "s" }
-            )));
-        }
-        let open_items = rec.open_items();
-        let steps = current.iter().filter(|i| !i.kind.is_finding()).count();
+
+        // What the PR does (its part, in a stack), what to look at, and the way in.
+        let current: Vec<&WalkItem> = rec.current_items().collect();
+        let open_findings: Vec<&WalkItem> = current
+            .iter()
+            .copied()
+            .filter(|i| matches!(i.kind, ItemKind::Issue | ItemKind::Risk | ItemKind::Question))
+            .filter(|i| i.status == ItemStatus::Open)
+            .collect();
+        let open_now = current.iter().filter(|i| i.status == ItemStatus::Open).count();
         let nothing = current.is_empty();
-        // The verdict is the review's; the latest walkthrough of new commits gets a line under it.
-        let latest_round = match rec.latest_walk() {
-            Some(Walk::Round(i)) => rec.rounds.get(i),
-            _ => None,
+        let cta = if open_now > 0 {
+            format!("Start walkthrough · {open_now} step{}", if open_now == 1 { "" } else { "s" })
+        } else if nothing {
+            "Nothing needs a look · Open files".to_string()
+        } else {
+            "Every item is handled · Open walkthrough".to_string()
         };
-        let round_line = latest_round.map(|lr| {
-            let day = day_label(lr.created_at, chrono::Utc::now());
-            format!("New commits ({}, {day}): {}", lr.describe(), lr.overall)
-        });
-        let (cta, k_cta) = (
-            if open_items > 0 {
-                format!("Start walkthrough · {open_items} to look at")
-            } else if steps > 0 && current.iter().any(|i| i.status == ItemStatus::Open) {
-                format!("Walk through the change · {steps} step{}", if steps == 1 { "" } else { "s" })
-            } else if nothing {
-                "Nothing needs a look · Open files".to_string()
-            } else {
-                "Every item is handled · Open walkthrough".to_string()
-            },
-            key.clone(),
-        );
-        col = col.child(
-            v_flex()
-                .gap_2()
+        let k_cta = key.clone();
+        let reviewed = format!("reviewed {}", day_label(r.created_at, chrono::Utc::now()));
+        let look = to_look_at(p, &open_findings);
+        col = col
+            .child(
+                v_flex()
+                    .gap(px(10.))
+                    .child(
+                        h_flex()
+                            .child(
+                                heading(p, if stacked { "What's this PR's part?" } else { "What does this PR do?" })
+                                    .flex_1(),
+                            )
+                            .child(self.feedback_button(p, &key, Block::Verdict, cx)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "verdict-text".into())
+                            .text_size(px(15.))
+                            .line_height(px(24.))
+                            .text_color(p.fg)
+                            .child(self.find_sel(p, Pane::Main, &scroll, "verdict".into(), r.lede().to_string())),
+                    )
+                    .child(div().text_xs().text_color(p.faint).child(meta_line(p, vec![look, Part::Plain(reviewed)])))
+                    .child(
+                        h_flex().pt_1().child(
+                            Button::new("start-walkthrough")
+                                .label(cta)
+                                .primary()
+                                .small()
+                                .when(!nothing, |b| b.child(fixed_keycap("cmd-2")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if nothing {
+                                        this.tab = Tab::Files;
+                                        this.ensure_diff(&k_cta, cx);
+                                        cx.notify();
+                                    } else {
+                                        this.start_walkthrough(&k_cta, cx);
+                                    }
+                                })),
+                        ),
+                    ),
+            )
+            .children(self.feedback_card(p, &key, &Block::Verdict, cx));
+
+        // How it works, step by step, each with where it happens.
+        if !r.how.is_empty() {
+            let mut steps = v_flex().gap(px(10.));
+            for (i, st) in r.how.iter().enumerate() {
+                let k = key.clone();
+                let (file, line) = (st.file.clone(), st.line);
+                let place = (!file.is_empty()).then(|| {
+                    let shown = if line > 0 { format!("{file}:{line}") } else { file.clone() };
+                    div()
+                        .id(sid(format!("how-at-{i}")))
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(p.muted)
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(p.link))
+                        .child(shown)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ensure_diff(&k, cx);
+                            this.jump_to(&k, &file, line.max(1), cx);
+                        }))
+                });
+                steps =
+                    steps.child(
+                        h_flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div().w(px(14.)).flex_none().text_sm().text_color(p.faint).child(format!("{}", i + 1)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().text_sm().line_height(px(22.)).text_color(p.body).child(
+                                        self.find_sel(p, Pane::Main, &scroll, format!("how-{i}"), st.text.clone()),
+                                    ))
+                                    .children(place),
+                            ),
+                    );
+            }
+            col = col.child(v_flex().gap(px(12.)).child(heading(p, "How does it work?")).child(steps));
+        }
+
+        // What it touches beyond its own lines.
+        if !r.touches.is_empty() {
+            let mut list = v_flex().gap_0p5();
+            for (i, t) in r.touches.iter().enumerate() {
+                list = list.child(
+                    h_flex()
+                        .items_start()
+                        .gap_2()
+                        .text_sm()
+                        .line_height(px(22.))
+                        .child(div().flex_none().text_color(p.faint).child("–"))
+                        .child(div().flex_1().min_w_0().text_color(p.body).child(self.find_sel(
+                            p,
+                            Pane::Main,
+                            &scroll,
+                            format!("touches-{i}"),
+                            t.clone(),
+                        ))),
+                );
+            }
+            col = col.child(v_flex().gap(px(10.)).child(heading(p, "What does it touch?")).child(list));
+        }
+
+        // A review from before these questions were asked: its description stands in for them.
+        if r.how.is_empty() && r.touches.is_empty() && !r.description.trim().is_empty() {
+            col = col
+                .child(
+                    v_flex()
+                        .gap(px(10.))
+                        .child(h_flex().child(heading(p, "What does it change?").flex_1()).child(self.feedback_button(
+                            p,
+                            &key,
+                            Block::Description,
+                            cx,
+                        )))
+                        .child(div().text_sm().text_color(p.body).child(self.md_view_with_prs(
+                            p,
+                            Pane::Main,
+                            &scroll,
+                            "refined-desc".into(),
+                            &r.description,
+                            &repo,
+                            cx,
+                        ))),
+                )
+                .children(self.feedback_card(p, &key, &Block::Description, cx));
+        }
+
+        // What needs a look: the open issues, risks and questions, each a way into the walkthrough.
+        let mut needs = v_flex().gap(px(14.));
+        if open_findings.is_empty() {
+            needs = needs
+                .child(div().text_sm().text_color(p.muted).child("Nothing. No issues, risks or questions are open."));
+        }
+        for it in &open_findings {
+            let (k, id) = (key.clone(), it.id.clone());
+            let detail = (!it.detail.trim().is_empty()).then(|| {
+                div().text_sm().line_height(px(20.)).text_color(p.muted).child(self.md_view_with_prs(
+                    p,
+                    Pane::Main,
+                    &scroll,
+                    sid(format!("needs-detail-{}", it.id)),
+                    &it.detail,
+                    &repo,
+                    cx,
+                ))
+            });
+            needs = needs.child(
+                h_flex()
+                    .id(sid(format!("needs-{}", it.id)))
+                    .items_start()
+                    .gap_3()
+                    .cursor_pointer()
+                    .rounded(px(6.))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_none()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(kind_color(p, it.kind))
+                            .child(kind_word(it.kind)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.fg)
+                                    .hover(|s| s.text_color(p.link))
+                                    .child(it.title.clone()),
+                            )
+                            .children(detail),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_item(&k, &id, cx))),
+            );
+        }
+        col = col.child(v_flex().gap(px(12.)).child(heading(p, "What needs a look?")).child(needs));
+
+        // Whether it should merge. A review from before this was asked led with its verdict.
+        let merge = if r.merge.trim().is_empty() && !r.part.trim().is_empty() { &r.overall } else { &r.merge };
+        if !merge.trim().is_empty() {
+            col = col.child(v_flex().gap(px(10.)).child(heading(p, "Should it merge?")).child(
+                div().text_sm().line_height(px(22.)).text_color(p.body).child(self.md_view_with_prs(
+                    p,
+                    Pane::Main,
+                    &scroll,
+                    "merge-call".into(),
+                    merge,
+                    &repo,
+                    cx,
+                )),
+            ));
+        }
+
+        // The rest, folded away.
+        col = col.child(div().w_full().h(px(1.)).bg(p.border));
+        let mut folds = v_flex().gap_4();
+        if rec.info.source == SourceKind::Gh {
+            let count = match self.conversations.get(&key).map(|(_, c)| c) {
+                Some(Ok(c)) if !c.comments.is_empty() => Some(c.comments.len().to_string()),
+                _ => None,
+            };
+            folds = folds.child(fold(
+                p,
+                "toggle-conversation",
+                "Conversation",
+                count,
+                self.show_conversation,
+                cx,
+                |this| this.show_conversation = !this.show_conversation,
+            ));
+            if self.show_conversation {
+                folds = folds.child(self.render_conversation(p, rec, false, window, cx));
+            }
+        }
+        folds = folds.child(fold(
+            p,
+            "toggle-brief",
+            "Briefing for the review session",
+            None,
+            self.show_briefing,
+            cx,
+            |this| this.show_briefing = !this.show_briefing,
+        ));
+        if self.show_briefing {
+            folds = folds
                 .child(
                     h_flex()
                         .items_start()
                         .gap_2()
-                        .child(
-                            div()
-                                .debug_selector(|| "verdict-text".into())
-                                .flex_1()
-                                .min_w_0()
-                                .text_base()
-                                .line_height(relative(1.5))
-                                .text_color(p.fg)
-                                .child(self.find_sel(p, Pane::Main, &scroll, "verdict".into(), r.overall.clone())),
-                        )
-                        .child(self.feedback_button(p, &key, Block::Verdict, cx)),
+                        .child(div().flex_1().min_w_0().text_sm().child(self.md_view(
+                            p,
+                            Pane::Main,
+                            &scroll,
+                            "briefing".into(),
+                            &r.agent_summary,
+                            cx,
+                        )))
+                        .child(self.feedback_button(p, &key, Block::Briefing, cx)),
                 )
-                .when_some(round_line, |d, line| {
-                    d.child(div().text_sm().line_height(relative(1.5)).text_color(p.muted).child(self.find_sel(
-                        p,
-                        Pane::Main,
-                        &scroll,
-                        "round-verdict".into(),
-                        line,
-                    )))
-                })
-                .when(!stats.is_empty(), |d| d.child(div().text_xs().text_color(p.muted).child(meta_line(p, stats))))
-                .child(h_flex().pt_1().child(Button::new("start-walkthrough").label(cta).primary().small().on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if nothing {
-                            this.tab = Tab::Files;
-                            this.ensure_diff(&k_cta, cx);
-                            cx.notify();
-                        } else {
-                            this.start_walkthrough(&k_cta, cx);
-                        }
-                    }),
-                ))),
-        );
-        col = col.children(self.feedback_card(p, &key, &Block::Verdict, cx));
-        // The verdict above, the rest below.
-        col = col.child(div().w_full().h(px(1.)).bg(p.border));
-        if !r.author_notes.is_empty() {
-            col = col.child(self.render_author_notes(p, &key, &r.author_notes, cx));
-            col = col.children(self.feedback_card(p, &key, &Block::AuthorNotes, cx));
+                .children(self.feedback_card(p, &key, &Block::Briefing, cx));
         }
-
-        // What the PR really does.
-        col = col.child(
-            v_flex()
-                .gap_2()
-                .child(h_flex().child(heading(p, "What this PR does").flex_1()).child(self.feedback_button(
-                    p,
-                    &key,
-                    Block::Description,
-                    cx,
-                )))
-                .when(r.title.trim() != rec.info.title.trim(), |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .child(sel("authors-title", format!("Author's title: {}", rec.info.title))),
-                    )
-                })
-                .child(self.md_view(p, Pane::Main, &scroll, "refined-desc".into(), &r.description, cx)),
-        );
-        col = col.children(self.feedback_card(p, &key, &Block::Description, cx));
-        col = col.child(self.render_conversation(p, rec, window, cx));
-
-        // Details, folded away.
-        col = col.child(
-            v_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .id("toggle-brief")
-                        .cursor_pointer()
-                        .text_xs()
-                        .text_color(p.muted)
-                        .hover(|s| s.text_color(p.fg))
-                        .child(if self.show_briefing {
-                            "▾ Briefing for the review session"
-                        } else {
-                            "▸ Briefing for the review session"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_briefing = !this.show_briefing;
-                            cx.notify();
-                        })),
-                )
-                .when(self.show_briefing, |d| {
-                    d.child(
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(self.md_view(
-                                p,
-                                Pane::Main,
-                                &scroll,
-                                "briefing".into(),
-                                &r.agent_summary,
-                                cx,
-                            )))
-                            .child(self.feedback_button(p, &key, Block::Briefing, cx)),
-                    )
-                    .children(self.feedback_card(p, &key, &Block::Briefing, cx))
-                }),
-        );
-
         if !rec.actions.is_empty() {
-            let mut log = v_flex().gap_1().child(heading(p, "Activity").mb_1());
-            for a in rec.actions.iter().rev().take(30) {
-                let (txt, c) = match a.status {
-                    ActionStatus::Pending => ("pending", p.yellow),
-                    ActionStatus::Applied => ("done", p.green),
-                    ActionStatus::Rejected => ("rejected", p.muted),
-                    ActionStatus::Failed => ("failed", p.red),
-                };
-                log = log.child(
-                    h_flex()
-                        .gap_2()
-                        .text_xs()
-                        .child(state(txt, c))
-                        .child(
-                            div()
-                                .text_color(p.faint)
-                                .child(a.at.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string()),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(sel(format!("act-{}", a.id), a.describe())))
-                        .when(!a.error.is_empty() && a.status == ActionStatus::Failed, |d| {
-                            d.child(div().text_color(p.red).child(short(&a.error, 80)))
-                        }),
-                );
+            let n = rec.actions.len().to_string();
+            folds = folds.child(fold(p, "toggle-activity", "Activity", Some(n), self.show_activity, cx, |this| {
+                this.show_activity = !this.show_activity
+            }));
+            if self.show_activity {
+                let mut log = v_flex().gap_1();
+                for a in rec.actions.iter().rev().take(30) {
+                    let (txt, c) = match a.status {
+                        ActionStatus::Pending => ("pending", p.yellow),
+                        ActionStatus::Applied => ("done", p.green),
+                        ActionStatus::Rejected => ("rejected", p.muted),
+                        ActionStatus::Failed => ("failed", p.red),
+                    };
+                    log = log.child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(state(txt, c))
+                            .child(
+                                div()
+                                    .text_color(p.faint)
+                                    .child(a.at.with_timezone(&chrono::Local).format("%b %d %H:%M").to_string()),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().truncate().child(sel(format!("act-{}", a.id), a.describe())),
+                            )
+                            .when(!a.error.is_empty() && a.status == ActionStatus::Failed, |d| {
+                                d.child(div().text_color(p.red).child(short(&a.error, 80)))
+                            }),
+                    );
+                }
+                folds = folds.child(log);
             }
-            col = col.child(log);
         }
+        pane(col.child(folds))
+    }
 
-        pane(
-            col.child(
-                div()
-                    .text_xs()
-                    .text_color(p.faint)
-                    .child(format!("Reviewed {}", r.created_at.with_timezone(&chrono::Local).format("%b %d %H:%M"))),
-            ),
+    /// For a stacked PR: what the whole stack does, a strip with a segment per PR (this one
+    /// lit, the others colored by where their review stands), this PR's place in words, and
+    /// the list of the stack's PRs from the bottom (merges first) up, folded away when it has
+    /// more than three. A click on another PR of the stack opens it here; one assist doesn't
+    /// keep opens on GitHub.
+    fn render_stack_story(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let nav = crate::sync::stack_nav(rec, self.prs.values())?;
+        // Merge order: the bottom first.
+        let entries: Vec<&crate::sync::StackEntry> = nav.entries.iter().rev().collect();
+        let size = entries.len();
+        let at = entries.iter().position(|e| e.here).map_or(0, |i| i + 1);
+
+        // The heading, with the stack's name and where it lands on the right.
+        let mut aside = Vec::new();
+        if let Some(name) = nav.story.as_ref().map(|s| s.name.clone()).filter(|n| !n.is_empty()) {
+            aside.push(name);
+        }
+        aside.push(match &nav.base {
+            Some(base) => format!("{size} PRs into {base}"),
+            None => format!("{size} PRs"),
+        });
+        let head = h_flex()
+            .gap_3()
+            .child(heading(p, "What does the whole stack do?").flex_1())
+            .child(div().flex_none().text_xs().text_color(p.faint).child(aside.join(" · ")));
+        let goal = match nav.story.as_ref() {
+            Some(story) => div()
+                .debug_selector(|| "stack-goal".into())
+                .text_size(px(15.))
+                .line_height(px(24.))
+                .text_color(p.fg)
+                .child(sel("stack-goal", story.goal.clone())),
+            None => {
+                div().text_sm().text_color(p.muted).child("Review a PR of this stack to see what the whole stack does.")
+            }
+        };
+
+        // A segment per PR.
+        let mut strip = h_flex().w_full().items_center().gap(px(3.)).h(px(10.));
+        for (i, e) in entries.iter().enumerate() {
+            let color = if e.here { p.fg } else { segment_color(p, e.rec) };
+            let tip = format!("{} · {}", e.label, e.title);
+            let seg = div()
+                .id(sid(format!("stack-seg-{i}")))
+                .flex_1()
+                .h(px(if e.here { 10. } else { 6. }))
+                .rounded(px(2.))
+                .bg(color)
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx));
+            strip = strip.child(match (e.here, e.rec, e.url.clone()) {
+                (false, Some(other), _) => {
+                    let key = other.info.key();
+                    seg.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx)))
+                }
+                (false, None, Some(url)) => seg.cursor_pointer().on_click(move |_, _, cx| cx.open_url(&url)),
+                _ => seg,
+            });
+        }
+        let place = div().text_xs().text_color(p.muted).child(position_line(at, size));
+
+        // The list, folded away for a stack of more than three. Top first, as the PR list and
+        // "below it" have it; the strip above reads in merge order, left to right.
+        let folded = folds_stack_list(size) && !self.show_stack_list;
+        let mut list = v_flex().gap_0p5();
+        if !folded {
+            for e in entries.iter().rev() {
+                list = list.child(self.stack_row(p, e, cx));
+            }
+        }
+        let toggle = folds_stack_list(size).then(|| {
+            let label = if self.show_stack_list { "Hide the list".to_string() } else { format!("Show all {size} PRs") };
+            div()
+                .id("toggle-stack-list")
+                .debug_selector(|| "toggle-stack-list".into())
+                .text_sm()
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover(|s| s.text_color(p.fg))
+                .child(format!("{} {label}", if self.show_stack_list { "▾" } else { "▸" }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_stack_list = !this.show_stack_list;
+                    cx.notify();
+                }))
+        });
+        Some(
+            v_flex()
+                .debug_selector(|| "stack-story".into())
+                .gap(px(10.))
+                .child(head)
+                .child(goal)
+                .child(v_flex().gap_1p5().pt_1().child(strip).child(place))
+                .when(!folded, |d| d.child(list))
+                .children(toggle),
         )
     }
 
-    /// The stack the PR is in, from the top down to the base branch as the PR list orders it,
-    /// with this PR marked. A click on another PR of the stack opens it here; one assist
-    /// doesn't keep opens on GitHub.
-    fn render_stack_nav(&self, p: &Pal, rec: &PrRecord, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let nav = crate::sync::stack_nav(rec, self.prs.values())?;
-        // A thin rule on the left, as the PR list draws a stack.
-        let mut rows = v_flex().gap_0p5().pl_1().ml(px(4.)).border_l_1().border_color(p.border);
-        for e in &nav.entries {
-            let id = format!("stack-row-{}", e.label);
-            let selector = id.clone();
-            let row = h_flex()
-                .id(sid(id))
-                .debug_selector(move || selector)
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .rounded(px(4.))
-                .text_sm()
-                .child(div().flex_none().text_xs().text_color(p.faint).child(e.label.clone()))
-                .child(div().flex_1().min_w_0().truncate().child(e.title.clone()));
-            let row = match (e.here, e.rec, e.url.clone()) {
-                (true, _, _) => row.bg(p.selected).font_weight(FontWeight::MEDIUM).child(state("you are here", p.fg)),
-                (false, Some(other), _) => {
-                    let key = other.info.key();
-                    row.cursor_pointer()
-                        .hover(|s| s.bg(p.hover))
-                        .children(stack_cue(p, other))
-                        .on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx)))
-                }
-                (false, None, Some(url)) => row
-                    .cursor_pointer()
-                    .text_color(p.muted)
-                    .hover(|s| s.bg(p.hover).text_color(p.fg))
-                    .child(Icon::new(IconName::ExternalLink).size_3().flex_none())
-                    .on_click(move |_, _, cx| cx.open_url(&url)),
-                (false, None, None) => row.text_color(p.muted),
-            };
-            rows = rows.child(row);
+    /// One PR of the stack in the Overview's list: its number as a link, its title, and
+    /// where its review stands.
+    fn stack_row(&self, p: &Pal, e: &crate::sync::StackEntry, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = format!("stack-row-{}", e.label);
+        let selector = id.clone();
+        let row = h_flex()
+            .id(sid(id))
+            .debug_selector(move || selector)
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(px(5.))
+            .text_sm()
+            .child(div().flex_none().w(px(56.)).text_xs().text_color(p.link).child(e.label.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(e.title.clone()));
+        match (e.here, e.rec, e.url.clone()) {
+            (true, _, _) => row.bg(p.selected).font_weight(FontWeight::MEDIUM).child(state("you are here", p.fg)),
+            (false, Some(other), _) => {
+                let key = other.info.key();
+                row.cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .children(stack_cue(p, other))
+                    .children(review_cue(p, other))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(key.clone(), cx)))
+            }
+            (false, None, Some(url)) => row
+                .cursor_pointer()
+                .text_color(p.muted)
+                .hover(|s| s.bg(p.hover).text_color(p.fg))
+                .child(Icon::new(IconName::ExternalLink).size_3().flex_none())
+                .on_click(move |_, _, cx| cx.open_url(&url)),
+            (false, None, None) => row.text_color(p.muted),
         }
-        let count = nav.entries.len();
-        Some(
-            v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(heading(p, "Stack"))
-                        .child(div().text_xs().text_color(p.faint).child(format!("{count} PRs"))),
-                )
-                .child(rows)
-                .when_some(nav.base, |d, base| {
-                    d.child(div().pl(px(17.)).text_xs().text_color(p.muted).child(format!("on {base}")))
-                }),
-        )
     }
 
     /// Everyone's comments on the PR, newest first: the conversation, reviews and inline
@@ -596,6 +807,7 @@ impl Workspace {
         &mut self,
         p: &Pal,
         rec: &PrRecord,
+        with_heading: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -609,15 +821,19 @@ impl Workspace {
             Some(Ok(c)) if !c.comments.is_empty() => c.comments.len().to_string(),
             _ => String::new(),
         };
-        col = col.child(
-            h_flex()
-                .gap_2()
-                .child(heading(p, "Conversation"))
-                .child(div().text_xs().text_color(p.faint).child(count))
-                .when(self.conversation_loading(&key), |d| {
-                    d.child(div().text_xs().text_color(p.muted).child("updating…"))
-                }),
-        );
+        if with_heading {
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .child(heading(p, "Conversation"))
+                    .child(div().text_xs().text_color(p.faint).child(count))
+                    .when(self.conversation_loading(&key), |d| {
+                        d.child(div().text_xs().text_color(p.muted).child("updating…"))
+                    }),
+            );
+        } else if self.conversation_loading(&key) {
+            col = col.child(div().text_xs().text_color(p.muted).child("updating…"));
+        }
         match &loaded {
             None => col = col.child(div().text_xs().text_color(p.muted).child("Loading comments…")),
             Some(Err(e)) => {
@@ -1391,6 +1607,118 @@ impl Workspace {
 
 /// The number an item shows: its id's, so "resolve W7" in the session is the item marked 7,
 /// whichever walkthrough holds it.
+/// What the Overview says when new commits came in after the review but none of them needs
+/// a look: CI, lint or test fixes, rebases.
+pub(super) const QUIET_SINCE_REVIEW: &str =
+    "There has been some activity on the PR since you reviewed last, but none needs your attention.";
+
+/// A stack of more than this many PRs shows only its strip until you open its list.
+const STACK_LIST_FOLDS_ABOVE: usize = 3;
+
+/// Whether the Overview folds a stack's list of PRs away at first.
+pub(super) fn folds_stack_list(size: usize) -> bool {
+    size > STACK_LIST_FOLDS_ABOVE
+}
+
+/// A PR's place in its stack in words, without PR numbers: "7th of 11 · builds on the 6 PRs
+/// below it · 4 PRs build on it". `at` counts from the bottom, 1 first; 0 when unknown.
+pub(super) fn position_line(at: usize, size: usize) -> String {
+    if at == 0 || size == 0 {
+        return format!("{size} PRs");
+    }
+    let below = match at - 1 {
+        0 => "merges first".to_string(),
+        1 => "builds on the PR below it".to_string(),
+        n => format!("builds on the {n} PRs below it"),
+    };
+    let above = match size.saturating_sub(at) {
+        0 => "nothing builds on it yet".to_string(),
+        1 => "1 PR builds on it".to_string(),
+        n => format!("{n} PRs build on it"),
+    };
+    format!("{} of {size} · {below} · {above}", ordinal(at))
+}
+
+/// "1 risk to look at ↓", in the color of the worst open finding; "Nothing to look at"
+/// when none is open.
+fn to_look_at(p: &Pal, open: &[&WalkItem]) -> Part {
+    if open.is_empty() {
+        return Part::Plain("Nothing to look at".into());
+    }
+    let mut words = Vec::new();
+    for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
+        let n = open.iter().filter(|i| i.kind == kind).count();
+        if n > 0 {
+            words.push(format!("{n} {word}{}", if n == 1 { "" } else { "s" }));
+        }
+    }
+    let worst = if open.iter().any(|i| i.kind == ItemKind::Issue) {
+        ItemKind::Issue
+    } else if open.iter().any(|i| i.kind == ItemKind::Risk) {
+        ItemKind::Risk
+    } else {
+        ItemKind::Question
+    };
+    Part::Marked(format!("{} to look at ↓", words.join(", ")), kind_color(p, worst), FontWeight::MEDIUM)
+}
+
+/// A fold's toggle line: "▸ Conversation 12". A click opens or closes it.
+fn fold(
+    p: &Pal,
+    id: &'static str,
+    label: &str,
+    count: Option<String>,
+    open: bool,
+    cx: &mut Context<Workspace>,
+    toggle: impl Fn(&mut Workspace) + 'static,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .debug_selector(move || id.into())
+        .gap_2()
+        .text_sm()
+        .text_color(p.muted)
+        .cursor_pointer()
+        .hover(|s| s.text_color(p.fg))
+        .child(format!("{} {label}", if open { "▾" } else { "▸" }))
+        .children(count.map(|c| div().text_color(p.faint).child(c)))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            toggle(this);
+            cx.notify();
+        }))
+}
+
+/// A stack strip segment's color for a PR other than the open one: red or yellow while its
+/// review has an open issue or risk, gray once reviewed, a lighter gray while it asks for
+/// your review, and the border color when nothing is known.
+fn segment_color(p: &Pal, rec: Option<&PrRecord>) -> Hsla {
+    let Some(rec) = rec else { return p.border };
+    let open = |kind: ItemKind| rec.current_items().any(|i| i.kind == kind && i.status == ItemStatus::Open);
+    if rec.review.is_none() {
+        return if rec.info.review_requested { p.faint } else { p.border };
+    }
+    if open(ItemKind::Issue) {
+        p.red
+    } else if open(ItemKind::Risk) || open(ItemKind::Question) {
+        p.yellow
+    } else {
+        p.muted
+    }
+}
+
+/// Where another PR of the stack's review stands, when assist reviewed it: "1 issue" in red,
+/// "1 risk" in yellow, "reviewed" in gray.
+fn review_cue(p: &Pal, rec: &PrRecord) -> Option<Div> {
+    rec.review.as_ref()?;
+    let open = |kind: ItemKind| rec.current_items().filter(|i| i.kind == kind && i.status == ItemStatus::Open).count();
+    let plural = |n: usize, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+    Some(match (open(ItemKind::Issue), open(ItemKind::Risk)) {
+        (0, 0) => state("reviewed", p.muted),
+        (0, r) => state(plural(r, "risk"), p.yellow),
+        (i, _) => state(plural(i, "issue"), p.red),
+    })
+}
+
 fn item_number(item: &WalkItem) -> String {
     item.id.trim_start_matches(['W', 'w']).to_string()
 }
@@ -1422,16 +1750,17 @@ fn is_plain_click(e: &ClickEvent) -> bool {
     }
 }
 
-/// The PR header's meta line: who wants to merge what, then the stack and where the
-/// review stands. Only states that aren't the default get color.
+/// The PR header's meta line: "author · #12 · branch → base", then where the review stands.
+/// The stack is the Overview's first section, so it isn't repeated here. Only states that
+/// aren't the default get color.
 fn header_meta(p: &Pal, rec: &PrRecord) -> Vec<Part> {
-    let mut parts =
-        vec![Part::Plain(format!("{} wants to merge {} into {}", rec.info.author, rec.info.branch, rec.info.base))];
+    let mut parts = vec![Part::Plain(rec.info.author.clone())];
+    if rec.info.number.is_some() {
+        parts.push(Part::Plain(rec.info.label()));
+    }
+    parts.push(Part::Plain(format!("{} → {}", rec.info.branch, rec.info.base)));
     if rec.info.source == SourceKind::Git {
         parts.push(Part::Plain("branch (git only)".into()));
-    }
-    if let Some(s) = rec.info.stack.as_ref() {
-        parts.push(Part::Plain(s.describe()));
     }
     if let Some(s) = rec.info.remote_status() {
         parts.push(match rec.info.my_review {
@@ -1575,6 +1904,24 @@ fn tree_slot() -> Div {
 mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    fn the_position_line_says_what_is_below_and_above() {
+        use super::position_line;
+        assert_eq!(position_line(7, 11), "7th of 11 · builds on the 6 PRs below it · 4 PRs build on it");
+        assert_eq!(position_line(1, 3), "1st of 3 · merges first · 2 PRs build on it");
+        assert_eq!(position_line(2, 3), "2nd of 3 · builds on the PR below it · 1 PR builds on it");
+        assert_eq!(position_line(3, 3), "3rd of 3 · builds on the 2 PRs below it · nothing builds on it yet");
+        assert_eq!(position_line(0, 4), "4 PRs", "not found in the stack");
+    }
+
+    #[test]
+    fn only_stacks_of_more_than_three_fold_their_list() {
+        use super::folds_stack_list;
+        assert!(!folds_stack_list(2));
+        assert!(!folds_stack_list(3));
+        assert!(folds_stack_list(4));
+    }
 
     use gpui_kit::{AppContext as _, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 

@@ -136,6 +136,26 @@ impl Workspace {
             )
             .child(list)
             .children(self.render_picked_bar(p, cx))
+            .children(self.render_list_hint(p))
+    }
+
+    /// The keys that walk the list, at its foot, when they have keys.
+    fn render_list_hint(&self, p: &Pal) -> Option<impl IntoElement> {
+        let (up, down) = (self.shortcut(Shortcut::PreviousPr)?, self.shortcut(Shortcut::NextPr)?);
+        Some(
+            div()
+                .flex_none()
+                .h(px(30.))
+                .px_3()
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(p.border)
+                .text_xs()
+                .text_color(p.faint)
+                .debug_selector(|| "list-keys".into())
+                .child(format!("{} {} move between PRs", up.symbols(), down.symbols())),
+        )
     }
 
     /// With several PRs picked (Cmd+click): how many, and the two ways to review them.
@@ -307,7 +327,13 @@ impl Workspace {
         let base = group
             .iter()
             .rev()
-            .find_map(|r| r.info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#')));
+            .find_map(|r| r.info.stack.as_ref().and_then(|s| s.below.clone()).filter(|b| !b.starts_with('#')))
+            .or_else(|| group.iter().find_map(|r| r.info.stack.as_ref().and_then(|s| s.base.clone())));
+        // The stack's name, once Review Assist named it in a review of one of its PRs.
+        let name = crate::sync::stack_story(group.iter())
+            .map(|s| s.name)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "Stack".into());
         // flex_none keeps the scrolling list from squeezing the block and clipping rows.
         let mut rows = v_flex().ml(px(12.)).border_l_1().border_color(p.border);
         for rec in group {
@@ -317,10 +343,16 @@ impl Workspace {
             .flex_none()
             .mx_1()
             .my_1()
-            .child(div().px_2().py_0p5().text_xs().text_color(p.muted).truncate().child(match base {
-                Some(b) => format!("Stack · {count} · on {b}"),
-                None => format!("Stack · {count}"),
-            }))
+            .child(
+                div().px_2().py_0p5().text_xs().text_color(p.muted).truncate().child(meta_line(
+                    p,
+                    [Some(Part::Marked(name, p.body, FontWeight::MEDIUM)), Some(Part::Plain(count))]
+                        .into_iter()
+                        .chain([base.map(|b| Part::Plain(format!("on {b}")))])
+                        .flatten()
+                        .collect(),
+                )),
+            )
             .child(rows)
             .into_any_element()
     }
@@ -359,6 +391,10 @@ impl Workspace {
         let mut meta = Vec::new();
         if own_state.is_none() {
             meta.push(Part::Plain(rec.info.author.clone()));
+        }
+        // The PR's number, quiet, so you can match it with GitHub and the terminal.
+        if let Some(n) = rec.info.number {
+            meta.push(Part::Plain(format!("#{n}")));
         }
         // In a stack the header and the order say it; outside one, the line does.
         if let Some(s) = rec.info.stack.as_ref().filter(|_| !in_stack) {
@@ -454,10 +490,6 @@ impl Workspace {
                     .gap_2()
                     // Who wrote it, at a glance. It sits on the title's line, so the row keeps its height.
                     .child(self.avatar(p, &rec.info.author, rec.info.source == SourceKind::Gh, AVATAR))
-                    // The PR's number, quiet, so you can match it with GitHub and the terminal.
-                    .children(
-                        rec.info.number.map(|n| div().flex_none().text_xs().text_color(p.faint).child(format!("#{n}"))),
-                    )
                     .child(
                         div()
                             .debug_selector(move || title_selector)
@@ -468,7 +500,7 @@ impl Workspace {
                             .child(rec.info.title.clone()),
                     ),
             )
-            // The lines under the title start past the avatar, in line with the PR's number.
+            // The lines under the title start past the avatar, in line with the title.
             .child(
                 v_flex().pl(px(AVATAR + 8.)).children(news).children(review_button.map(|b| h_flex().child(b))).child(
                     div()
