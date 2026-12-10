@@ -39,7 +39,10 @@ pub enum Pane {
 /// A Markdown view whose matches can be highlighted, and the highlights it was last given.
 pub struct MdView {
     pub state: Entity<TextViewState>,
+    /// The text it was made from.
     pub text: String,
+    /// The pane it's drawn in.
+    pub pane: Pane,
     pub applied: Vec<(Range<usize>, bool)>,
 }
 
@@ -224,11 +227,13 @@ impl super::Workspace {
         }
     }
 
-    /// Drops the Markdown views that weren't drawn this frame.
-    pub fn prune_md_views(&mut self) {
+    /// Drops `pane`'s Markdown views that weren't drawn in its frame. Each pane draws on its
+    /// own (see `parts`), so the other pane's views stay.
+    pub fn prune_md_views(&mut self, pane: Pane) {
         let f = &mut self.finder;
-        let used = std::mem::take(&mut f.md_used);
-        f.md.retain(|k, _| used.contains(k));
+        let used = &mut f.md_used;
+        f.md.retain(|k, v| v.pane != pane || used.contains(k));
+        used.retain(|k| f.md.get(k).is_some_and(|v| v.pane != pane));
     }
 }
 

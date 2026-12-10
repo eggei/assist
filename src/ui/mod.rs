@@ -33,7 +33,7 @@ use gpui_kit::*;
 
 use crate::app::{
     ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, Pane,
-    Workspace,
+    Part, PartView, Workspace,
 };
 use theme::*;
 
@@ -43,12 +43,11 @@ impl Render for Workspace {
         // Bring back what you typed on the selected PR and didn't send.
         self.sync_chat_input(window, cx);
         self.restore_composer(window, cx);
-        let sidebar = self.render_sidebar(&p, window, cx).into_any_element();
-        let center = self.render_center(&p, window, cx).into_any_element();
-        self.find_frame_done(Pane::Main, window);
+        // The list, the PR and the chat's messages draw in views of their own, so typing in
+        // a box here doesn't draw them again (see `app::parts`).
+        let sidebar = self.part_element(Part::Sidebar, cx);
+        let center = self.part_element(Part::Center, cx);
         let session = self.render_session(&p, window, cx).into_any_element();
-        self.find_frame_done(Pane::Chat, window);
-        self.prune_md_views();
         // Cmd+F opens the find bar over the pane clicked last.
         let in_pane = |pane: Pane, el: AnyElement| {
             div()
@@ -113,7 +112,45 @@ impl Render for Workspace {
     }
 }
 
+impl Render for PartView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.draws += 1;
+        let part = self.part;
+        self.ws.update(cx, |ws, cx| ws.render_part(part, window, cx)).unwrap_or_else(|_| Empty.into_any_element())
+    }
+}
+
 impl Workspace {
+    /// `part`, drawn by its own view, filling the space it's given.
+    fn part_element(&mut self, part: Part, cx: &mut Context<Self>) -> AnyElement {
+        let view = self.part_view(part, cx);
+        let el = if self.parts.cache {
+            view.cached(StyleRefinement::default().size_full()).into_any_element()
+        } else {
+            view.into_any_element()
+        };
+        div().size_full().min_h_0().min_w_0().child(el).into_any_element()
+    }
+
+    fn render_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = Pal::new(cx);
+        match part {
+            Part::Sidebar => self.render_sidebar(&p, window, cx).into_any_element(),
+            Part::Center => {
+                let el = self.render_center(&p, window, cx).into_any_element();
+                self.find_frame_done(Pane::Main, window);
+                self.prune_md_views(Pane::Main);
+                el
+            }
+            Part::ChatLog => {
+                let el = self.render_chat_log(&p, cx);
+                self.find_frame_done(Pane::Chat, window);
+                self.prune_md_views(Pane::Chat);
+                el
+            }
+        }
+    }
+
     // ---------------- top: title bar with the project picker ----------------
 
     fn render_title_bar(&self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {

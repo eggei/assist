@@ -145,6 +145,7 @@ impl Workspace {
         let view = f.md.entry(id.clone()).or_insert_with(|| MdView {
             state: cx.new(|cx| TextViewState::markdown(text, cx)),
             text: text.to_string(),
+            pane,
             applied: Vec::new(),
         });
         if view.text != text {

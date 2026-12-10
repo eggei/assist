@@ -21,22 +21,49 @@ impl Workspace {
         if rec.unsent == before {
             return;
         }
-        if !rec.unsent.is_empty() {
+        if !rec.unsent.is_empty() && !rec.kept {
             rec.kept = true;
+            // The list shows it as kept now. Other keys draw only the box (see `parts`).
+            cx.notify();
         }
         self.unsent_dirty.insert(key.to_string());
+        self.unsent_edits += 1;
         if self.unsent_saving {
             return;
         }
         self.unsent_saving = true;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SAVE_AFTER).await;
-            this.update(cx, |this, _| this.save_unsent()).ok();
+            // Wait until typing pauses: each key would otherwise write the whole record.
+            loop {
+                let Ok(before) = this.read_with(cx, |this, _| this.unsent_edits) else { return };
+                cx.background_executor().timer(SAVE_AFTER).await;
+                match this.read_with(cx, |this, _| this.unsent_edits) {
+                    Ok(now) if now == before => break,
+                    Ok(_) => continue,
+                    Err(_) => return,
+                }
+            }
+            this.update(cx, |this, cx| this.save_unsent_in_background(cx)).ok();
         })
         .detach();
     }
 
-    /// Writes the records whose unsent text changed.
+    /// Writes the records whose unsent text changed, off the main thread: a record holds the
+    /// review and the whole chat, and writing it there would stall typing.
+    fn save_unsent_in_background(&mut self, cx: &mut Context<Self>) {
+        self.unsent_saving = false;
+        for key in std::mem::take(&mut self.unsent_dirty) {
+            let Some(copy) = self.rec(&key).and_then(store::snapshot) else { continue };
+            cx.background_spawn(async move {
+                if let Err(e) = copy.write() {
+                    log::error!("saving {key}: {e:#}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Writes the records whose unsent text changed, now (on quit).
     pub fn save_unsent(&mut self) {
         self.unsent_saving = false;
         for key in std::mem::take(&mut self.unsent_dirty) {

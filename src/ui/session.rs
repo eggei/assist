@@ -7,7 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::theme::*;
-use crate::app::{Pane, Workspace, shortcuts};
+use crate::app::{Pane, Part, Workspace, shortcuts};
 use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
@@ -53,15 +53,14 @@ impl Workspace {
 
     // ---------------- right: the review session ----------------
 
-    pub(super) fn render_session(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = v_flex().size_full().bg(p.panel).border_l_1().border_color(p.border);
-        let Some(key) = self.selected.clone() else {
-            return panel
-                .child(div().p_3().text_color(p.muted).child("The review session for the selected PR shows here."));
-        };
-        let Some(rec) = self.rec(&key).cloned() else { return panel };
-        if rec.chat.len() != self.last_chat_len {
-            self.last_chat_len = rec.chat.len();
+    /// The review session's messages, drawn in a view of their own (see `parts`): typing in
+    /// the box below doesn't draw them again.
+    pub(super) fn render_chat_log(&mut self, p: &Pal, cx: &mut Context<Self>) -> AnyElement {
+        let Some(key) = self.selected.clone() else { return div().into_any_element() };
+        // Only what the messages need: the record also holds the review and the walkthroughs.
+        let Some(chat) = self.rec(&key).map(|r| r.chat.clone()) else { return div().into_any_element() };
+        if chat.len() != self.last_chat_len {
+            self.last_chat_len = chat.len();
             self.chat_scroll.scroll_to_bottom();
         }
         let stream = self.chat_stream.get(&key).map(|s| (s.role, s.text.clone()));
@@ -69,18 +68,16 @@ impl Workspace {
         if stream.is_some() && -self.chat_scroll.offset().y >= self.chat_scroll.max_offset().y - px(48.) {
             self.chat_scroll.scroll_to_bottom();
         }
-        let resume = self.resume_command(&key);
-        let busy = self.chat_busy.get(&key).cloned();
 
         let mut msgs =
-            v_flex().id("chat").track_scroll(&self.chat_scroll).flex_1().min_h_0().overflow_y_scroll().p_3().gap_3();
-        if rec.chat.is_empty() {
+            v_flex().id("chat").track_scroll(&self.chat_scroll).size_full().overflow_y_scroll().p_3().gap_3();
+        if chat.is_empty() {
             msgs = msgs.child(div().text_xs().text_color(p.muted).child(
                 "Ask anything about this PR. It can also act on it, for example “approve with a short note” or “resolve W2”.",
             ));
         }
         let scroll = self.chat_scroll.clone();
-        for (i, m) in rec.chat.iter().enumerate() {
+        for (i, m) in chat.iter().enumerate() {
             let el = match m.role {
                 Role::User => {
                     let ctx = m.context.as_ref().map(|c| {
@@ -125,7 +122,7 @@ impl Workspace {
         }
         if let Some((role, text)) = stream {
             // The id the finished answer gets, so it takes over without a redraw.
-            let id = sid(format!("m-{}", rec.chat.len()));
+            let id = sid(format!("m-{}", chat.len()));
             let body = if text.is_empty() {
                 div()
                     .debug_selector(|| "chat-typing".into())
@@ -155,9 +152,19 @@ impl Workspace {
                 _ => v_flex().gap_0p5().child(who.child("Assist")).child(body),
             });
         }
+        msgs.into_any_element()
+    }
 
-        let mut pending = v_flex().gap_1();
-        for a in rec
+    pub(super) fn render_session(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = v_flex().size_full().bg(p.panel).border_l_1().border_color(p.border);
+        let Some(key) = self.selected.clone() else {
+            return panel
+                .child(div().p_3().text_color(p.muted).child("The review session for the selected PR shows here."));
+        };
+        // This is drawn on every key typed in the box, so it copies only what it shows.
+        let Some(rec) = self.rec(&key) else { return panel };
+        let has_review = rec.review.is_some();
+        let actions: Vec<PrAction> = rec
             .actions
             .iter()
             // A line comment that couldn't go in the draft shows why here, since the
@@ -168,7 +175,14 @@ impl Workspace {
             })
             .rev()
             .take(6)
-        {
+            .cloned()
+            .collect();
+        let resume = self.resume_command(&key);
+        let busy = self.chat_busy.get(&key).cloned();
+        let msgs = self.part_element(Part::ChatLog, cx);
+
+        let mut pending = v_flex().gap_1();
+        for a in &actions {
             let (k1, id1, k2, id2) = (key.clone(), a.id.clone(), key.clone(), a.id.clone());
             let sending = a.error == "Sending…";
             pending = pending.child(
@@ -284,7 +298,7 @@ impl Workspace {
                                     .key_context(shortcuts::SESSION_INPUT)
                                     .child(Textarea::new(&self.chat_input)),
                             )
-                            .when(rec.review.is_some(), |d| {
+                            .when(has_review, |d| {
                                 d.child(
                                     Button::new("chat-claude-code")
                                         .icon(gpui_kit::assets::IconName::SquareTerminal)
@@ -297,5 +311,111 @@ impl Workspace {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+
+    use crate::app::{Part, Tab, Workspace};
+    use crate::model::*;
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..2 {
+            cx.update(|w, cx| {
+                let _ = w.draw(cx);
+            });
+        }
+    }
+
+    /// The real workspace in a test window, on a kept PR with a chat, the chat box focused
+    /// and the parts drawn only when they change, as in the app.
+    fn typing_on(cx: &mut TestAppContext, number: u64) -> (Entity<Workspace>, VisualTestContext, String) {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        cx.update(gpui_kit::init);
+        let slot: Rc<RefCell<Option<Entity<Workspace>>>> = Rc::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let ws = cx.new(|cx| Workspace::new(window, cx));
+            *s2.borrow_mut() = Some(ws.clone());
+            gpui_kit::base::Root::new(ws, window, cx)
+        });
+        let ws = slot.borrow().clone().unwrap();
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        let mut rec = crate::actions::tests::reviewed();
+        rec.info.number = Some(number);
+        rec.kept = true;
+        rec.chat.push(ChatMsg::new(Role::User, "What does it change?", None));
+        rec.chat.push(ChatMsg::new(Role::Assistant, "It **renames** a field, see #12.", None));
+        let key = rec.info.key();
+        let k = key.clone();
+        vcx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.parts.cache = true;
+                ws.prs.insert(k.clone(), rec);
+                ws.selected = Some(k);
+                ws.tab = Tab::Walkthrough;
+                let focus = ws.chat_input.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            })
+        });
+        draw(&mut vcx);
+        (ws, vcx, key)
+    }
+
+    /// How many times the list, the PR and the chat's messages were drawn.
+    fn draws(ws: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<usize> {
+        ws.read_with(cx, |ws, cx| {
+            [Part::Sidebar, Part::Center, Part::ChatLog].iter().map(|p| ws.parts.views[p].read(cx).draws).collect()
+        })
+    }
+
+    /// Each key typed used to draw the whole window again: the list, the PR and every message.
+    #[gpui::test]
+    fn typing_in_the_chat_box_draws_only_the_box(cx: &mut TestAppContext) {
+        let (ws, mut cx, _) = typing_on(cx, 7_201);
+        // GPUI draws the whole window once when the keyboard takes over from the mouse.
+        cx.simulate_input("W");
+        draw(&mut cx);
+        let before = draws(&ws, &mut cx);
+        assert!(before.iter().all(|&n| n > 0), "{before:?}");
+        for c in ["h", "y", "?"] {
+            cx.simulate_input(c);
+            draw(&mut cx);
+        }
+        assert_eq!(draws(&ws, &mut cx), before);
+        assert_eq!(ws.read_with(&cx, |ws, cx| ws.chat_input.read(cx).value().to_string()), "Why?");
+
+        // A change to the workspace draws them all again.
+        cx.update(|_, cx| ws.update(cx, |_, cx| cx.notify()));
+        draw(&mut cx);
+        let after = draws(&ws, &mut cx);
+        assert!(after.iter().zip(&before).all(|(a, b)| a > b), "{before:?} -> {after:?}");
+    }
+
+    /// What's typed is written once typing pauses, off the main thread, not on each key.
+    #[gpui::test]
+    fn typing_saves_the_text_once_it_pauses(cx: &mut TestAppContext) {
+        let (_ws, mut cx, key) = typing_on(cx, 7_202);
+        let file = crate::config::home().join("prs").join(format!("{key}.json"));
+        let _ = std::fs::remove_file(&file);
+        for c in ["a", "b", "c"] {
+            cx.simulate_input(c);
+            draw(&mut cx);
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+        }
+        assert!(!file.exists(), "saved while typing");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let saved: PrRecord = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(saved.unsent.chat, "abc");
     }
 }

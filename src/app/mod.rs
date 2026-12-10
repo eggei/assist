@@ -13,6 +13,7 @@
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
 //! - `threads`: the comment threads in the Overview's Conversation
+//! - `parts`: the views the window's big parts draw in, so typing doesn't draw them again
 
 mod babysit;
 mod composer;
@@ -21,6 +22,7 @@ mod find;
 mod image_view;
 mod joint;
 mod own;
+mod parts;
 mod prompt_editor;
 mod review;
 mod review_draft;
@@ -41,6 +43,7 @@ pub use find::{
 };
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use parts::{Part, PartView, Parts};
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
@@ -206,6 +209,8 @@ pub struct Workspace {
     /// PRs whose unsent text changed since it was last written, and whether a write is due.
     pub unsent_dirty: HashSet<String>,
     pub unsent_saving: bool,
+    /// Counts changes to unsent text, so a save waits until typing pauses.
+    pub unsent_edits: u64,
     /// Prompt feedback and guidance. Development only.
     pub fb: FeedbackUi,
     /// The find bar (Cmd+F).
@@ -219,6 +224,8 @@ pub struct Workspace {
     pub overview_press: Option<Point<Pixels>>,
     /// The Conversation's comment threads.
     pub threads: ThreadsUi,
+    /// The views the PR list, the PR and the chat's messages draw in.
+    pub parts: Parts,
     subs: Vec<Subscription>,
 }
 
@@ -469,6 +476,7 @@ impl Workspace {
             chat_for: None,
             unsent_dirty: HashSet::new(),
             unsent_saving: false,
+            unsent_edits: 0,
             fb,
             finder,
             recording: None,
@@ -476,6 +484,7 @@ impl Workspace {
             selection_bar: None,
             overview_press: None,
             threads: ThreadsUi::default(),
+            parts: Parts::new(),
             subs,
         };
         window.focus(&this.focus, cx);
