@@ -40,7 +40,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | Path | Contents |
 |---|---|
 | `config.toml` | settings (below) |
-| `prs/<key>.json` | one record per kept PR: review, walkthroughs of later commits, walkthrough state, chat, actions, draft review |
+| `prs/<key>.json` | one record per kept PR: review, walkthroughs of later commits, walkthrough state, chat, actions, draft replies from the chat, draft review (with the GitHub ids of its pending comments) |
 | `worktrees/<key>@<sha>` | detached worktree at the PR head, where the agents read code |
 | `worktrees/<key>@babysit` | babysit's own detached worktree of your PR, where it fixes CI ([below](#babysit)) |
 | `diffs/` | cached diffs |
@@ -102,6 +102,14 @@ On your own PR, **Babysit** keeps CI green until it is, then leaves it. The butt
 It also stops when the PR is merged or closed, when the branch moves to a commit it didn't push (you pushed), or after 5 attempts. It stops when Claude gives up on a fix that needs you (a change in behavior, loosening a test, a failure that has nothing to do with the PR). It stops when Claude is denied something: it lists what, with **Continue in Claude Code**, which opens babysit's session in your terminal. And it stops when you click **Stop**. It won't push to a branch that isn't on `origin`, such as a PR from a fork. The Overview and the PR's row show where it stands, for example "Babysitting · attempt 2 of 5 · waiting for CI". The state is saved in the PR's record, so babysit carries on after a restart; an attempt cut off by quitting still counts.
 
 Babysit follows `agent_permissions`. At the read-only level Claude can't change anything inside assist, so the button opens Claude Code in your terminal with the babysit prompt instead, as **Fix with Opus** does, and that session pushes and watches CI itself. At the Claude Code level, an attempt gets as far as your permission rules allow: it needs to edit files, run the tests, `git commit` and use `gh run` in assist's worktrees, and it stops at the first denial.
+
+### Your review
+
+On someone else's GitHub PR, the comments you write in assist go onto your pending review on GitHub. They show there as "Pending", and only you see them until you submit. You can finish the review in assist's Review tab or on github.com. Comments you start on github.com show up in assist when you open the PR, and edits and deletions go both ways. Submitting in assist saves anything not yet on GitHub, then submits that pending review with your verdict and final comment. If a comment can't be saved (for example, its line isn't in the diff), the comment shows why, nothing is submitted, and **Save to GitHub** in the Review tab tries again. Comments drafted before this kept only in assist are saved to GitHub the next time you open the PR.
+
+Each file header in the Files tab has a **Comment** button for a comment on the whole file. File comments from GitHub show under the header.
+
+When the review session suggests a reply or a comment, it shows as a card in the chat: where it goes (click to jump there), the text to edit, and **Post** and **Discard**. On someone else's PR, Post adds it to your pending review. On your own PR, and for replies to conversation comments, it posts right away. The card keeps your edits and shows whether it was posted.
 
 ### Keyboard shortcuts
 
