@@ -12,6 +12,7 @@ use gpui_kit::*;
 use super::theme::*;
 use crate::app::{Composer, ComposerPlace, Workspace};
 use crate::model::*;
+use crate::source::{PrComment, Thread};
 
 pub(super) fn side(lines: &LineRef) -> DiffSide {
     if lines.modified { DiffSide::Modified } else { DiffSide::Original }
@@ -49,9 +50,10 @@ pub(super) fn pick_area(
 
 /// Line backgrounds: the composer's lines in the accent color, draft comments' lines faintly.
 pub(super) fn decorations(p: &Pal, composer: Option<&LineRef>, drafts: &[DraftComment]) -> Vec<DiffDecoration> {
+    let on_lines = drafts.iter().filter(|d| !d.lines.is_file() && d.reply_to.is_none());
     let mut out: Vec<DiffDecoration> =
-        drafts.iter().map(|d| DiffDecoration::new(range(&d.lines)).with_background(p.yellow.opacity(0.10))).collect();
-    if let Some(l) = composer {
+        on_lines.map(|d| DiffDecoration::new(range(&d.lines)).with_background(p.yellow.opacity(0.10))).collect();
+    if let Some(l) = composer.filter(|l| !l.is_file()) {
         out.push(DiffDecoration::new(range(l)).with_background(p.accent.opacity(0.18)));
     }
     out
@@ -78,6 +80,8 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
                 .text_xs()
                 .child(div().flex_1().text_color(p.muted).child(if c.editing.is_some() {
                     format!("Editing your comment on {}", c.lines.place())
+                } else if c.lines.is_file() {
+                    format!("Comment on the whole file {}", c.lines.place())
                 } else {
                     c.lines.place()
                 }))
@@ -99,7 +103,7 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
                         .xsmall()
                         .primary()
                         .disabled(blocked)
-                        .tooltip("Kept in the Review tab until you submit your review")
+                        .tooltip("Goes on your pending review on GitHub (only you see it) and out with your review")
                         .when(enter_adds, |b| b.child(fixed_keycap("enter")))
                         .on_click(move |_, window, cx| {
                             w_add.update(cx, |ws, cx| ws.composer_add_comment(window, cx)).ok();
@@ -133,7 +137,43 @@ pub(super) fn composer_card(p: &Pal, ws: &WeakEntity<Workspace>, c: &Composer) -
         .into_any_element()
 }
 
-/// A review comment waiting to go out with your review.
+/// A thread GitHub has on a whole file, under the file's header in Files: who said what.
+/// Replying happens in the Overview's Conversation.
+pub(super) fn file_thread(p: &Pal, t: &Thread) -> AnyElement {
+    let note = |c: &PrComment| {
+        v_flex()
+            .gap_0p5()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.fg).child(c.author.clone()))
+            .child(TextView::markdown(sid(format!("file-note-{}", c.id)), c.body.clone()).selectable(true))
+    };
+    v_flex()
+        .id(sid(format!("file-thread-{}", t.root.id)))
+        .mx_2()
+        .my_1()
+        .p_2()
+        .gap_2()
+        .rounded(px(4.))
+        .border_l_2()
+        .border_color(p.border)
+        .bg(p.elevated)
+        .when(t.resolved, |d| d.child(state("resolved", p.muted)))
+        .child(note(&t.root))
+        .children(t.replies.iter().map(|r| note(r).pl_3()))
+        .into_any_element()
+}
+
+/// Where a draft comment stands with GitHub: on your pending review there, not there yet,
+/// or refused (and why).
+pub(super) fn sync_state(p: &Pal, d: &DraftComment) -> (Div, Option<Div>) {
+    if !d.error.is_empty() {
+        let why = div().text_xs().text_color(p.red).child(format!("Not on GitHub: {}", short(&d.error, 300)));
+        return (state("not on GitHub", p.red), Some(why));
+    }
+    if d.needs_push() { (state("saving", p.muted), None) } else { (state("pending", p.yellow), None) }
+}
+
+/// A review comment on your pending review, waiting to go out with it. A reply can't be
+/// edited here (it isn't on the diff's lines), only removed.
 pub(super) fn draft_card(
     p: &Pal,
     ws: &WeakEntity<Workspace>,
@@ -144,6 +184,14 @@ pub(super) fn draft_card(
 ) -> AnyElement {
     let (w_edit, w_rm) = (ws.clone(), ws.clone());
     let (k_edit, id_edit, k_rm, id_rm) = (key.to_string(), d.id.clone(), key.to_string(), d.id.clone());
+    let (badge, why) = sync_state(p, d);
+    let what = match (&d.reply_to, d.lines.is_file()) {
+        (Some(_), _) => format!("Your {}", d.place().replacen("Reply", "reply", 1)),
+        (None, true) if show_place => format!("Your comment on the file {}", d.lines.place()),
+        (None, true) => "Your comment on the file".to_string(),
+        (None, false) if show_place => format!("Your comment on {}", d.lines.place()),
+        (None, false) => "Your comment".to_string(),
+    };
     v_flex()
         .id(sid(format!("draft-{}", d.id)))
         .mx_2()
@@ -158,19 +206,19 @@ pub(super) fn draft_card(
             h_flex()
                 .gap_2()
                 .text_xs()
-                .child(state("pending", p.yellow))
-                .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(if show_place {
-                    format!("Your comment on {}", d.lines.place())
-                } else {
-                    "Your comment".to_string()
-                }))
-                .child(Button::new(sid(format!("draft-edit-{}", d.id))).label("Edit").xsmall().ghost().on_click(
-                    move |_, window, cx| {
-                        w_edit
-                            .update(cx, |ws, cx| ws.edit_draft_comment(&k_edit, &id_edit, place.clone(), window, cx))
-                            .ok();
-                    },
-                ))
+                .child(badge)
+                .child(div().flex_1().min_w_0().truncate().text_color(p.muted).child(what))
+                .when(d.reply_to.is_none(), |r| {
+                    r.child(Button::new(sid(format!("draft-edit-{}", d.id))).label("Edit").xsmall().ghost().on_click(
+                        move |_, window, cx| {
+                            w_edit
+                                .update(cx, |ws, cx| {
+                                    ws.edit_draft_comment(&k_edit, &id_edit, place.clone(), window, cx)
+                                })
+                                .ok();
+                        },
+                    ))
+                })
                 .child(Button::new(sid(format!("draft-rm-{}", d.id))).label("Remove").xsmall().ghost().on_click(
                     move |_, window, cx| {
                         w_rm.update(cx, |ws, cx| ws.remove_draft_comment(&k_rm, &id_rm, window, cx)).ok();
@@ -178,5 +226,6 @@ pub(super) fn draft_card(
                 )),
         )
         .child(TextView::markdown(sid(format!("draft-body-{}", d.id)), d.body.clone()).selectable(true))
+        .when_some(why, |c, w| c.child(w))
         .into_any_element()
 }

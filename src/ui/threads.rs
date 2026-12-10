@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::avatars::AVATAR;
 use super::theme::*;
-use crate::app::{FIX_EFFORT, ReplyBox, Workspace};
+use crate::app::{ComposerPlace, FIX_EFFORT, ReplyBox, Workspace};
 use crate::model::*;
 use crate::source::{PrComment, Thread};
 
@@ -97,6 +97,16 @@ impl Workspace {
                 replies = replies.child(self.render_comment_text(p, rec, r, &tag(r, ix), Vec::new(), cx));
             }
             col = col.child(replies);
+        }
+        // Your replies on your pending review, until it's submitted.
+        let ws = cx.entity().downgrade();
+        let pending: Vec<AnyElement> = rec
+            .draft
+            .replies_to(&t.root.id)
+            .map(|c| super::comments::draft_card(p, &ws, &key, c, ComposerPlace::Files, false))
+            .collect();
+        if !pending.is_empty() {
+            col = col.child(v_flex().pl_3().children(pending));
         }
         if let Some(b) = reply_box {
             col = col.child(self.render_reply_box(p, &key, t, &root, b, cx));

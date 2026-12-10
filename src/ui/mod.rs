@@ -12,6 +12,7 @@ mod own;
 mod permissions;
 mod pr_view;
 mod prompt_editor;
+mod reply_cards;
 mod review_tab;
 mod selection_bar;
 mod session;

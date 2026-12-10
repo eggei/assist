@@ -4,7 +4,7 @@
 //! - `review`: running, recovering and canceling reviews
 //! - `session`: the review session chat and the actions it proposes
 //! - `composer`: review comments and questions on lines picked in a diff
-//! - `review_draft`: your review in the Review tab, and submitting it to GitHub
+//! - `review_draft`: your review, kept on your pending review on GitHub, and submitting it
 //! - `prompt_editor`: the prompt editor
 //! - `settings`: the settings view
 //! - `shortcuts`: keyboard shortcuts: their keys in the keymap, what they do, recording them
@@ -13,6 +13,7 @@
 //! - `own`: your own PRs: marking what you've seen, fixing CI in Claude Code, merging
 //! - `feedback`: prompt feedback and guidance (development only)
 //! - `threads`: the comment threads in the Overview's Conversation
+//! - `reply_cards`: draft replies the review session proposes, as cards in the chat
 
 mod babysit;
 mod composer;
@@ -22,6 +23,7 @@ mod image_view;
 mod joint;
 mod own;
 mod prompt_editor;
+mod reply_cards;
 mod review;
 mod review_draft;
 mod row_menu;
@@ -41,6 +43,8 @@ pub use find::{
 };
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use reply_cards::ReplyCardsUi;
+pub use review_draft::PendingUi;
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
@@ -223,6 +227,10 @@ pub struct Workspace {
     pub overview_press: Option<Point<Pixels>>,
     /// The Conversation's comment threads.
     pub threads: ThreadsUi,
+    /// Drafts going up to (and coming from) your pending reviews on GitHub.
+    pub pending: PendingUi,
+    /// The draft replies the review session proposed, as cards in the chat.
+    pub reply_cards: ReplyCardsUi,
     subs: Vec<Subscription>,
 }
 
@@ -490,6 +498,8 @@ impl Workspace {
             selection_bar: None,
             overview_press: None,
             threads: ThreadsUi::default(),
+            pending: PendingUi::default(),
+            reply_cards: ReplyCardsUi::default(),
             subs,
         };
         window.focus(&this.focus, cx);
@@ -1031,6 +1041,8 @@ impl Workspace {
         self.expanded_items.retain(|k| !k.starts_with(&prefix));
         self.review_inputs.remove(key);
         self.submit_errors.remove(key);
+        self.pending.forget(key);
+        self.reply_cards.forget(key);
         if self.composer.as_ref().is_some_and(|c| c.key == key) {
             self.composer = None;
         }
@@ -1070,6 +1082,7 @@ impl Workspace {
         self.focused_item = None;
         self.ensure_diff(&key, cx);
         self.ensure_conversation(&key, false, cx);
+        self.sync_draft(&key, false, cx);
         cx.notify();
     }
 

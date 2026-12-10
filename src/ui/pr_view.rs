@@ -1185,8 +1185,25 @@ impl Workspace {
 
         // Walkthrough items, your draft comments and the composer appear under the line
         // they point at. One annotation per line holds all of them.
-        let drafts = rec.draft.comments.clone();
+        // Replies show under their threads in the Conversation, not here.
+        let drafts: Vec<DraftComment> = rec.draft.comments.iter().filter(|c| c.reply_to.is_none()).cloned().collect();
         let composer = self.composer.clone().filter(|c| c.is_at(&key, &ComposerPlace::Files));
+        // Comments on whole files (GitHub's, yours and the composer) go under the file's header.
+        let file_threads: Vec<crate::source::Thread> = match self.conversations.get(&key) {
+            Some((_, Ok(conv))) => {
+                conv.threads().into_iter().filter(|t| t.root.code.as_ref().is_some_and(|c| c.start == 0)).collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut file_paths: Vec<String> = file_threads
+            .iter()
+            .filter_map(|t| t.root.code.as_ref().map(|c| c.path.clone()))
+            .chain(drafts.iter().filter(|c| c.lines.is_file()).map(|c| c.lines.path.clone()))
+            .chain(composer.iter().filter(|c| c.lines.is_file()).map(|c| c.lines.path.clone()))
+            .filter(|path| d.files.iter().any(|f| &f.path == path))
+            .collect();
+        file_paths.sort();
+        file_paths.dedup();
         let mut at: Vec<DiffLinePosition> = items
             .iter()
             .filter(|i| i.status == ItemStatus::Open)
@@ -1211,6 +1228,7 @@ impl Workspace {
                 let id = format!("ann-{}-{}-{}", pos.path(), pos.side() == DiffSide::Modified, pos.line());
                 DiffAnnotation::line(sid(id), pos)
             })
+            .chain(file_paths.into_iter().map(|path| DiffAnnotation::file(sid(format!("file-ann-{path}")), path)))
             .collect();
         let decorations = comments::decorations(p, composer.as_ref().map(|c| &c.lines), &drafts);
         let pal = *p;
@@ -1221,10 +1239,14 @@ impl Workspace {
         let file_ixs: HashMap<SharedString, usize> =
             d.state.read(cx).files().iter().enumerate().rev().map(|(i, f)| (f.path().clone(), i)).collect();
         let probes = tracker.clone();
+        // Your own PR has no review to comment in, and a branch has no GitHub.
+        let can_comment = rec.info.source == SourceKind::Gh && !self.is_own_pr(&key);
+        let (w_file, k_file) = (ws.clone(), key.clone());
         let diff = Diff::new(&d.state)
             .render_header(move |file: &DiffFile, _, _| {
                 let ix = file_ixs.get(file.path()).copied();
-                file_header(&pal, file).relative().when_some(ix, |d, ix| d.child(sticky::probe(&probes, ix)))
+                let comment = can_comment.then(|| file_comment_button("file-comment", &w_file, &k_file, file));
+                file_header(&pal, file, comment).relative().when_some(ix, |d, ix| d.child(sticky::probe(&probes, ix)))
             })
             .on_add_annotation(move |range: &DiffLineRange, window, cx| {
                 let _ =
@@ -1234,7 +1256,32 @@ impl Workspace {
             .decorations(decorations)
             .span_highlights(found)
             .render_annotation(move |ann: &DiffAnnotation, _, _| {
-                let Some(pos) = ann.position() else { return v_flex() };
+                let Some(pos) = ann.position() else {
+                    let path = ann.path().as_ref();
+                    let on_file = |l: &LineRef| l.is_file() && l.path == path;
+                    let editing =
+                        |c: &DraftComment| composer.as_ref().is_some_and(|k| k.editing.as_ref() == Some(&c.id));
+                    return v_flex()
+                        .gap_1()
+                        .children(
+                            file_threads
+                                .iter()
+                                .filter(|t| t.root.code.as_ref().is_some_and(|c| c.path == path))
+                                .map(|t| comments::file_thread(&pal, t)),
+                        )
+                        .children(
+                            drafts
+                                .iter()
+                                .filter(|c| on_file(&c.lines) && !editing(c))
+                                .map(|c| comments::draft_card(&pal, &ws, &k_ask2, c, ComposerPlace::Files, false)),
+                        )
+                        .children(
+                            composer
+                                .as_ref()
+                                .filter(|c| on_file(&c.lines))
+                                .map(|c| comments::composer_card(&pal, &ws, c)),
+                        );
+                };
                 let (path, line, modified) = (ann.path().as_ref(), pos.line(), pos.side() == DiffSide::Modified);
                 let mut col = v_flex().gap_1();
                 for it in items
@@ -1299,7 +1346,9 @@ impl Workspace {
             let s = d.state.read(cx);
             let file = s.files().get(pin.file)?;
             let collapsed = s.is_file_collapsed(file.path());
-            Some((pin.file, pinned_header(p, &d.state, file, collapsed).into_any_element()))
+            let comment =
+                can_comment.then(|| file_comment_button("pinned-file-comment", &cx.entity().downgrade(), &key, file));
+            Some((pin.file, pinned_header(p, &d.state, file, collapsed, comment).into_any_element()))
         });
         let (t_down, t_up, t_out, t_key) = (tracker.clone(), tracker.clone(), tracker.clone(), tracker.clone());
         let area = div()
@@ -1426,7 +1475,7 @@ fn stack_cue(p: &Pal, rec: &PrRecord) -> Option<Div> {
 /// the lines added and removed, and whether the file is new, deleted or renamed. The header
 /// in the diff and the copy pinned at the top both come from here, so whatever is added to
 /// it shows on both.
-fn file_header(p: &Pal, file: &DiffFile) -> Div {
+fn file_header(p: &Pal, file: &DiffFile, comment: Option<Button>) -> Div {
     let name = match (file.original_path(), file.modified_path()) {
         (Some(old), Some(new)) if old != new => format!("{old} → {new}"),
         _ => file.path().to_string(),
@@ -1447,12 +1496,33 @@ fn file_header(p: &Pal, file: &DiffFile) -> Div {
         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
         .child(div().text_xs().text_color(p.muted).child(format!("+{} −{}", file.additions(), file.deletions())))
         .when_some(status, |d, s| d.child(div().text_xs().text_color(p.muted).child(s)))
+        .children(comment)
+}
+
+/// The Comment button on a file header in the Files tab: comments on the whole file.
+fn file_comment_button(id: &str, ws: &WeakEntity<Workspace>, key: &str, file: &DiffFile) -> Button {
+    let (w, k, path) = (ws.clone(), key.to_string(), file.path().to_string());
+    Button::new(sid(format!("{id}-{path}")))
+        .icon(IconName::Plus)
+        .label("Comment")
+        .xsmall()
+        .ghost()
+        .tooltip("Comment on the whole file")
+        .on_click(move |_, window, cx| {
+            w.update(cx, |ws, cx| ws.open_file_composer(&k, &path, window, cx)).ok();
+        })
 }
 
 /// The header of the file at the top of the diff, pinned over it: the diff's own header bar,
 /// drawn the same way. Collapsing the file from here scrolls back to its header, so the
 /// header stands where the file was rather than wherever the rows below it land.
-fn pinned_header(p: &Pal, state: &Entity<DiffState>, file: &DiffFile, collapsed: bool) -> Stateful<Div> {
+fn pinned_header(
+    p: &Pal,
+    state: &Entity<DiffState>,
+    file: &DiffFile,
+    collapsed: bool,
+    comment: Option<Button>,
+) -> Stateful<Div> {
     let (state, path) = (state.clone(), file.path().clone());
     h_flex()
         .id("pinned-file-header")
@@ -1481,7 +1551,7 @@ fn pinned_header(p: &Pal, state: &Entity<DiffState>, file: &DiffFile, collapsed:
                     })
                 }),
         )
-        .child(div().flex_1().min_w_0().child(file_header(p, file)))
+        .child(div().flex_1().min_w_0().child(file_header(p, file, comment)))
 }
 
 /// Width of the chevron slot, and of each level of indent in the file tree.

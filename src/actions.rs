@@ -93,8 +93,7 @@ pub fn default_anchor(act: &mut PrAction, asked: Option<&LineRef>) {
 /// The same rules as a comment written in the app: a GitHub PR that isn't yours, and lines
 /// of one hunk of the diff.
 fn draft_comment(rec: &PrRecord, act: &PrAction, target: CommentTarget) -> Result<DraftComment, String> {
-    let body = act.body.trim();
-    if body.is_empty() {
+    if act.body.trim().is_empty() {
         return Err("the comment has no text".into());
     }
     if rec.info.source != SourceKind::Gh {
@@ -106,7 +105,27 @@ fn draft_comment(rec: &PrRecord, act: &PrAction, target: CommentTarget) -> Resul
     let Some(asked) = act.lines.as_ref().filter(|l| !l.path.trim().is_empty() && l.start > 0) else {
         return Err("no file and line were given".into());
     };
-    let Some(files) = target.files else {
+    new_comment(rec, asked, &act.body, act.from_item.clone(), target.files)
+}
+
+/// A new comment on `asked` (lines, or a whole file when it has none), checked against the
+/// diff `files` the way GitHub will: a file the PR changes, and lines of one hunk of it.
+/// The path may leave out leading folders.
+pub fn new_comment(
+    rec: &PrRecord,
+    asked: &LineRef,
+    body: &str,
+    item: Option<String>,
+    files: Option<&[FilePatch]>,
+) -> Result<DraftComment, String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("the comment has no text".into());
+    }
+    if asked.path.trim().is_empty() {
+        return Err("no file was given".into());
+    }
+    let Some(files) = files else {
         return Err("the PR's diff isn't loaded yet; open the PR's Files tab and ask again".into());
     };
     let wanted = asked.path.trim().trim_start_matches("./");
@@ -119,6 +138,9 @@ fn draft_comment(rec: &PrRecord, act: &PrAction, target: CommentTarget) -> Resul
     else {
         return Err(format!("{wanted} isn't changed in this PR, so GitHub won't take a comment on it"));
     };
+    if asked.is_file() {
+        return Ok(DraftComment::new(LineRef::file(path), body.to_string(), rec.info.head_sha.clone(), item));
+    }
     let lines = LineRef { path, code: String::new(), ..asked.clone() };
     let (start, end) = (lines.start.min(lines.end), lines.start.max(lines.end));
     let lines = LineRef { start, end, ..lines };
@@ -133,13 +155,7 @@ fn draft_comment(rec: &PrRecord, act: &PrAction, target: CommentTarget) -> Resul
         });
     }
     let code = diff::lines_text(files, &lines.path, lines.modified, start, end);
-    Ok(DraftComment {
-        id: uuid::Uuid::new_v4().to_string(),
-        lines: LineRef { code, ..lines },
-        body: body.to_string(),
-        head_sha: rec.info.head_sha.clone(),
-        item: act.from_item.clone(),
-    })
+    Ok(DraftComment::new(LineRef { code, ..lines }, body.to_string(), rec.info.head_sha.clone(), item))
 }
 
 /// The reviewer turned down an action the session proposed.
@@ -451,5 +467,19 @@ pub(crate) mod tests {
         spoke(&mut rec, Some(MyReview::Commented), Utc::now());
         assert!(rec.info.reviewed.is_none());
         assert_eq!(rec.info.my_review, Some(MyReview::Commented));
+    }
+
+    #[test]
+    fn a_comment_can_go_on_a_whole_file_the_pr_changes() {
+        let rec = reviewed();
+        let files = diff::parse(PATCH);
+        // The path may leave out leading folders.
+        let c = new_comment(&rec, &LineRef::file("a.rs"), " Split this up? ", None, Some(&files)).unwrap();
+        assert_eq!((c.lines.clone(), c.body.as_str()), (LineRef::file("src/a.rs"), "Split this up?"));
+        let err = new_comment(&rec, &LineRef::file("src/b.rs"), "x", None, Some(&files)).unwrap_err();
+        assert!(err.contains("isn't changed"), "{err}");
+        let off = LineRef { path: "src/a.rs".into(), start: 30, end: 30, modified: true, code: String::new() };
+        assert!(new_comment(&rec, &off, "x", None, Some(&files)).unwrap_err().contains("isn't in the diff"));
+        assert!(new_comment(&rec, &LineRef::file("src/a.rs"), "x", None, None).is_err(), "no diff loaded");
     }
 }

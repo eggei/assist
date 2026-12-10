@@ -219,7 +219,9 @@ fn advice_list(comments: &[PrComment]) -> String {
     let mut out = String::new();
     for c in comments {
         let when = c.at.map(|t| t.format(" (%Y-%m-%d %H:%M UTC)").to_string()).unwrap_or_default();
-        out.push_str(&format!("- {} {}{when}:\n", c.author, c.place));
+        // The id a drafted reply names (see `reply_drafts`).
+        let id = if c.id.is_empty() { String::new() } else { format!(" (comment {})", c.id) };
+        out.push_str(&format!("- {} {}{when}{id}:\n", c.author, c.place));
         if let Some((who, body)) = &c.reply_to {
             out.push_str(&format!("  In reply to {who}:\n{}\n", quote(body)));
         }

@@ -53,7 +53,7 @@ impl Workspace {
 
     // ---------------- right: the review session ----------------
 
-    pub(super) fn render_session(&mut self, p: &Pal, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_session(&mut self, p: &Pal, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = v_flex().size_full().bg(p.panel).border_l_1().border_color(p.border);
         let Some(key) = self.selected.clone() else {
             return panel
@@ -100,7 +100,7 @@ impl Workspace {
                             .child(div().flex_1().text_xs().text_color(p.muted).child("Assist"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
-                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
+                    .children(self.chat_answer(p, &key, i, m, &scroll, window, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 // A different speaker: a thin rule on the left marks it.
                 Role::Assist => v_flex()
@@ -113,7 +113,7 @@ impl Workspace {
                             .child(div().flex_1().text_xs().text_color(p.muted).child("Review Assist"))
                             .child(self.feedback_button(p, &key, Block::Chat(i), cx)),
                     )
-                    .child(self.md_view(p, Pane::Chat, &scroll, sid(format!("m-{i}")), &m.text, cx))
+                    .children(self.chat_answer(p, &key, i, m, &scroll, window, cx))
                     .children(self.feedback_card(p, &key, &Block::Chat(i), cx)),
                 Role::Note => {
                     let text = self.find_sel(p, Pane::Chat, &scroll, format!("m-{i}"), m.text.clone());

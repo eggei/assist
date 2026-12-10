@@ -16,6 +16,7 @@ use crate::model::{
 };
 use crate::{process, store};
 
+pub mod pending;
 pub mod status;
 
 /// Long enough for a fetch of a big repo on a slow connection.
@@ -1248,6 +1249,9 @@ struct GhNote {
 struct GhInline {
     #[serde(default)]
     id: u64,
+    /// The review it belongs to; a pending one is only yours.
+    #[serde(default)]
+    pull_request_review_id: Option<u64>,
     #[serde(default)]
     in_reply_to_id: Option<u64>,
     user: Option<GhAuthor>,
@@ -1326,7 +1330,7 @@ fn load_conversation(pr: &PrInfo, with_resolved: bool) -> Result<Conversation> {
     let me = viewer();
     // Which threads are resolved, and who looks like what, is nice to have: without it,
     // every thread shows open and people show by their initial.
-    let (resolved, avatars) = match with_resolved.then(|| resolved_threads(pr, &n)) {
+    let (resolved, avatars, pending) = match with_resolved.then(|| resolved_threads(pr, &n)) {
         Some(Ok(found)) => found,
         Some(Err(e)) => {
             log::warn!("reading which threads of {} are resolved: {e:#}", pr.label());
@@ -1336,26 +1340,34 @@ fn load_conversation(pr: &PrInfo, with_resolved: bool) -> Result<Conversation> {
     };
     let my_review = my_review(&thread.latest_reviews, me.as_deref());
     let review_decision = thread.review_decision.clone().filter(|s| !s.is_empty());
-    let mut comments = merge_comments(thread, inline.into_iter().flatten().collect());
+    // Your pending review shows in the Review tab, not as comments others can read.
+    let inline =
+        inline.into_iter().flatten().filter(|c| c.pull_request_review_id.is_none_or(|r| !pending.contains(&r)));
+    let mut comments = merge_comments(thread, inline.collect());
     add_avatars(&mut comments, avatars);
     Ok(Conversation { my_review, review_decision, comments, resolved })
 }
 
-/// The ids of the comments that start the PR's resolved review threads, and the avatars of
-/// the people who commented or reviewed, by login (see [`crate::avatars::key`]). The REST
-/// API says neither, so this is one GraphQL call for the first 100 threads. The two lists
-/// of authors cost no more points than the threads alone.
-fn resolved_threads(pr: &PrInfo, number: &str) -> Result<(HashSet<String>, HashMap<String, String>)> {
+/// What [`resolved_threads`] finds: resolved threads, avatars and your pending reviews.
+type ThreadExtras = (HashSet<String>, HashMap<String, String>, HashSet<u64>);
+
+/// The ids of the comments that start the PR's resolved review threads, the avatars of the
+/// people who commented or reviewed, by login (see [`crate::avatars::key`]), and the numbers
+/// of your pending reviews. The REST API says none of these, so this is one GraphQL call
+/// for the first 100 threads. The lists of authors and reviews cost no more points than
+/// the threads alone.
+fn resolved_threads(pr: &PrInfo, number: &str) -> Result<ThreadExtras> {
     let query = "query($owner: String!, $name: String!, $n: Int!) { repository(owner: $owner, name: $name) { \
                  pullRequest(number: $n) { reviewThreads(first: 100) { nodes { isResolved \
                  comments(first: 1) { nodes { databaseId } } } } \
                  comments(last: 100) { nodes { author { login avatarUrl(size: 64) } } } \
-                 reviews(last: 100) { nodes { author { login avatarUrl(size: 64) } } } } } }";
+                 reviews(last: 100) { nodes { author { login avatarUrl(size: 64) } } } \
+                 pending: reviews(states: PENDING, first: 10) { nodes { databaseId viewerDidAuthor } } } } }";
     let n = format!("n={number}");
     let q = format!("query={query}");
     let args = ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", &n, "-f", &q];
     let answer: serde_json::Value = serde_json::from_str(&run("gh", &args, &pr.repo_path)?)?;
-    Ok((resolved_ids(&answer), avatars_in(&answer)))
+    Ok((resolved_ids(&answer), avatars_in(&answer), pending_ids(&answer)))
 }
 
 /// The avatars of the authors of the PR's comments and reviews in a GraphQL answer.
@@ -1386,6 +1398,17 @@ fn add_avatars(comments: &mut [PrComment], mut known: HashMap<String, String>) {
     }
 }
 
+/// The numbers (`databaseId`) of your pending reviews in a GraphQL answer.
+fn pending_ids(answer: &serde_json::Value) -> HashSet<u64> {
+    let nodes = answer.pointer("/data/repository/pullRequest/pending/nodes").and_then(|n| n.as_array());
+    nodes
+        .into_iter()
+        .flatten()
+        .filter(|r| r["viewerDidAuthor"] == true)
+        .filter_map(|r| r["databaseId"].as_u64())
+        .collect()
+}
+
 fn resolved_ids(answer: &serde_json::Value) -> HashSet<String> {
     let nodes = answer.pointer("/data/repository/pullRequest/reviewThreads/nodes").and_then(|n| n.as_array());
     nodes
@@ -1412,7 +1435,8 @@ fn merge_comments(thread: GhThread, inline: Vec<GhInline>) -> Vec<PrComment> {
             });
         }
     }
-    for r in thread.reviews {
+    // A pending review is only yours, and shows in the Review tab.
+    for r in thread.reviews.into_iter().filter(|r| r.state != "PENDING") {
         let place = match r.state.as_str() {
             "APPROVED" => "approved",
             "CHANGES_REQUESTED" => "requested changes",
@@ -1535,62 +1559,6 @@ pub fn gh_action(pr: &PrInfo, kind: ActionKind, body: &str) -> Result<()> {
         other => bail!("{other:?} is not a GitHub action"),
     };
     run("gh", &args, &pr.repo_path)?;
-    Ok(())
-}
-
-/// The body of GitHub's "create a review" call: the review and its line comments.
-fn review_payload(commit_id: &str, event: ReviewEvent, body: &str, comments: &[DraftComment]) -> serde_json::Value {
-    let comments: Vec<serde_json::Value> = comments
-        .iter()
-        .map(|c| {
-            let side = if c.lines.modified { "RIGHT" } else { "LEFT" };
-            let mut v = serde_json::json!({ "path": c.lines.path, "body": c.body, "line": c.lines.end, "side": side });
-            if c.lines.start != c.lines.end {
-                v["start_line"] = c.lines.start.into();
-                v["start_side"] = side.into();
-            }
-            v
-        })
-        .collect();
-    let mut v = serde_json::json!({ "commit_id": commit_id, "event": event.api(), "comments": comments });
-    if !body.trim().is_empty() {
-        v["body"] = body.into();
-    }
-    v
-}
-
-/// Submits a review with its line comments, as one GitHub review.
-pub fn submit_review(
-    pr: &PrInfo,
-    commit_id: &str,
-    event: ReviewEvent,
-    body: &str,
-    comments: &[DraftComment],
-) -> Result<()> {
-    let Some(n) = pr.number else {
-        bail!("this PR comes from a branch, not GitHub, so there is nowhere to send a review");
-    };
-    let payload = serde_json::to_vec(&review_payload(commit_id, event, body, comments))?;
-    let mut c = Command::new("gh");
-    c.args(["api", "-X", "POST", &format!("repos/{{owner}}/{{repo}}/pulls/{n}/reviews"), "--input", "-"])
-        .current_dir(&pr.repo_path);
-    let out = process::output(c, Some(&payload), COMMAND_TIMEOUT).context("running gh")?;
-    if !out.status.success() {
-        // gh puts GitHub's explanation (which line it didn't like, say) on stdout.
-        let detail = serde_json::from_slice::<serde_json::Value>(&out.stdout)
-            .ok()
-            .map(|v| {
-                let mut parts = vec![v["message"].as_str().unwrap_or_default().to_string()];
-                if let Some(errs) = v["errors"].as_array() {
-                    parts.extend(errs.iter().map(|e| e.as_str().map(String::from).unwrap_or_else(|| e.to_string())));
-                }
-                parts.retain(|p| !p.is_empty());
-                parts.join(": ")
-            })
-            .filter(|d| !d.is_empty())
-            .unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string());
-        bail!("GitHub didn't take the review: {detail}");
-    }
     Ok(())
 }
 
@@ -1738,38 +1706,6 @@ mod tests {
         assert_eq!(pos["vocalize"].describe(), "stack 3/4 · on #79");
         assert!(!pos.contains_key("alone"));
         assert!(pos.contains_key("loop-a"), "a cycle ends the walk instead of hanging");
-    }
-
-    #[test]
-    fn builds_the_review_github_expects() {
-        use crate::model::LineRef;
-        let comment = |id: &str, start, end, modified| DraftComment {
-            id: id.into(),
-            lines: LineRef { path: "src/a.rs".into(), start, end, modified, code: String::new() },
-            body: format!("about {id}"),
-            head_sha: "abc".into(),
-            item: None,
-        };
-        let v = review_payload(
-            "abc",
-            ReviewEvent::RequestChanges,
-            "Please fix",
-            &[comment("one", 7, 7, true), comment("range", 3, 5, false)],
-        );
-        assert_eq!(
-            v,
-            serde_json::json!({
-                "commit_id": "abc",
-                "event": "REQUEST_CHANGES",
-                "body": "Please fix",
-                "comments": [
-                    {"path": "src/a.rs", "body": "about one", "line": 7, "side": "RIGHT"},
-                    {"path": "src/a.rs", "body": "about range", "line": 5, "side": "LEFT", "start_line": 3, "start_side": "LEFT"},
-                ],
-            })
-        );
-        let empty = review_payload("abc", ReviewEvent::Approve, "  ", &[]);
-        assert!(empty.get("body").is_none(), "an empty body is left out");
     }
 
     #[test]
@@ -2094,5 +2030,25 @@ mod tests {
         let mine = by_author("ann", all);
         assert_eq!(mine.len(), 2);
         assert_eq!(mine[1].body, "Not sure about this lock.");
+    }
+
+    #[test]
+    fn your_pending_review_stays_out_of_the_conversation() {
+        let answer = serde_json::json!({"data": {"repository": {"pullRequest": {"pending": {"nodes": [
+            {"databaseId": 8, "viewerDidAuthor": true}, {"databaseId": 9, "viewerDidAuthor": false}
+        ]}}}}});
+        assert_eq!(pending_ids(&answer), HashSet::from([8]));
+        assert!(pending_ids(&serde_json::json!({"data": null})).is_empty());
+
+        let thread: GhThread = serde_json::from_str(
+            r#"{"reviews": [{"author": {"login": "me"}, "body": "Draft so far", "state": "PENDING", "submittedAt": null},
+                            {"author": {"login": "bob"}, "body": "Nice", "state": "COMMENTED", "submittedAt": "2026-01-01T13:00:00Z"}]}"#,
+        )
+        .unwrap();
+        let all = merge_comments(thread, Vec::new());
+        assert_eq!(all.iter().map(|c| c.author.as_str()).collect::<Vec<_>>(), ["bob"]);
+        let c: GhInline =
+            serde_json::from_str(r#"{"id": 5, "pull_request_review_id": 8, "body": "x", "path": "a.rs"}"#).unwrap();
+        assert_eq!(c.pull_request_review_id, Some(8));
     }
 }

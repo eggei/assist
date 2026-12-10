@@ -17,6 +17,7 @@ mod notch;
 mod permissions;
 mod process;
 mod prompts;
+mod reply_drafts;
 mod shell_path;
 mod shortcuts;
 mod source;

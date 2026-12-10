@@ -184,6 +184,12 @@ impl Workspace {
         self.show_composer(key, place, lines, String::new(), None, true, window, cx);
     }
 
+    /// Opens the composer under a file's header in Files, for a comment on the whole file.
+    pub fn open_file_composer(&mut self, key: &str, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let lines = LineRef::file(path);
+        self.show_composer(key, ComposerPlace::Files, lines, String::new(), None, true, window, cx);
+    }
+
     /// Opens the composer on a draft comment so you can change what it says.
     pub fn edit_draft_comment(
         &mut self,
@@ -269,6 +275,9 @@ impl Workspace {
         if rec.info.source != SourceKind::Gh {
             return Some("Review comments need a GitHub PR; this is a branch.".into());
         }
+        if lines.is_file() {
+            return None;
+        }
         let files = &self.diffs.get(key)?.files;
         if !diff::in_one_hunk(files, &lines.path, lines.modified, lines.start, lines.end) {
             return Some("GitHub takes a comment only on lines of one hunk of the diff. Pick fewer lines.".into());
@@ -326,13 +335,14 @@ impl Workspace {
         match editing.and_then(|id| rec.draft.comments.iter_mut().find(|d| d.id == id)) {
             Some(d) => d.body = body,
             None => {
-                let (id, head_sha) = (uuid::Uuid::new_v4().to_string(), rec.info.head_sha.clone());
-                rec.draft.comments.push(DraftComment { id, lines, body, head_sha, item });
+                let head_sha = rec.info.head_sha.clone();
+                rec.draft.comments.push(DraftComment::new(lines, body, head_sha, item));
             }
         }
         rec.kept = true;
         self.save(&key);
         self.close_composer(window, cx);
+        self.sync_draft(&key, true, cx);
     }
 
     /// Sends the composer's text to the review session as a question about its lines.
@@ -358,8 +368,9 @@ impl Workspace {
 
     pub fn remove_draft_comment(&mut self, key: &str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(rec) = self.rec_mut(key) else { return };
-        rec.draft.comments.retain(|c| c.id != id);
+        rec.draft.remove(id);
         self.save(key);
+        self.sync_draft(key, true, cx);
         if self.composer.as_ref().is_some_and(|c| c.editing.as_deref() == Some(id)) {
             self.close_composer(window, cx);
         }
