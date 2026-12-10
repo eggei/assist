@@ -13,35 +13,79 @@ use crate::shortcuts::{self, Combo, Shortcut};
 
 actions!(
     assist_shortcuts,
-    [ApproveReview, AskReviewSession, AskInClaudeCode, OpenOnGithub, RefreshPr, NextPr, PreviousPr]
+    [
+        ApproveReview,
+        AskReviewSession,
+        AskInClaudeCode,
+        OpenOnGithub,
+        RefreshPr,
+        NextPr,
+        PreviousPr,
+        ShowOverview,
+        ShowWalkthrough,
+        ShowFiles,
+        ShowReview
+    ]
 );
 
-/// The key context around the Review tab's final comment.
-pub const FINAL_COMMENT: &str = "FinalComment";
+/// The key context around the Review tab.
+pub const REVIEW_TAB: &str = "ReviewTab";
 /// The key context around the review session's box.
 pub const SESSION_INPUT: &str = "SessionInput";
 
 const NAMESPACE: &str = "assist_shortcuts::";
 
-/// The keymap entry for a shortcut. The ones that work in a text box are bound inside the
+/// Cmd+1 to Cmd+4 go to the PR's tabs, numbered as the tab bar numbers them. Fixed keys.
+pub const TAB_KEYS: [(&str, Tab); 4] =
+    [("cmd-1", Tab::Overview), ("cmd-2", Tab::Walkthrough), ("cmd-3", Tab::Files), ("cmd-4", Tab::Review)];
+
+fn parse_context(c: &str) -> Rc<KeyBindingContextPredicate> {
+    Rc::new(KeyBindingContextPredicate::parse(c).expect("a valid context"))
+}
+
+/// The keymap entries for a shortcut. The ones that work in a text box are bound inside the
 /// box's own context, where they win over the box's bindings for the same keys (a text box
 /// takes Cmd+Enter as a "submit" that does nothing on its own).
-fn key_binding(s: Shortcut, combo: &Combo, cx: &App) -> Option<KeyBinding> {
-    let (action, context): (Box<dyn Action>, Option<String>) = match s {
-        Shortcut::Approve => (Box::new(ApproveReview), Some(format!("{FINAL_COMMENT} > Input"))),
-        Shortcut::AskSession => (Box::new(AskReviewSession), None),
-        Shortcut::AskInClaudeCode => (Box::new(AskInClaudeCode), Some(format!("{SESSION_INPUT} > Input"))),
-        Shortcut::RefreshPr => (Box::new(RefreshPr), None),
-        Shortcut::OpenOnGithub => (Box::new(OpenOnGithub), None),
+fn key_bindings(s: Shortcut, combo: &Combo, cx: &App) -> Vec<KeyBinding> {
+    let entries: Vec<(Box<dyn Action>, Option<String>)> = match s {
+        // Anywhere, for when nothing in particular has the keyboard (the action itself checks
+        // that the Review tab is showing), and in the Review tab's text boxes.
+        Shortcut::Approve => {
+            vec![(Box::new(ApproveReview), None), (Box::new(ApproveReview), Some(format!("{REVIEW_TAB} > Input")))]
+        }
+        Shortcut::AskSession => vec![(Box::new(AskReviewSession), None)],
+        Shortcut::AskInClaudeCode => vec![(Box::new(AskInClaudeCode), Some(format!("{SESSION_INPUT} > Input")))],
+        Shortcut::RefreshPr => vec![(Box::new(RefreshPr), None)],
+        Shortcut::OpenOnGithub => vec![(Box::new(OpenOnGithub), None)],
         // Outside a text box: inside one, its own Shift+Up/Down (extend the selection) is bound in
         // a deeper context, so it wins.
-        Shortcut::NextPr => (Box::new(NextPr), None),
-        Shortcut::PreviousPr => (Box::new(PreviousPr), None),
+        Shortcut::NextPr => vec![(Box::new(NextPr), None)],
+        Shortcut::PreviousPr => vec![(Box::new(PreviousPr), None)],
     };
-    let context = context.map(|c| Rc::new(KeyBindingContextPredicate::parse(&c).expect("a valid context")));
-    KeyBinding::load(&combo.to_string(), action, context, false, None, cx)
-        .inspect_err(|e| log::warn!("shortcut {} on {combo}: {e}", s.id()))
-        .ok()
+    entries
+        .into_iter()
+        .filter_map(|(action, context)| {
+            KeyBinding::load(&combo.to_string(), action, context.as_deref().map(parse_context), false, None, cx)
+                .inspect_err(|e| log::warn!("shortcut {} on {combo}: {e}", s.id()))
+                .ok()
+        })
+        .collect()
+}
+
+/// The tab keys. They work in text boxes too, where none of them types or edits anything.
+fn tab_bindings(cx: &App) -> Vec<KeyBinding> {
+    TAB_KEYS
+        .iter()
+        .filter_map(|&(keys, tab)| {
+            let action: Box<dyn Action> = match tab {
+                Tab::Overview => Box::new(ShowOverview),
+                Tab::Walkthrough => Box::new(ShowWalkthrough),
+                Tab::Files => Box::new(ShowFiles),
+                Tab::Review => Box::new(ShowReview),
+            };
+            KeyBinding::load(keys, action, None, false, None, cx).ok()
+        })
+        .collect()
 }
 
 /// Puts the shortcuts' current keys in the keymap, in place of the ones they had. Every other
@@ -50,8 +94,12 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     let keymap = cx.key_bindings();
     let others: Vec<KeyBinding> =
         keymap.borrow().bindings().filter(|b| !b.action().name().starts_with(NAMESPACE)).cloned().collect();
-    let ours: Vec<KeyBinding> =
-        shortcuts::all(overrides).into_iter().filter_map(|(s, c)| key_binding(s, c.as_ref()?, cx)).collect();
+    let mut ours: Vec<KeyBinding> = tab_bindings(cx);
+    for (s, c) in shortcuts::all(overrides) {
+        if let Some(c) = c {
+            ours.extend(key_bindings(s, &c, cx));
+        }
+    }
     cx.clear_key_bindings();
     cx.bind_keys(others);
     cx.bind_keys(ours);
@@ -63,6 +111,31 @@ fn is_modifier(key: &str) -> bool {
 }
 
 impl Workspace {
+    /// A key while the approval asks for confirmation: Enter (with ⌘ too, so pressing the
+    /// shortcut twice works) approves, Esc cancels. Any other key cancels and goes on to
+    /// where it was going, so typing on doesn't lose a letter.
+    fn approve_confirm_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if is_modifier(&keystroke.key) {
+            return false;
+        }
+        let m = keystroke.modifiers;
+        let plain = !m.control && !m.alt && !m.shift;
+        match keystroke.key.as_str() {
+            "enter" if plain => {
+                self.confirm_approve(cx);
+                true
+            }
+            "escape" if plain && !m.platform => {
+                self.cancel_approve(cx);
+                true
+            }
+            _ => {
+                self.cancel_approve(cx);
+                false
+            }
+        }
+    }
+
     /// A shortcut's keys now.
     pub fn shortcut(&self, s: Shortcut) -> Option<Combo> {
         shortcuts::binding(&self.cfg.shortcuts, s)
@@ -95,6 +168,9 @@ impl Workspace {
     /// A key pressed anywhere, before the keymap sees it. While a shortcut is being recorded
     /// it takes the key, so the combination doesn't also run what it's bound to now.
     pub(super) fn intercept_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.approve_confirm.is_some() {
+            return self.approve_confirm_key(keystroke, cx);
+        }
         let Some(s) = self.recording else { return false };
         // Settings were closed while recording: stop, and let the key through.
         if !self.show_settings {
@@ -122,13 +198,53 @@ impl Workspace {
         true
     }
 
-    /// Approve, from the final comment: what the Approve button does.
+    /// Approve, from the Review tab: asks first (see `confirm_approve`). When GitHub would
+    /// refuse the approval, or a review is already on its way, what the Approve button does.
     pub fn approve_by_shortcut(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.selected.clone() else { return };
-        if self.tab != Tab::Review || self.show_settings || self.show_prompts {
+        if self.tab != Tab::Review || self.show_settings || self.show_prompts || self.zoom.is_some() {
             return;
         }
+        let Some(rec) = self.rec(&key) else { return };
+        if rec.info.source != SourceKind::Gh {
+            return;
+        }
+        let refused = ReviewEvent::Approve.refusal(&rec.draft, self.is_own_pr(&key)).is_some();
+        if refused || self.submitting.contains_key(&key) {
+            self.submit_review(&key, ReviewEvent::Approve, cx);
+            return;
+        }
+        self.approve_confirm = Some(key);
+        cx.notify();
+    }
+
+    /// Sends the approval the shortcut asked about.
+    pub fn confirm_approve(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.approve_confirm.take() else { return };
         self.submit_review(&key, ReviewEvent::Approve, cx);
+        cx.notify();
+    }
+
+    pub fn cancel_approve(&mut self, cx: &mut Context<Self>) {
+        if self.approve_confirm.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Goes to a tab of the open PR, as clicking it does. Your own PR has no Review tab.
+    pub fn show_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        if self.show_settings || self.show_prompts || self.zoom.is_some() || self.onboarding {
+            return;
+        }
+        if tab == Tab::Review && self.rec(&key).is_some_and(Self::is_mine) {
+            return;
+        }
+        self.tab = tab;
+        if tab == Tab::Files {
+            self.ensure_diff(&key, cx);
+        }
+        cx.notify();
     }
 
     /// Refreshes the open PR, as its refresh button does.
@@ -297,41 +413,89 @@ mod tests {
         key
     }
 
+    /// Cmd+Enter in the Review tab asks first, whether a text box has the keyboard or not;
+    /// Enter approves, Esc cancels, and another key cancels and still types.
     #[gpui::test]
-    fn cmd_enter_in_the_final_comment_approves(cx: &mut TestAppContext) {
+    fn cmd_enter_in_the_review_tab_asks_then_enter_approves(cx: &mut TestAppContext) {
         let (ws, mut vcx) = stage(cx);
         let cx = &mut vcx;
         let key = open_pr(&ws, cx, 31, Tab::Review);
-        let ran: Rc<RefCell<Vec<String>>> = Rc::default();
-        let r2 = ran.clone();
-        let _watch = cx.update(|window, cx| {
+        let asking = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.approve_confirm.clone());
+        let body =
+            |cx: &mut VisualTestContext| ws.read_with(cx, |ws, cx| ws.review_inputs[&key].read(cx).value().to_string());
+        cx.update(|window, cx| {
             ws.update(cx, |ws, cx| {
-                // Sending a review starts a real thread, which tests can't wait on: mark one
-                // as already on its way so the shortcut stops there.
-                ws.submitting.insert(key.clone(), ReviewEvent::Comment);
                 let input = ws.review_inputs[&key].clone();
                 input.update(cx, |s, cx| s.focus(window, cx));
-            });
-            cx.observe_keystrokes(move |ev, _, _| {
-                if let Some(a) = &ev.action {
-                    r2.borrow_mut().push(a.name().to_string());
-                }
             })
         });
         cx.simulate_input("Looks good.");
         cx.simulate_keystrokes("cmd-enter");
-        let body = ws.read_with(cx, |ws, cx| ws.review_inputs[&key].read(cx).value().to_string());
-        assert_eq!(ran.borrow().last().map(String::as_str), Some("assist_shortcuts::ApproveReview"));
-        assert_eq!(body, "Looks good.", "no new line was typed");
-        // Elsewhere in the PR view the same keys don't approve.
+        assert_eq!(asking(cx), Some(key.clone()));
+        assert_eq!(body(cx), "Looks good.", "no new line was typed");
+        draw(cx);
+        assert!(cx.debug_bounds("approve-confirm").is_some(), "the question shows");
+
+        // Esc cancels; nothing goes out.
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asking(cx), None);
+        assert!(ws.read_with(cx, |ws, _| ws.submitting.is_empty()));
+
+        // Another key cancels and types on.
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(asking(cx), Some(key.clone()));
+        cx.simulate_input("!");
+        assert_eq!(asking(cx), None);
+        assert_eq!(body(cx), "Looks good.!");
+
+        // With nothing in particular focused, it asks too, and Enter approves. Sending a
+        // review starts a real thread, which tests can't wait on: mark one as already on its
+        // way so approving stops there.
+        cx.update(|window, cx| ws.update(cx, |ws, cx| window.focus(&ws.focus, cx)));
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(asking(cx), Some(key.clone()));
+        cx.update(|_, cx| ws.update(cx, |ws, _| ws.submitting.insert(key.clone(), ReviewEvent::Comment)));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(asking(cx), None, "Enter approved");
+        assert_eq!(body(cx), "Looks good.!", "and typed nothing");
+
+        // Elsewhere in the PR view the same keys don't ask.
         cx.update(|_, cx| {
             ws.update(cx, |ws, cx| {
                 ws.submitting.clear();
                 ws.tab = Tab::Overview;
-                ws.approve_by_shortcut(cx);
+                cx.notify();
             })
         });
-        assert!(ws.read_with(cx, |ws, _| ws.submitting.is_empty()));
+        cx.simulate_keystrokes("cmd-enter");
+        assert_eq!(asking(cx), None);
+    }
+
+    /// Cmd+1 to Cmd+4 go to the tabs, from a text box too.
+    #[gpui::test]
+    fn cmd_number_goes_to_the_tab(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        open_pr(&ws, cx, 38, Tab::Overview);
+        let tab = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.tab);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| window.focus(&ws.focus, cx)));
+        cx.simulate_keystrokes("cmd-4");
+        assert!(tab(cx) == Tab::Review);
+        cx.simulate_keystrokes("cmd-2");
+        assert!(tab(cx) == Tab::Walkthrough);
+        cx.simulate_keystrokes("cmd-1");
+        assert!(tab(cx) == Tab::Overview);
+
+        // In the review session's box.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let focus = ws.chat_input.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            })
+        });
+        cx.simulate_keystrokes("cmd-4");
+        assert!(tab(cx) == Tab::Review);
+        assert_eq!(ws.read_with(cx, |ws, cx| ws.chat_input.read(cx).value().to_string()), "", "nothing typed");
     }
 
     #[gpui::test]
@@ -508,6 +672,7 @@ mod tests {
         });
         draw(cx);
         assert!(cx.debug_bounds("keys-⇧⌘O").is_some(), "Open on GitHub shows its keys");
+        assert!(cx.debug_bounds("keys-⌘R").is_some(), "the refresh button shows its keys");
 
         let set = |cx: &mut VisualTestContext, combo: Option<&str>| {
             cx.update(|_, cx| {

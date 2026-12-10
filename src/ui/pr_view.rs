@@ -78,7 +78,6 @@ impl Workspace {
                 },
                 Tab::Overview => None,
             };
-            let k = key.clone();
             tab_bar = tab_bar.child(
                 div()
                     .id(sid(format!("tab-{label}")))
@@ -93,16 +92,11 @@ impl Workspace {
                     .text_color(if active { p.fg } else { p.muted })
                     .when(active, |d| d.font_weight(FontWeight::MEDIUM))
                     .hover(|s| s.text_color(p.fg))
-                    .child(div().text_color(p.faint).child((n + 1).to_string()))
+                    // Cmd and the number goes to it.
+                    .child(div().text_color(p.faint).child(format!("⌘{}", n + 1)))
                     .child(label)
                     .children(count.map(|c| div().text_color(p.faint).child(c)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        if tab == Tab::Files {
-                            this.ensure_diff(&k, cx);
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_tab(tab, cx))),
             );
         }
 
@@ -134,7 +128,7 @@ impl Workspace {
         let key = rec.info.key();
         let refreshing = self.refreshing.contains(&key);
         let updating = !refreshing && (self.conversation_loading(&key) || self.diff_updating(&key));
-        let hint = self.shortcut_hint(crate::shortcuts::Shortcut::RefreshPr);
+        let hint = self.shortcut_hint(Shortcut::RefreshPr);
         Some(
             h_flex()
                 .flex_none()
@@ -155,6 +149,7 @@ impl Workspace {
                         } else {
                             format!("Get the latest on this PR from GitHub: reviews, CI, new commits, comments{hint}")
                         })
+                        .children(self.keycap(Shortcut::RefreshPr))
                         .on_click(cx.listener(move |this, _, _, cx| this.refresh_pr(&key, cx))),
                 ),
         )

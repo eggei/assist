@@ -23,7 +23,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let key = rec.info.key();
-        let mut col = v_flex().id("review-tab").size_full().overflow_y_scroll().p_4().gap_6();
+        // Its key context lets the Approve shortcut work in its text boxes.
+        let mut col =
+            v_flex().id("review-tab").key_context(shortcuts::REVIEW_TAB).size_full().overflow_y_scroll().p_4().gap_6();
         if rec.info.source != SourceKind::Gh {
             return col.child(
                 div()
@@ -150,11 +152,7 @@ impl Workspace {
 
         // The final comment and the verdict.
         let input = self.review_input(&key, window, cx);
-        // Its key context lets the Approve shortcut work while you type here.
-        let mut verdict = v_flex()
-            .gap_2()
-            .child(heading(p, "Final comment"))
-            .child(div().key_context(shortcuts::FINAL_COMMENT).child(Textarea::new(&input)));
+        let mut verdict = v_flex().gap_2().child(heading(p, "Final comment")).child(Textarea::new(&input));
 
         let own = self.is_own_pr(&key);
         let submitting = self.submitting.get(&key).copied();
@@ -178,7 +176,7 @@ impl Workspace {
                 ReviewEvent::Approve => match self.shortcut(Shortcut::Approve) {
                     Some(c) => b
                         .primary()
-                        .tooltip(format!("Approve ({} in the final comment)", c.symbols()))
+                        .tooltip(format!("Approve ({} anywhere in this tab, then ↵ to confirm)", c.symbols()))
                         .child(keycap(c.symbols())),
                     None => b.primary(),
                 },
@@ -242,5 +240,80 @@ impl Workspace {
             ));
         }
         d
+    }
+
+    /// The question the Approve shortcut asks before approving: which PR, and what goes out
+    /// with the approval. Enter approves and Esc cancels (`Workspace::intercept_key`), as do
+    /// its buttons; a click outside it cancels.
+    pub(super) fn render_approve_confirm(&self, p: &Pal, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let key = self.approve_confirm.as_ref()?;
+        let rec = self.rec(key)?;
+        let what = match rec.info.number {
+            Some(n) => format!("Approve #{n}?"),
+            None => "Approve this PR?".to_string(),
+        };
+        let with = match (rec.draft.body.trim().is_empty(), rec.draft.comments.len()) {
+            (true, 0) => "Sends your approval to GitHub.".to_string(),
+            (false, 0) => "Sends your approval to GitHub with your final comment.".to_string(),
+            (no_body, n) => format!(
+                "Sends your approval to GitHub with {}{n} comment{}.",
+                if no_body { "" } else { "your final comment and " },
+                if n == 1 { "" } else { "s" }
+            ),
+        };
+        let card = v_flex()
+            .id("approve-confirm")
+            .debug_selector(|| "approve-confirm".into())
+            .w(px(380.))
+            .p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(p.border)
+            .bg(p.elevated)
+            .shadow_lg()
+            // Clicks inside don't reach the backdrop, which cancels.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(what))
+                    .child(div().text_color(p.muted).truncate().child(rec.info.title.clone())),
+            )
+            .child(div().text_xs().text_color(p.muted).child(with))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("approve-confirm-cancel")
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .child(fixed_keycap("escape"))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_approve(cx))),
+                    )
+                    .child(
+                        Button::new("approve-confirm-ok")
+                            .label("Approve")
+                            .small()
+                            .primary()
+                            .child(fixed_keycap("enter"))
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm_approve(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui_kit::black().opacity(0.25))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_approve(cx)))
+                .child(card)
+                .into_any_element(),
+        )
     }
 }

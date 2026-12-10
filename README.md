@@ -125,13 +125,15 @@ In every chat and comment box, Enter sends and Shift+Enter starts a new line. Th
 
 | Shortcut | Name in `[shortcuts]` | Default | |
 |---|---|---|---|
-| Approve | `approve` | Cmd+Enter | in the Review tab's final comment, approves the PR like the Approve button |
+| Approve | `approve` | Cmd+Enter | anywhere in the Review tab, even while typing, asks to approve the PR; Enter (or Cmd+Enter again) approves it like the Approve button, Esc or any other key cancels |
 | Ask the review session | `ask_session` | Cmd+Shift+C | anywhere in a PR, puts the cursor in the review session's box; text you selected first is quoted in the message |
 | Ask in Claude Code | `ask_in_claude_code` | Cmd+Enter | in the review session's box, asks it in Claude Code like the Claude Code button |
 | Refresh the PR | `refresh_pr` | Cmd+R | anywhere in a PR, gets the latest on it from GitHub like the refresh button next to its title |
 | Open on GitHub | `open_on_github` | Cmd+Shift+O | anywhere in a PR, opens it on GitHub in your browser like the Open on GitHub button |
 | Next PR | `next_pr` | Shift+Down | anywhere but a text box, selects the PR below in the PR list and scrolls to it. With none selected, the first; at the bottom it stays |
 | Previous PR | `previous_pr` | Shift+Up | the same, upward |
+
+Cmd+1 to Cmd+4 go to a PR's tabs (Overview, Walkthrough, Files, Review), as the tab bar numbers them. These keys are fixed, and work in text boxes too.
 
 Next PR and Previous PR follow the list as it shows: the current list (Asks you, Mine or Other) and project, stacks from the top down, and folded sections (Reviewed, Approved, Hidden) only when they're open. In a text box or a diff, Shift+Up and Shift+Down still extend the selection.
 
@@ -143,7 +145,7 @@ ask_session = "alt-cmd-k"
 approve = ""
 ```
 
-A button whose action has keys shows them, faint, after its label: ⌘↵ on Approve, ⇧⌘O on Open on GitHub, ↵ on the button Enter presses in a comment box, ⎋ on Close. They follow the keys you set, and a shortcut you removed shows none. Next PR and Previous PR have no button; hovering **Pull requests** above the list shows their keys.
+A button whose action has keys shows them, faint, after its label: ⌘↵ on Approve, ⌘R on the refresh button, ⇧⌘O on Open on GitHub, ⌘1 to ⌘4 on the tabs, ↵ on the button Enter presses in a comment box, ⎋ on Close. They follow the keys you set, and a shortcut you removed shows none. Next PR and Previous PR have no button; hovering **Pull requests** above the list shows their keys.
 
 Highlighting text in the Overview shows a small toolbar above it. **Ask** quotes the text in the review session's box, like Cmd+Shift+C. **Comment** (on someone else's GitHub PR) opens a line comment when the text is code from the diff, and otherwise quotes it in your review's final comment.
 

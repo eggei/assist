@@ -56,7 +56,10 @@ pub use review_draft::PendingUi;
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
-pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession, NextPr, OpenOnGithub, PreviousPr, RefreshPr};
+pub use shortcuts::{
+    ApproveReview, AskInClaudeCode, AskReviewSession, NextPr, OpenOnGithub, PreviousPr, RefreshPr, ShowFiles,
+    ShowOverview, ShowReview, ShowWalkthrough,
+};
 pub use threads::{ReplyBox, ThreadsUi};
 
 use std::cell::Cell;
@@ -196,6 +199,8 @@ pub struct Workspace {
     pub submit_errors: HashMap<String, String>,
     /// Your own PR whose Merge button was pressed, waiting for you to pick how to merge.
     pub merge_confirm: Option<String>,
+    /// The PR the Approve shortcut asks about: Enter approves it, Esc cancels.
+    pub approve_confirm: Option<String>,
     /// Your own PRs being merged.
     pub merging: HashSet<String>,
     /// Why a merge didn't go through.
@@ -496,6 +501,7 @@ impl Workspace {
             submitting: HashMap::new(),
             submit_errors: HashMap::new(),
             merge_confirm: None,
+            approve_confirm: None,
             merging: HashSet::new(),
             merge_errors: HashMap::new(),
             babysitting: HashSet::new(),
@@ -1126,6 +1132,7 @@ impl Workspace {
         if self.merge_confirm.as_ref() == Some(&key) {
             self.merge_confirm = None;
         }
+        self.approve_confirm = None;
         if self.rec_mut(&key).is_some_and(|r| r.mark_seen()) {
             self.save(&key);
         }
