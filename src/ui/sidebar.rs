@@ -3,15 +3,18 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::avatars::AVATAR;
+use super::find::reveal_in;
 use super::theme::*;
-use crate::app::{ListMode, Workspace};
+use crate::app::{ListMode, Workspace, pr_list};
 use crate::model::*;
+use crate::shortcuts::Shortcut;
 
 impl Workspace {
     // ---------------- left: PR list ----------------
@@ -25,43 +28,32 @@ impl Workspace {
             .map(|r| (r.info.author.clone(), r.info.author_avatar.clone()))
             .collect();
         self.ensure_avatars(authors.iter().map(|(login, url)| (login.as_str(), url.as_deref())), cx);
-        let mut list = v_flex().id("pr-list").flex_1().min_h_0().overflow_y_scroll().py_1();
+        let mut list = v_flex()
+            .id("pr-list")
+            .debug_selector(|| "pr-list".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.pr_list_scroll)
+            .py_1();
         if self.loading_other() {
             list = list.child(self.render_loading_other(p, cx));
         }
-        let groups = crate::sync::stack_groups(self.visible().cloned().collect());
         // Your own PRs and those you reviewed: the ones where something changed since you
-        // last looked go on top.
-        // Your own PRs: their state shows on each row, so nothing folds away.
-        // Asks you: PRs you reviewed fold away under Reviewed until someone comments.
-        // Other: approved PRs fold away at the bottom.
-        // A stack stays in one piece: it folds away only once all of it does.
-        let (active, folded, fold_label) = match self.list_mode {
-            ListMode::Mine | ListMode::Asks => {
-                let (news, rest) = crate::sync::split_attention(groups);
-                let (rest, folded) = if self.list_mode == ListMode::Asks {
-                    crate::sync::split_reviewed(rest)
-                } else {
-                    (rest, Vec::new())
-                };
-                if !news.is_empty() {
-                    let n = news.iter().map(Vec::len).sum::<usize>();
-                    list = list.child(section_header(p, "Needs attention", Some(n)));
-                    list = self.render_groups(p, list, &news, cx);
-                    if !rest.is_empty() {
-                        let next =
-                            if self.list_mode == ListMode::Mine { "Nothing new" } else { "Waiting for your review" };
-                        list = list.child(section_header(p, next, None));
-                    }
-                }
-                (rest, folded, "Reviewed")
+        // last looked go on top. What folds away depends on the list (see `pr_list::sections`).
+        // Shift+Up/Down walks the rows in this same order (`pr_list::Sections::order`).
+        let sections = self.list_sections();
+        if !sections.news.is_empty() {
+            let n = sections.news.iter().map(Vec::len).sum::<usize>();
+            list = list.child(section_header(p, "Needs attention", Some(n)));
+            list = self.render_groups(p, list, sections.news.iter().map(Vec::as_slice), cx);
+            if !sections.active.is_empty() {
+                let next = if self.list_mode == ListMode::Mine { "Nothing new" } else { "Waiting for your review" };
+                list = list.child(section_header(p, next, None));
             }
-            ListMode::Other => {
-                let (active, approved) = crate::sync::split_approved(groups);
-                (active, approved, "Approved")
-            }
-        };
-        list = self.render_groups(p, list, &active, cx);
+        }
+        list = self.render_groups(p, list, sections.active.iter().map(Vec::as_slice), cx);
+        let (folded, fold_label) = (&sections.folded, sections.fold_label);
         // Repos with nothing to show still get a line saying so.
         let empty_text = match self.list_mode {
             _ if self.polling => "Checking…",
@@ -85,25 +77,27 @@ impl Workspace {
         }
         if !folded.is_empty() {
             let open = self.show_approved;
-            list = list.child(fold_toggle(p, "toggle-approved", open, fold_label, &folded).on_click(cx.listener(
+            list = list.child(fold_toggle(p, "toggle-approved", open, fold_label, folded).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.show_approved = !this.show_approved;
                     cx.notify();
                 },
             )));
-            list = self.render_groups(p, list, &self.unfolded(folded, open), cx);
+            let selected = self.selected.as_deref();
+            list = self.render_groups(p, list, pr_list::unfolded(folded, open, selected), cx);
         }
         // PRs you hid wait at the very bottom, folded, until you bring them back.
-        let hidden = crate::sync::stack_groups(self.hidden_visible().cloned().collect());
+        let hidden = &sections.hidden;
         if !hidden.is_empty() {
             let open = self.show_hidden;
-            list = list.child(fold_toggle(p, "toggle-hidden", open, "Hidden", &hidden).on_click(cx.listener(
+            list = list.child(fold_toggle(p, "toggle-hidden", open, "Hidden", hidden).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.show_hidden = !this.show_hidden;
                     cx.notify();
                 },
             )));
-            list = self.render_groups(p, list, &self.unfolded(hidden, open), cx);
+            let selected = self.selected.as_deref();
+            list = self.render_groups(p, list, pr_list::unfolded(hidden, open, selected), cx);
         }
         if self.cfg.repos.is_empty() {
             list = list.child(
@@ -128,7 +122,7 @@ impl Workspace {
                     .justify_between()
                     .border_b_1()
                     .border_color(p.border)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Pull requests"))
+                    .child(self.render_list_title())
                     .child(self.render_mode_toggle(p, cx))
                     .child(
                         Button::new("refresh")
@@ -231,19 +225,24 @@ impl Workspace {
             )
     }
 
-    /// What a folding section shows: everything when open. Folded, it still shows the PR
-    /// you're looking at, with the rest of its stack.
-    fn unfolded(&self, groups: Vec<Vec<PrRecord>>, open: bool) -> Vec<Vec<PrRecord>> {
-        let selected = self.selected.as_deref();
-        groups.into_iter().filter(|g| open || g.iter().any(|r| selected == Some(r.info.key().as_str()))).collect()
+    /// "Pull requests", with the keys that move through the list in its tooltip.
+    fn render_list_title(&self) -> impl IntoElement {
+        let keys: Vec<String> = [(Shortcut::PreviousPr, "previous PR"), (Shortcut::NextPr, "next PR")]
+            .into_iter()
+            .filter_map(|(s, what)| self.shortcut(s).map(|c| format!("{} {what}", c.symbols())))
+            .collect();
+        div().id("pr-list-title").font_weight(FontWeight::SEMIBOLD).child("Pull requests").when(!keys.is_empty(), |d| {
+            let tip = keys.join(" · ");
+            d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        })
     }
 
     /// Groups of PRs in list order, each repo's under its name when every project is shown.
-    fn render_groups(
+    fn render_groups<'a>(
         &self,
         p: &Pal,
         mut list: Stateful<Div>,
-        groups: &[Vec<PrRecord>],
+        groups: impl IntoIterator<Item = &'a [PrRecord]>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let all_projects = self.cfg.active_repo.is_none();
@@ -433,6 +432,14 @@ impl Workspace {
             .py_1p5()
             .cursor_pointer()
             .when(selected, |d| d.bg(p.selected))
+            // Selected from the keyboard: scroll the list to it.
+            .when(self.selected.as_deref() == Some(key.as_str()) && self.reveal_selected_row.get(), |d| {
+                let (reveal, pending) = (reveal_in(self.pr_list_scroll.clone()), self.reveal_selected_row.clone());
+                d.on_prepaint(move |bounds, window, cx| {
+                    pending.set(false);
+                    reveal(bounds, window, cx);
+                })
+            })
             .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 if e.modifiers().platform {

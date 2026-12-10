@@ -16,6 +16,7 @@
 //! - `reply_cards`: draft replies the review session proposes, as cards in the chat
 //! - `parts`: the views the window's big parts draw in, so typing doesn't draw them again
 //! - `pr_refs`: PR numbers in Claude's answers: their titles on hover, and opening them
+//! - `pr_list`: the PR list's sections and the order of its rows
 
 mod babysit;
 mod composer;
@@ -25,6 +26,7 @@ mod image_view;
 mod joint;
 mod own;
 mod parts;
+pub mod pr_list;
 mod pr_refs;
 mod prompt_editor;
 mod reply_cards;
@@ -54,11 +56,13 @@ pub use review_draft::PendingUi;
 pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
-pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession, OpenOnGithub, RefreshPr};
+pub use shortcuts::{ApproveReview, AskInClaudeCode, AskReviewSession, NextPr, OpenOnGithub, PreviousPr, RefreshPr};
 pub use threads::{ReplyBox, ThreadsUi};
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -125,6 +129,10 @@ pub struct Workspace {
     pub show_approved: bool,
     /// The sidebar's section of hidden PRs is unfolded.
     pub show_hidden: bool,
+    /// The PR list's scroll position.
+    pub pr_list_scroll: ScrollHandle,
+    /// Scroll the PR list to the selected row when it's next drawn (after Shift+Up/Down).
+    pub reveal_selected_row: Rc<Cell<bool>>,
     /// Whether the last poll could use gh.
     pub gh_ok: bool,
     /// A poll was asked for while one was running.
@@ -451,6 +459,8 @@ impl Workspace {
             list_mode: ListMode::Asks,
             show_approved: false,
             show_hidden: false,
+            pr_list_scroll: ScrollHandle::new(),
+            reveal_selected_row: Rc::default(),
             gh_ok: true,
             repoll: false,
             poll_scope: None,
@@ -796,6 +806,11 @@ impl Workspace {
     /// (see [`Self::hidden_visible`]).
     pub fn visible(&self) -> impl Iterator<Item = &PrRecord> {
         self.in_list(false)
+    }
+
+    /// The PR list's sections, as the sidebar shows them.
+    pub fn list_sections(&self) -> pr_list::Sections {
+        pr_list::sections(self.list_mode, self.visible().cloned().collect(), self.hidden_visible().cloned().collect())
     }
 
     /// The current mode's hidden PRs, for the sidebar's folded "Hidden" section.

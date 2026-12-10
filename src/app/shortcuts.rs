@@ -7,10 +7,14 @@ use std::rc::Rc;
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
 
+use super::pr_list;
 use super::*;
 use crate::shortcuts::{self, Combo, Shortcut};
 
-actions!(assist_shortcuts, [ApproveReview, AskReviewSession, AskInClaudeCode, OpenOnGithub, RefreshPr]);
+actions!(
+    assist_shortcuts,
+    [ApproveReview, AskReviewSession, AskInClaudeCode, OpenOnGithub, RefreshPr, NextPr, PreviousPr]
+);
 
 /// The key context around the Review tab's final comment.
 pub const FINAL_COMMENT: &str = "FinalComment";
@@ -29,6 +33,10 @@ fn key_binding(s: Shortcut, combo: &Combo, cx: &App) -> Option<KeyBinding> {
         Shortcut::AskInClaudeCode => (Box::new(AskInClaudeCode), Some(format!("{SESSION_INPUT} > Input"))),
         Shortcut::RefreshPr => (Box::new(RefreshPr), None),
         Shortcut::OpenOnGithub => (Box::new(OpenOnGithub), None),
+        // Outside a text box: inside one, its own Shift+Up/Down (extend the selection) is bound in
+        // a deeper context, so it wins.
+        Shortcut::NextPr => (Box::new(NextPr), None),
+        Shortcut::PreviousPr => (Box::new(PreviousPr), None),
     };
     let context = context.map(|c| Rc::new(KeyBindingContextPredicate::parse(&c).expect("a valid context")));
     KeyBinding::load(&combo.to_string(), action, context, false, None, cx)
@@ -130,6 +138,19 @@ impl Workspace {
             return;
         }
         self.refresh_pr(&key, cx);
+    }
+
+    /// Selects the PR below (or above) the one selected in the PR list, as clicking it does,
+    /// and scrolls the list to it. With none selected, the first. At either end, nothing.
+    pub fn step_pr(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.zoom.is_some() || self.onboarding {
+            return;
+        }
+        let order = self.list_sections().order(self.show_approved, self.show_hidden, self.selected.as_deref());
+        let Some(key) = pr_list::step(&order, self.selected.as_deref(), forward) else { return };
+        self.picked.clear();
+        self.reveal_selected_row.set(true);
+        self.select(key, cx);
     }
 
     /// Opens the PR on GitHub, as the header's Open on GitHub button does.
@@ -401,6 +422,76 @@ mod tests {
         cx.simulate_keystrokes("cmd-shift-o");
         assert_eq!(ws.read_with(cx, |ws, _| ws.status.clone()), "");
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::OpenOnGithub, cx)));
+    }
+
+    /// Shift+Down and Shift+Up walk the PR list and stop at its ends. In a text box they
+    /// extend the text selection instead.
+    #[gpui::test]
+    fn shift_arrows_move_through_the_pr_list(cx: &mut TestAppContext) {
+        let (ws, mut vcx) = stage(cx);
+        let cx = &mut vcx;
+        let keys: Vec<String> = cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.cfg.shortcuts.clear();
+                crate::app::shortcuts::bind(&ws.cfg.shortcuts, cx);
+                ws.prs.clear();
+                ws.list_mode = crate::app::ListMode::Other;
+                let mut keys = Vec::new();
+                // More than the list has room for.
+                for n in 100..130 {
+                    // A branch: selecting it fetches no conversation, and no diff either.
+                    let info = PrInfo { source: SourceKind::Git, ..crate::actions::tests::info(n) };
+                    let key = info.key();
+                    ws.diff_loading.insert(key.clone());
+                    ws.prs.insert(key.clone(), PrRecord::new(info));
+                    keys.push(key);
+                }
+                window.focus(&ws.focus, cx);
+                keys
+            })
+        });
+        draw(cx);
+        let selected = |cx: &mut VisualTestContext| ws.read_with(cx, |ws, _| ws.selected.clone());
+        let last = keys.len() - 1;
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(selected(cx), Some(keys[0].clone()), "nothing selected: the first");
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(selected(cx), Some(keys[0].clone()), "the first stays");
+        cx.simulate_keystrokes(&vec!["shift-down"; last].join(" "));
+        assert_eq!(selected(cx), Some(keys[last].clone()));
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(selected(cx), Some(keys[last].clone()), "the last stays");
+        // The list scrolled down to it.
+        draw(cx);
+        let (list, row) = (cx.debug_bounds("pr-list").unwrap(), cx.debug_bounds(format!("row-{}", keys[last]).leak()));
+        let row = row.expect("the last row is drawn");
+        assert!(row.bottom() <= list.bottom() + gpui_kit::px(1.), "{row:?} in {list:?}");
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(selected(cx), Some(keys[last - 1].clone()));
+
+        // In the review session's box the keys select text, and the PR stays.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let focus = ws.chat_input.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            })
+        });
+        cx.simulate_input("one\ntwo");
+        cx.simulate_keystrokes("shift-down shift-up");
+        assert_eq!(selected(cx), Some(keys[last - 1].clone()));
+
+        // Rebound, the new keys move and the old ones don't.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.set_shortcut(Shortcut::NextPr, Some(Combo::parse("alt-cmd-down").unwrap()), cx);
+                window.focus(&ws.focus, cx);
+            })
+        });
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(selected(cx), Some(keys[last - 1].clone()));
+        cx.simulate_keystrokes("alt-cmd-down");
+        assert_eq!(selected(cx), Some(keys[last].clone()));
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::NextPr, cx)));
     }
 
     /// Buttons show their shortcut's current keys: new keys at once, none once it's removed.
