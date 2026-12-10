@@ -129,8 +129,8 @@ fn query(chunk: &[Watched]) -> String {
             format!(
                 "mergeStateStatus reviewThreads(first: 100) {{ nodes {{ isResolved }} }} \
                  commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ nodes {{ \
-                 ... on CheckRun {{ name status conclusion isRequired(pullRequestNumber: {n}) }} \
-                 ... on StatusContext {{ context state isRequired(pullRequestNumber: {n}) }} }} }} }} }} }} }}"
+                 {} }} }} }} }} }} }}",
+                check_fields(n)
             )
         } else {
             String::new()
@@ -312,5 +312,48 @@ mod tests {
             vec![BlockReason::Unresolved(1), BlockReason::ChangesRequested, BlockReason::Checks(vec!["test".into()])]
         );
         assert_eq!(parse(&answer("MERGED", "me"), true, Some("me")).unwrap().state, PrState::Merged);
+    }
+
+    /// CI that was red, then fixed by running the checks again on the same commit: GitHub
+    /// keeps the cancelled and failed runs next to the ones that replaced them. Only the
+    /// latest run of each check counts, so the PR is green.
+    #[test]
+    fn checks_run_again_on_the_same_commit_replace_the_earlier_runs() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../fixtures/status-rerun.json")).unwrap();
+        let own = parse(&fixture, true, Some("me")).unwrap().own.unwrap();
+        assert_eq!((own.ci, own.failed_checks), (Some(Ci::Passing), vec![]));
+        assert_eq!(own.block_reasons, vec![BlockReason::ReviewRequired], "the required check passed on its re-run");
+
+        // The required check runs again: running, not failing, and still what GitHub waits on.
+        let mut queued = fixture.clone();
+        let nodes = queued.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes").unwrap();
+        let mut again = nodes[11].clone();
+        again["status"] = "QUEUED".into();
+        again["conclusion"] = serde_json::Value::Null;
+        again["startedAt"] = serde_json::Value::Null;
+        nodes.as_array_mut().unwrap().push(again);
+        let own = parse(&queued, true, Some("me")).unwrap().own.unwrap();
+        assert_eq!(own.ci, Some(Ci::Pending));
+        assert_eq!(
+            own.block_reasons,
+            vec![BlockReason::ReviewRequired, BlockReason::Checks(vec!["all-tests-pass".into()])]
+        );
+
+        // A re-run that fails is what counts, however the run before it went.
+        let mut red = fixture;
+        let nodes = red.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes").unwrap();
+        let mut failed = nodes[7].clone();
+        failed["conclusion"] = "FAILURE".into();
+        failed["startedAt"] = "2026-12-09T22:10:00Z".into();
+        nodes.as_array_mut().unwrap().push(failed);
+        let own = parse(&red, true, Some("me")).unwrap().own.unwrap();
+        assert_eq!((own.ci, own.failed_checks), (Some(Ci::Failing), vec!["rspec".to_string()]));
+    }
+
+    #[test]
+    fn asks_when_each_check_ran_and_in_which_workflow() {
+        let q = query(&[Watched { number: 9, own: true }]);
+        assert!(q.contains("startedAt checkSuite { workflowRun { workflow { name } } }"));
+        assert!(q.contains("startedAt: createdAt"), "a commit status's time, under the same name");
     }
 }
