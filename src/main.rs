@@ -15,6 +15,7 @@ mod logging;
 mod model;
 mod notch;
 mod permissions;
+mod pr_refs;
 mod process;
 mod prompts;
 mod reply_drafts;

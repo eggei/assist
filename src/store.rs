@@ -1,5 +1,8 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -38,17 +41,53 @@ pub fn load_all() -> Vec<PrRecord> {
     out
 }
 
+/// Numbers each copy of a record taken for writing, so a write never puts back an older copy.
+static TAKEN: AtomicU64 = AtomicU64::new(1);
+
+/// Record key -> the number of the copy last written. Held while writing, so writes of
+/// records don't overlap.
+static WRITTEN: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
 /// Writes the record, unless it isn't kept (see `PrRecord::kept`).
 pub fn save(rec: &PrRecord) -> Result<()> {
+    write_copy(rec, TAKEN.fetch_add(1, Ordering::Relaxed)).map(|_| ())
+}
+
+/// A copy of a record to write off the main thread with [`Snapshot::write`].
+pub struct Snapshot {
+    rec: PrRecord,
+    n: u64,
+}
+
+/// A copy of the record to write later, or None when it isn't written (see [`save`]).
+pub fn snapshot(rec: &PrRecord) -> Option<Snapshot> {
+    (rec.kept && !rec.read_only).then(|| Snapshot { rec: rec.clone(), n: TAKEN.fetch_add(1, Ordering::Relaxed) })
+}
+
+impl Snapshot {
+    /// Writes the copy, unless a newer one of the record (or a [`save`] after the copy was
+    /// taken) is already on disk. True if it wrote.
+    pub fn write(self) -> Result<bool> {
+        write_copy(&self.rec, self.n)
+    }
+}
+
+fn write_copy(rec: &PrRecord, n: u64) -> Result<bool> {
     if !rec.kept || rec.read_only {
-        return Ok(());
+        return Ok(false);
+    }
+    let key = rec.info.key();
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if written.get(&key).is_some_and(|&last| last > n) {
+        return Ok(false);
     }
     std::fs::create_dir_all(dir())?;
-    let path = dir().join(format!("{}.json", rec.info.key()));
+    let path = dir().join(format!("{key}.json"));
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, serde_json::to_vec_pretty(rec)?)?;
     std::fs::rename(tmp, path)?;
-    Ok(())
+    written.insert(key, n);
+    Ok(true)
 }
 
 pub fn worktrees_dir() -> PathBuf {
@@ -165,6 +204,33 @@ mod tests {
         let rec: PrRecord = serde_json::from_value(v).unwrap();
         let back = serde_json::to_value(&rec).unwrap();
         assert_eq!(back["from_the_future"], json!({"x": 1}));
+    }
+
+    /// A copy written off the main thread never replaces what a later save wrote.
+    #[test]
+    fn an_older_copy_never_overwrites_a_newer_save() {
+        let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
+        // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
+        unsafe { std::env::set_var("ASSIST_HOME", &home) };
+        let mut rec: PrRecord = serde_json::from_value(sample()).unwrap();
+        rec.info.number = Some(7_101);
+        rec.kept = true;
+        rec.unsent.chat = "typed".into();
+        let older = snapshot(&rec).expect("a kept record is copied");
+        rec.unsent.chat = "typed, then sent".into();
+        save(&rec).unwrap();
+        assert!(!older.write().unwrap(), "the older copy is dropped");
+        let on_disk = |key: &str| -> PrRecord {
+            serde_json::from_str(&std::fs::read_to_string(dir().join(format!("{key}.json"))).unwrap()).unwrap()
+        };
+        assert_eq!(on_disk(&rec.info.key()).unsent.chat, "typed, then sent");
+
+        rec.unsent.chat = "later".into();
+        assert!(snapshot(&rec).unwrap().write().unwrap(), "a newer copy is written");
+        assert_eq!(on_disk(&rec.info.key()).unsent.chat, "later");
+
+        rec.kept = false;
+        assert!(snapshot(&rec).is_none(), "a record that isn't kept isn't copied");
     }
 
     #[test]

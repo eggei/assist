@@ -14,7 +14,8 @@ use crate::model::*;
 use crate::reply_drafts::{self, Part, Proposal};
 
 impl Workspace {
-    /// The `i`th chat message, an answer: its Markdown, with a card for each draft in it.
+    /// The `i`th chat message, an answer: its Markdown (PR numbers in it linked, see
+    /// `pr_refs`), with a card for each draft in it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn chat_answer(
         &mut self,
@@ -23,13 +24,17 @@ impl Workspace {
         i: usize,
         m: &ChatMsg,
         scroll: &ScrollHandle,
+        repo: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let fence = format!("```{}", reply_drafts::TAG);
         let parts = if m.text.contains(&fence) { reply_drafts::split(&m.text) } else { Vec::new() };
         if !parts.iter().any(|p| matches!(p, Part::Draft(_))) {
-            return vec![self.md_view(p, Pane::Chat, scroll, sid(format!("m-{i}")), &m.text, cx).into_any_element()];
+            return vec![
+                self.md_view_with_prs(p, Pane::Chat, scroll, sid(format!("m-{i}")), &m.text, repo, cx)
+                    .into_any_element(),
+            ];
         }
         let (mut texts, mut drafts) = (0, 0);
         let mut out = Vec::new();
@@ -39,7 +44,7 @@ impl Workspace {
                     // The first piece keeps the message's id, which the answer had while written.
                     let id = if texts == 0 { format!("m-{i}") } else { format!("m-{i}-{texts}") };
                     texts += 1;
-                    out.push(self.md_view(p, Pane::Chat, scroll, sid(id), &t, cx).into_any_element());
+                    out.push(self.md_view_with_prs(p, Pane::Chat, scroll, sid(id), &t, repo, cx).into_any_element());
                 }
                 Part::Draft(d) => {
                     let id = ReplyCard::id(m.at, drafts);

@@ -23,6 +23,8 @@ log = "0.4"
 libc = "0.2"
 indexmap = "2"
 image = { version = "0.25", default-features = false }
+# Finds PR numbers in chat answers outside code; gpui-kit already builds it.
+markdown = "1"
 
 # The notch indicator places its window with AppKit. gpui already builds these.
 [target.'cfg(target_os = "macos")'.dependencies]

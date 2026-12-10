@@ -143,16 +143,54 @@ impl Workspace {
         text: &str,
         cx: &mut Context<Self>,
     ) -> TextView {
+        self.md_view_in(p, pane, scroll, id, text, None, cx)
+    }
+
+    /// Like [`Self::md_view`], for Claude's answers in a chat about a PR of `repo`
+    /// (`owner/name`): PR numbers in it are links that show the PR's title on hover and
+    /// open it in assist when it's listed (see `pr_refs`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn md_view_with_prs(
+        &mut self,
+        p: &Pal,
+        pane: Pane,
+        scroll: &ScrollHandle,
+        id: SharedString,
+        text: &str,
+        repo: &str,
+        cx: &mut Context<Self>,
+    ) -> TextView {
+        super::pr_refs::pr_links(self.md_view_in(p, pane, scroll, id, text, Some(repo), cx), repo)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn md_view_in(
+        &mut self,
+        p: &Pal,
+        pane: Pane,
+        scroll: &ScrollHandle,
+        id: SharedString,
+        text: &str,
+        repo: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> TextView {
+        // The view keeps its parsed Markdown: only a changed text is linked and parsed again.
+        let shown = |text: &str| match repo {
+            Some(repo) => crate::pr_refs::link(text, repo),
+            None => text.to_string(),
+        };
         let f = &mut self.finder;
         f.md_used.insert(id.clone());
         let view = f.md.entry(id.clone()).or_insert_with(|| MdView {
-            state: cx.new(|cx| TextViewState::markdown(text, cx)),
+            state: cx.new(|cx| TextViewState::markdown(&shown(text), cx)),
             text: text.to_string(),
+            pane,
             applied: Vec::new(),
         });
         if view.text != text {
             view.text = text.to_string();
-            view.state.update(cx, |s, cx| s.set_text(text, cx));
+            let shown = shown(text);
+            view.state.update(cx, |s, cx| s.set_text(&shown, cx));
         }
         let state = view.state.clone();
         let hits = if f.is_open(pane) {

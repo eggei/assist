@@ -14,6 +14,8 @@
 //! - `feedback`: prompt feedback and guidance (development only)
 //! - `threads`: the comment threads in the Overview's Conversation
 //! - `reply_cards`: draft replies the review session proposes, as cards in the chat
+//! - `parts`: the views the window's big parts draw in, so typing doesn't draw them again
+//! - `pr_refs`: PR numbers in Claude's answers: their titles on hover, and opening them
 
 mod babysit;
 mod composer;
@@ -22,6 +24,8 @@ mod find;
 mod image_view;
 mod joint;
 mod own;
+mod parts;
+mod pr_refs;
 mod prompt_editor;
 mod reply_cards;
 mod review;
@@ -43,6 +47,8 @@ pub use find::{
 };
 pub use image_view::{AvatarLoad, ImageLoad, MIN_SCALE, Zoom, images_dir};
 pub use own::{FIX_EFFORT, FIX_MODEL};
+pub use parts::{Part, PartView, Parts};
+pub use pr_refs::{Lookup, PrRefs, PrSummary};
 pub use reply_cards::ReplyCardsUi;
 pub use review_draft::PendingUi;
 pub use row_menu::RowMenu;
@@ -214,6 +220,8 @@ pub struct Workspace {
     /// PRs whose unsent text changed since it was last written, and whether a write is due.
     pub unsent_dirty: HashSet<String>,
     pub unsent_saving: bool,
+    /// Counts changes to unsent text, so a save waits until typing pauses.
+    pub unsent_edits: u64,
     /// Prompt feedback and guidance. Development only.
     pub fb: FeedbackUi,
     /// The find bar (Cmd+F).
@@ -231,6 +239,8 @@ pub struct Workspace {
     pub pending: PendingUi,
     /// The draft replies the review session proposed, as cards in the chat.
     pub reply_cards: ReplyCardsUi,
+    /// The views the PR list, the PR and the chat's messages draw in.
+    pub parts: Parts,
     subs: Vec<Subscription>,
 }
 
@@ -491,6 +501,7 @@ impl Workspace {
             chat_for: None,
             unsent_dirty: HashSet::new(),
             unsent_saving: false,
+            unsent_edits: 0,
             fb,
             finder,
             recording: None,
@@ -500,8 +511,10 @@ impl Workspace {
             threads: ThreadsUi::default(),
             pending: PendingUi::default(),
             reply_cards: ReplyCardsUi::default(),
+            parts: Parts::new(),
             subs,
         };
+        PrRefs::install(cx);
         window.focus(&this.focus, cx);
         // Reviews cut off by quitting: the ones whose claude session is known are picked up
         // from it; the rest go back to "not reviewed".
