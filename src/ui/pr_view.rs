@@ -1617,7 +1617,7 @@ mod tests {
         cx.simulate_click(up.center(), Modifiers::default());
         draw(cx);
         assert_eq!(ws.read_with(cx, |ws, _| ws.selected.clone()), Some(top_key), "the click opens #13");
-}
+    }
 
     /// Three files, each taller than the window.
     fn long_patch() -> String {

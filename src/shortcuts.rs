@@ -38,8 +38,13 @@ impl Scope {
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 5] =
-        [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode, Shortcut::RefreshPr, Shortcut::OpenOnGithub];
+    pub const ALL: [Shortcut; 5] = [
+        Shortcut::Approve,
+        Shortcut::AskSession,
+        Shortcut::AskInClaudeCode,
+        Shortcut::RefreshPr,
+        Shortcut::OpenOnGithub,
+    ];
 
     /// The name in config.toml's `[shortcuts]` table.
     pub fn id(self) -> &'static str {

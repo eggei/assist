@@ -33,8 +33,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{
-    ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious, Pane,
-    OpenOnGithub, RefreshPr, Workspace,
+    ApproveReview, AskInClaudeCode, AskReviewSession, CloseFind, FIND_CONTEXT, Find, FindNext, FindPrevious,
+    OpenOnGithub, Pane, RefreshPr, Workspace,
 };
 use theme::*;
 
