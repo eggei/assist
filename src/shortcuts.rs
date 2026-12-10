@@ -16,6 +16,8 @@ pub enum Shortcut {
     AskInClaudeCode,
     /// Get the latest on the open PR from GitHub, like the refresh button in its header.
     RefreshPr,
+    /// Open the PR on GitHub in the browser.
+    OpenOnGithub,
 }
 
 /// Where a shortcut works. Two shortcuts on the same keys clash only where both work.
@@ -36,8 +38,8 @@ impl Scope {
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 4] =
-        [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode, Shortcut::RefreshPr];
+    pub const ALL: [Shortcut; 5] =
+        [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode, Shortcut::RefreshPr, Shortcut::OpenOnGithub];
 
     /// The name in config.toml's `[shortcuts]` table.
     pub fn id(self) -> &'static str {
@@ -46,6 +48,7 @@ impl Shortcut {
             Shortcut::AskSession => "ask_session",
             Shortcut::AskInClaudeCode => "ask_in_claude_code",
             Shortcut::RefreshPr => "refresh_pr",
+            Shortcut::OpenOnGithub => "open_on_github",
         }
     }
 
@@ -55,6 +58,7 @@ impl Shortcut {
             Shortcut::AskSession => "Ask the review session",
             Shortcut::AskInClaudeCode => "Ask in Claude Code",
             Shortcut::RefreshPr => "Refresh the PR",
+            Shortcut::OpenOnGithub => "Open on GitHub",
         }
     }
 
@@ -73,13 +77,14 @@ impl Shortcut {
                 "Anywhere in a PR: gets the latest on it from GitHub (reviews, CI, new commits, \
                  comments, the description), like the refresh button next to its title."
             }
+            Shortcut::OpenOnGithub => "Anywhere in a PR: opens it on GitHub in your browser.",
         }
     }
 
     pub fn scope(self) -> Scope {
         match self {
             Shortcut::Approve => Scope::FinalComment,
-            Shortcut::AskSession | Shortcut::RefreshPr => Scope::PrView,
+            Shortcut::AskSession | Shortcut::RefreshPr | Shortcut::OpenOnGithub => Scope::PrView,
             Shortcut::AskInClaudeCode => Scope::SessionInput,
         }
     }
@@ -89,6 +94,7 @@ impl Shortcut {
             Shortcut::Approve | Shortcut::AskInClaudeCode => (false, "enter"),
             Shortcut::AskSession => (true, "c"),
             Shortcut::RefreshPr => (false, "r"),
+            Shortcut::OpenOnGithub => (true, "o"),
         };
         Combo { cmd: true, ctrl: false, alt: false, shift, key: key.into() }
     }
@@ -147,7 +153,9 @@ impl Combo {
         self.cmd || self.ctrl || self.alt || is_function_key(&self.key)
     }
 
-    /// As the Mac shows it in menus, e.g. ⇧⌘C.
+    /// As the Mac shows it in menus, e.g. ⇧⌘C: the modifiers in macOS's order (⌃⌥⇧⌘), then
+    /// the key as a glyph (↵ ⎋ ⇥ ␣ ← → ↑ ↓) or uppercased. Settings, tooltips and the hints
+    /// on buttons all show keys this way.
     pub fn symbols(&self) -> String {
         let mut out = String::new();
         for (on, sym) in [(self.ctrl, '⌃'), (self.alt, '⌥'), (self.shift, '⇧'), (self.cmd, '⌘')] {
@@ -156,10 +164,10 @@ impl Combo {
             }
         }
         let key = match self.key.as_str() {
-            "enter" => "↩".to_string(),
+            "enter" => "↵".to_string(),
             "escape" => "⎋".to_string(),
             "tab" => "⇥".to_string(),
-            "space" => "Space".to_string(),
+            "space" => "␣".to_string(),
             "backspace" => "⌫".to_string(),
             "delete" => "⌦".to_string(),
             "up" => "↑".to_string(),
@@ -333,8 +341,22 @@ mod tests {
     #[test]
     fn shows_combinations_the_way_macos_menus_do() {
         assert_eq!(c("cmd-shift-c").symbols(), "⇧⌘C");
-        assert_eq!(c("cmd-enter").symbols(), "⌘↩");
+        assert_eq!(c("cmd-enter").symbols(), "⌘↵");
+        // Modifiers come in macOS's order, whatever order they're written in.
         assert_eq!(c("ctrl-alt-shift-cmd-k").symbols(), "⌃⌥⇧⌘K");
+        assert_eq!(c("cmd-shift-alt-ctrl-k").symbols(), "⌃⌥⇧⌘K");
+        assert_eq!(c("cmd-shift-o").symbols(), "⇧⌘O");
+        assert_eq!(c("alt-cmd-k").symbols(), "⌥⌘K");
+        // Special keys get their glyphs; a key on its own shows without modifiers.
+        assert_eq!(c("enter").symbols(), "↵");
+        assert_eq!(c("esc").symbols(), "⎋");
+        assert_eq!(c("ctrl-tab").symbols(), "⌃⇥");
+        assert_eq!(c("alt-space").symbols(), "⌥␣");
+        assert_eq!(c("cmd-left").symbols(), "⌘←");
+        assert_eq!(c("cmd-right").symbols(), "⌘→");
+        assert_eq!(c("alt-up").symbols(), "⌥↑");
+        assert_eq!(c("alt-down").symbols(), "⌥↓");
+        assert_eq!(c("0").symbols(), "0");
         assert_eq!(c("alt-f12").symbols(), "⌥F12");
         assert_eq!(c("cmd-pageup").symbols(), "⌘Page Up");
     }
@@ -353,6 +375,7 @@ mod tests {
     fn overrides_change_remove_and_reset_shortcuts() {
         let mut o = BTreeMap::new();
         assert_eq!(binding(&o, Shortcut::AskSession), Some(c("cmd-shift-c")));
+        assert_eq!(binding(&o, Shortcut::OpenOnGithub), Some(c("cmd-shift-o")));
         assert!(is_default(&o, Shortcut::AskSession));
 
         set(&mut o, Shortcut::AskSession, Some(c("cmd-k")));

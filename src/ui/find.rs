@@ -79,6 +79,7 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .tooltip("Previous match (Shift+Enter, Cmd+Shift+G)")
+                        .child(fixed_keycap("shift-cmd-g"))
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
                 )
                 .child(
@@ -87,6 +88,7 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .tooltip("Next match (Enter, Cmd+G)")
+                        .child(fixed_keycap("cmd-g"))
                         .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
                 )
                 .child(
@@ -95,6 +97,7 @@ impl Workspace {
                         .xsmall()
                         .ghost()
                         .tooltip("Close (Esc)")
+                        .child(fixed_keycap("escape"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.close_find(window, cx);
                         })),

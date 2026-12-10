@@ -8,9 +8,15 @@ use gpui_kit::*;
 
 use super::theme::*;
 use crate::app::Workspace;
-use crate::shortcuts::{self, Clash};
+use crate::shortcuts::{self, Clash, Shortcut};
 
 impl Workspace {
+    /// The hint for a button whose action has a configurable shortcut: its current keys, or
+    /// nothing when it has none. Add it with `.children(self.keycap(Shortcut::…))`.
+    pub(super) fn keycap(&self, s: Shortcut) -> Option<Div> {
+        self.shortcut(s).map(|c| keycap(c.symbols()))
+    }
+
     pub(super) fn render_shortcut_settings(&mut self, p: &Pal, cx: &mut Context<Self>) -> impl IntoElement {
         let bound = shortcuts::all(&self.cfg.shortcuts);
         let mut col = v_flex().gap_3().child(heading(p, "Keyboard shortcuts"));
@@ -41,6 +47,7 @@ impl Workspace {
                                         .xsmall()
                                         .ghost()
                                         .tooltip("Press the new key combination next")
+                                        .when(recording, |b| b.child(fixed_keycap("escape")))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.record_shortcut((!recording).then_some(s), cx)
                                         })),

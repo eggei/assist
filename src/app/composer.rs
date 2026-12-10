@@ -52,6 +52,11 @@ impl Composer {
     pub fn is_at(&self, key: &str, place: &ComposerPlace) -> bool {
         self.key == key && &self.place == place
     }
+
+    /// Whether Enter adds (or updates) the review comment. Otherwise it asks the session.
+    pub fn enter_adds(&self) -> bool {
+        self.editing.is_some() || (self.blocked.is_none() && !self.own)
+    }
 }
 
 impl Workspace {
@@ -295,7 +300,7 @@ impl Workspace {
     /// comment, or asks the session when these lines can't take a comment.
     fn composer_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.composer.as_ref() else { return };
-        if c.editing.is_some() || (c.blocked.is_none() && !c.own) {
+        if c.enter_adds() {
             self.composer_add_comment(window, cx);
         } else {
             self.composer_ask(window, cx);

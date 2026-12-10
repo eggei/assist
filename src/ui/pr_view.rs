@@ -22,6 +22,7 @@ use crate::app::{Asked, ComposerPlace, Pane, Tab, Workspace};
 use crate::feedback::Block;
 use crate::model::Role;
 use crate::model::*;
+use crate::shortcuts::Shortcut;
 
 impl Workspace {
     // ---------------- center ----------------
@@ -233,6 +234,7 @@ impl Workspace {
                                 .label("Open on GitHub")
                                 .small()
                                 .ghost()
+                                .children(self.keycap(Shortcut::OpenOnGithub))
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         )
                     }),

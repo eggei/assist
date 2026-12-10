@@ -41,6 +41,7 @@ impl Workspace {
                                     .xsmall()
                                     .ghost()
                                     .tooltip(format!("Ask the review session about this{ask_hint}"))
+                                    .children(self.keycap(Shortcut::AskSession))
                                     .on_click(cx.listener(|this, _, window, cx| this.selection_ask(window, cx))),
                             ),
                         )

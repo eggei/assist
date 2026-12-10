@@ -140,10 +140,12 @@ impl Workspace {
             )
             .child(
                 button("zoom-fit", "Fit", "Fit to the window (0)")
+                    .child(fixed_keycap("0"))
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(None, cx))),
             )
             .child(
                 button("zoom-actual", "100%", "Actual size (1)")
+                    .child(fixed_keycap("1"))
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(Some(1.0), cx))),
             )
             .child(
@@ -156,6 +158,7 @@ impl Workspace {
             )
             .child(
                 button("zoom-close", "×", "Close (Esc)")
+                    .child(fixed_keycap("escape"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_zoom(window, cx))),
             );
 

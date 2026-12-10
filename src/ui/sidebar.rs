@@ -169,11 +169,16 @@ impl Workspace {
                     h_flex()
                         .justify_between()
                         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(format!("{n} PRs selected")))
-                        .child(Button::new("clear-picked").label("Clear").ghost().xsmall().tooltip("Esc").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.clear_picked(cx);
-                            }),
-                        )),
+                        .child(
+                            Button::new("clear-picked")
+                                .label("Clear")
+                                .ghost()
+                                .xsmall()
+                                .child(fixed_keycap("escape"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_picked(cx);
+                                })),
+                        ),
                 )
                 .child(option(
                     Button::new("review-separately")

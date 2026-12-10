@@ -292,6 +292,7 @@ impl Workspace {
                                         .xsmall()
                                         .ghost()
                                         .tooltip(format!("Asks this in Claude Code in your terminal: the same session, with your skills and tools. Empty opens the session.{}", self.shortcut_hint(Shortcut::AskInClaudeCode)))
+                                        .children(self.keycap(Shortcut::AskInClaudeCode))
                                         .on_click(cx.listener(|this, _, window, cx| this.chat_ask_in_claude_code(window, cx))),
                                 )
                             }),

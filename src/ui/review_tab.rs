@@ -157,7 +157,10 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.submit_review(&k, event, cx)));
             b = match event {
                 ReviewEvent::Approve => match self.shortcut(Shortcut::Approve) {
-                    Some(c) => b.primary().tooltip(format!("Approve ({} in the final comment)", c.symbols())),
+                    Some(c) => b
+                        .primary()
+                        .tooltip(format!("Approve ({} in the final comment)", c.symbols()))
+                        .child(keycap(c.symbols())),
                     None => b.primary(),
                 },
                 ReviewEvent::RequestChanges => b.danger(),
