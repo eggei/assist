@@ -16,11 +16,17 @@ pub enum Shortcut {
     AskInClaudeCode,
     /// Open the PR on GitHub in the browser.
     OpenOnGithub,
+    /// Select the next PR in the PR list.
+    NextPr,
+    /// Select the previous PR in the PR list.
+    PreviousPr,
 }
 
 /// Where a shortcut works. Two shortcuts on the same keys clash only where both work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
+    /// Anywhere in the window, outside text boxes that use the same keys.
+    Window,
     /// Anywhere in the PR view.
     PrView,
     /// While typing in the Review tab's final comment.
@@ -31,13 +37,20 @@ pub enum Scope {
 
 impl Scope {
     fn overlaps(self, other: Scope) -> bool {
-        self == other || self == Scope::PrView || other == Scope::PrView
+        let wide = |s: Scope| matches!(s, Scope::Window | Scope::PrView);
+        self == other || wide(self) || wide(other)
     }
 }
 
 impl Shortcut {
-    pub const ALL: [Shortcut; 4] =
-        [Shortcut::Approve, Shortcut::AskSession, Shortcut::AskInClaudeCode, Shortcut::OpenOnGithub];
+    pub const ALL: [Shortcut; 6] = [
+        Shortcut::Approve,
+        Shortcut::AskSession,
+        Shortcut::AskInClaudeCode,
+        Shortcut::OpenOnGithub,
+        Shortcut::NextPr,
+        Shortcut::PreviousPr,
+    ];
 
     /// The name in config.toml's `[shortcuts]` table.
     pub fn id(self) -> &'static str {
@@ -46,6 +59,8 @@ impl Shortcut {
             Shortcut::AskSession => "ask_session",
             Shortcut::AskInClaudeCode => "ask_in_claude_code",
             Shortcut::OpenOnGithub => "open_on_github",
+            Shortcut::NextPr => "next_pr",
+            Shortcut::PreviousPr => "previous_pr",
         }
     }
 
@@ -55,6 +70,8 @@ impl Shortcut {
             Shortcut::AskSession => "Ask the review session",
             Shortcut::AskInClaudeCode => "Ask in Claude Code",
             Shortcut::OpenOnGithub => "Open on GitHub",
+            Shortcut::NextPr => "Next PR",
+            Shortcut::PreviousPr => "Previous PR",
         }
     }
 
@@ -70,6 +87,8 @@ impl Shortcut {
                 "In the review session's box: asks it in Claude Code, like the Claude Code button."
             }
             Shortcut::OpenOnGithub => "Anywhere in a PR: opens it on GitHub in your browser.",
+            Shortcut::NextPr => "Anywhere but a text box: selects the PR below the open one in the PR list.",
+            Shortcut::PreviousPr => "Anywhere but a text box: selects the PR above the open one in the PR list.",
         }
     }
 
@@ -78,16 +97,19 @@ impl Shortcut {
             Shortcut::Approve => Scope::FinalComment,
             Shortcut::AskSession | Shortcut::OpenOnGithub => Scope::PrView,
             Shortcut::AskInClaudeCode => Scope::SessionInput,
+            Shortcut::NextPr | Shortcut::PreviousPr => Scope::Window,
         }
     }
 
     pub fn default_combo(self) -> Combo {
-        let (shift, key) = match self {
-            Shortcut::Approve | Shortcut::AskInClaudeCode => (false, "enter"),
-            Shortcut::AskSession => (true, "c"),
-            Shortcut::OpenOnGithub => (true, "o"),
+        let (cmd, shift, key) = match self {
+            Shortcut::Approve | Shortcut::AskInClaudeCode => (true, false, "enter"),
+            Shortcut::AskSession => (true, true, "c"),
+            Shortcut::OpenOnGithub => (true, true, "o"),
+            Shortcut::NextPr => (false, true, "down"),
+            Shortcut::PreviousPr => (false, true, "up"),
         };
-        Combo { cmd: true, ctrl: false, alt: false, shift, key: key.into() }
+        Combo { cmd, ctrl: false, alt: false, shift, key: key.into() }
     }
 }
 
@@ -139,9 +161,10 @@ impl Combo {
     }
 
     /// Whether the combination can be a shortcut: it needs Cmd, Ctrl or Option (Shift alone
-    /// just types), unless the key is a function key.
+    /// just types), unless the key is a function key, or Shift is held with a key that
+    /// doesn't type, such as an arrow.
     pub fn is_usable(&self) -> bool {
-        self.cmd || self.ctrl || self.alt || is_function_key(&self.key)
+        self.cmd || self.ctrl || self.alt || is_function_key(&self.key) || (self.shift && is_navigation_key(&self.key))
     }
 
     /// As the Mac shows it in menus, e.g. ⇧⌘C: the modifiers in macOS's order (⌃⌥⇧⌘), then
@@ -199,6 +222,11 @@ fn normalize_key(key: &str) -> String {
         "esc" => "escape".into(),
         _ => key,
     }
+}
+
+/// A key that moves rather than types.
+fn is_navigation_key(key: &str) -> bool {
+    matches!(key, "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end")
 }
 
 fn is_function_key(key: &str) -> bool {
@@ -360,6 +388,11 @@ mod tests {
         assert!(!c("k").is_usable());
         assert!(!c("shift-k").is_usable());
         assert!(!c("enter").is_usable());
+        // Shift with a key that doesn't type is enough.
+        assert!(c("shift-down").is_usable());
+        assert!(c("shift-pageup").is_usable());
+        assert!(!c("down").is_usable(), "a bare arrow scrolls");
+        assert!(!c("shift-enter").is_usable(), "a new line in a text box");
     }
 
     #[test]
@@ -367,6 +400,9 @@ mod tests {
         let mut o = BTreeMap::new();
         assert_eq!(binding(&o, Shortcut::AskSession), Some(c("cmd-shift-c")));
         assert_eq!(binding(&o, Shortcut::OpenOnGithub), Some(c("cmd-shift-o")));
+        assert_eq!(binding(&o, Shortcut::NextPr), Some(c("shift-down")));
+        assert_eq!(binding(&o, Shortcut::PreviousPr), Some(c("shift-up")));
+        assert_eq!(Shortcut::NextPr.default_combo().symbols(), "⇧↓");
         assert!(is_default(&o, Shortcut::AskSession));
 
         set(&mut o, Shortcut::AskSession, Some(c("cmd-k")));

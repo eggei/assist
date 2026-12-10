@@ -14,7 +14,7 @@ use crate::app::{MdView, Pane, Workspace};
 use crate::diff::{DLine, LineKind};
 
 /// Scrolls the container behind `handle` until `line` (in window coordinates) is in view.
-fn reveal_in(handle: ScrollHandle) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+pub(super) fn reveal_in(handle: ScrollHandle) -> impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static {
     move |line, window, _| {
         let view = handle.bounds();
         // Some room around the match, so it isn't drawn against the edge.
