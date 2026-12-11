@@ -72,11 +72,13 @@ Return:
 
 2. author_notes: the app doesn't show these to the reviewer, so anything in them the reviewer must know also goes where it belongs: in part, touches, a walkthrough item or merge (\"the author measured +57 MB\"). The notes themselves: everything the author addressed to reviewers, word for word: warnings, requests (\"please look closely at …\"), known issues, testing or deploy notes, open questions, context they want the reviewer to have. Take them from the description and from the author's comments above. Copy each one exactly as written (you may drop heading markers around it); never paraphrase, shorten or merge them. Skip text that only describes the change. Empty when there are none.
 
-3. part: one or two sentences, at most 50 words, that a reviewer new to this code understands: what the PR does and why. For a stacked PR, its part in the stack: what it adds to what the PRs below it built, and what the PRs above it use it for. Plain words; no PR numbers (say \"the PR below\"), no file names.
+part, how, touches, stack_goal and stack_name are shown as plain text: no Markdown in them (no backticks, asterisks or links). Write names as they are (SceneCanvasRenderer, kenBurns), without quotes or backticks.
+
+3. part: at most two sentences and 50 words, that a reviewer new to this code understands: what the PR does and why. For a stacked PR, its part in the stack: what it adds to what the PRs below it built, and what the PRs above it use it for. Plain words; no PR numbers (say \"the PR below\"), no file names.
 
 4. how: how the change works, as two to six steps in the order the code runs or the data moves. Each text is one line, at most 100 characters, saying what happens and, where it matters, which new module or type does it. file and line: where that step happens (path as in the diff, first line in the new version); \"\" and 0 when it isn't one place. A tiny PR may need one step.
 
-5. touches: one to five short phrases on what the change reaches beyond its own lines: services, stored data, users, config, deploys, size, and where the new code sits in the codebase's structure (\"a new module under src/sync, used only by the scheduler\"). Empty when it touches nothing outside its own code.
+5. touches: one to five short phrases, one line each, on what the change reaches beyond its own lines: services, stored data, users, config, deploys, size, and where the new code sits in the codebase's structure (\"a new module under src/sync, used only by the scheduler\"). Empty when it touches nothing outside its own code.
 
 6. walkthrough: takes the reviewer through how the change works, with what they must act on placed where it happens. Reading it top to bottom, a reviewer who hasn't seen the code should understand the core flow of the change.
    Follow the core flow, not the file list: start where the new behavior begins (the entry point, the trigger, or the data that drives it) and follow it through the logic to its effect, in the order it runs or the data moves. Each item is one of:
