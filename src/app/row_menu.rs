@@ -3,6 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::*;
@@ -25,10 +26,13 @@ impl Workspace {
         let busy = self.running_reviews.contains(key) || self.queue.iter().any(|k| k == key);
         let review_label = match rec.status {
             _ if busy => "Reviewing…",
-            ReviewStatus::Reviewed | ReviewStatus::Failed => "Review again",
+            ReviewStatus::Reviewed | ReviewStatus::Failed => "Re-review",
             _ => "Review",
         };
         let hidden = self.is_hidden(rec);
+        let unseen = rec.unseen;
+        let gh = rec.info.source == SourceKind::Gh && rec.info.number.is_some();
+        let selected = self.selected.as_deref() == Some(key);
         // A row among the PRs picked with Cmd+click also offers to review all of them.
         let picked = self.picked();
         let picked = (picked.len() > 1 && picked.iter().any(|k| k == key)).then_some(picked.len());
@@ -51,19 +55,48 @@ impl Workspace {
                     ))
                     .separator();
             }
-            if let Some(url) = url {
+            // Each item names its shortcut: the menu shows the keys of the action it carries.
+            // The shortcuts work on the open PR; the menu's items on the row clicked.
+            let (ws_review, key_review) = (ws.clone(), key.clone());
+            menu = menu.item(
+                PopupMenuItem::new(review_label)
+                    .icon(IconName::Sparkles)
+                    .disabled(busy)
+                    .when(selected, |i| i.action(Box::new(ReReview)))
+                    .on_click(move |_, _, cx| {
+                        let _ = ws_review.update(cx, |this, cx| this.request_review(&key_review, cx));
+                    }),
+            );
+            if gh {
+                let (ws_refresh, key_refresh) = (ws.clone(), key.clone());
                 menu = menu.item(
-                    PopupMenuItem::new("Go to PR")
-                        .icon(IconName::ExternalLink)
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                    PopupMenuItem::new("Refresh")
+                        .icon(IconName::RefreshCw)
+                        .when(selected, |i| i.action(Box::new(RefreshPr)))
+                        .on_click(move |_, _, cx| {
+                            let _ = ws_refresh.update(cx, |this, cx| this.refresh_pr(&key_refresh, cx));
+                        }),
                 );
             }
-            let (ws_review, key_review) = (ws.clone(), key.clone());
-            menu = menu.item(PopupMenuItem::new(review_label).icon(IconName::Sparkles).disabled(busy).on_click(
-                move |_, _, cx| {
-                    let _ = ws_review.update(cx, |this, cx| this.request_review(&key_review, cx));
-                },
-            ));
+            if let Some(url) = url {
+                let link = url.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new("Open on GitHub")
+                            .icon(IconName::ExternalLink)
+                            .when(selected, |i| i.action(Box::new(OpenOnGithub)))
+                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                    )
+                    .item(PopupMenuItem::new("Copy link").icon(IconName::Link).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                    }));
+            }
+            if !unseen {
+                let (ws_unseen, key_unseen) = (ws.clone(), key.clone());
+                menu = menu.item(PopupMenuItem::new("Mark as unseen").icon(IconName::Dot).on_click(move |_, _, cx| {
+                    let _ = ws_unseen.update(cx, |this, cx| this.mark_unseen(&key_unseen, cx));
+                }));
+            }
             let (ws_hide, key_hide) = (ws.clone(), key.clone());
             menu.separator().item(
                 PopupMenuItem::new(if hidden { "Unhide" } else { "Hide" })
@@ -74,6 +107,15 @@ impl Workspace {
             )
         });
         self.show_row_menu(menu, at, window, cx);
+    }
+
+    /// Shows the PR as unseen in the list again (its title bold) until you next open it.
+    pub fn mark_unseen(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(r) = self.rec_mut(key) {
+            r.unseen = true;
+            let _ = store::save(r);
+        }
+        cx.notify();
     }
 
     /// Shows `menu` at `at` and keeps it until it's dismissed: by a pick, Esc or a click

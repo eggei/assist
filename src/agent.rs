@@ -190,11 +190,32 @@ fn review_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["title", "description", "author_notes", "overall", "walkthrough", "agent_summary"],
+        "required": [
+            "title", "description", "author_notes", "part", "how", "touches", "merge", "stack_goal", "stack_name",
+            "overall", "walkthrough", "agent_summary"
+        ],
         "properties": {
             "title": {"type": "string"},
             "description": {"type": "string"},
             "author_notes": {"type": "array", "items": {"type": "string"}},
+            "part": {"type": "string", "description": "One or two sentences a newcomer understands: what the PR does and why; for a stacked PR, its part in the stack."},
+            "how": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["text", "file", "line"],
+                    "properties": {
+                        "text": {"type": "string"},
+                        "file": {"type": "string", "description": "Where the step happens, as in the diff. Empty when it isn't one place."},
+                        "line": {"type": "integer", "description": "Its first line in the new version; 0 with no file."}
+                    }
+                }
+            },
+            "touches": {"type": "array", "items": {"type": "string"}},
+            "merge": {"type": "string"},
+            "stack_goal": {"type": "string", "description": "What the whole stack does, in one sentence. Empty when the PR isn't stacked."},
+            "stack_name": {"type": "string", "description": "Two or three words naming the stack. Empty when the PR isn't stacked."},
             "overall": {"type": "string", "description": "Two or three sentences: what this PR does and how risky it is."},
             "walkthrough": {
                 "type": "array",
@@ -214,6 +235,25 @@ fn review_schema() -> Value {
                 }
             },
             "agent_summary": {"type": "string"}
+        }
+    })
+}
+
+/// The answer of a walkthrough of new commits: the walkthrough fields of a review, plus
+/// whether the commits might change the reviewer's last review and how to look at them.
+fn commits_schema() -> Value {
+    let review = review_schema();
+    let props = &review["properties"];
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["significant", "how_to_look", "overall", "walkthrough", "agent_summary"],
+        "properties": {
+            "significant": {"type": "boolean"},
+            "how_to_look": {"type": "string"},
+            "overall": props["overall"].clone(),
+            "walkthrough": props["walkthrough"].clone(),
+            "agent_summary": props["agent_summary"].clone()
         }
     })
 }
@@ -275,7 +315,33 @@ fn review_prompt(cfg: &Config, pr: &PrInfo, diff: &str, diff_path: &Path, author
         )
     };
     let header = pr_header(pr);
-    cfg.render_prompt(prompts::REVIEW, &[("pr", &header), ("author_comments", author_comments), ("diff", &diff_part)])
+    let stack = stack_text(pr);
+    cfg.render_prompt(
+        prompts::REVIEW,
+        &[("pr", &header), ("stack", &stack), ("author_comments", author_comments), ("diff", &diff_part)],
+    )
+}
+
+/// Where the PR sits in its stack, for the review prompt: every open PR of the stack from
+/// the bottom up, this one marked.
+pub(crate) fn stack_text(pr: &PrInfo) -> String {
+    let Some(st) = pr.stack.as_ref().filter(|s| s.size > 1 || s.members.len() > 1) else {
+        return "This PR is not part of a stack.".into();
+    };
+    let base = st.base.as_deref().unwrap_or(&pr.base);
+    let size = st.size.max(st.members.len());
+    let mut out = format!(
+        "This PR is part of a stack of {size} open PRs that lands in {base}. Each PR builds on the one below it. From the bottom (merges first) up:\n"
+    );
+    if st.members.is_empty() {
+        out.push_str(&format!("(the listing didn't name them; this PR is number {} from the bottom)\n", st.position));
+    }
+    for m in &st.members {
+        let here = if m.label == pr.label() { "  <- this PR" } else { "" };
+        let title = if m.title.is_empty() { "(title unknown)" } else { &m.title };
+        out.push_str(&format!("{}. {} {title}{here}\n", m.position, m.label));
+    }
+    out
 }
 
 /// The prompt asks for findings on lines the PR changes; notes the ones that aren't, to see
@@ -413,6 +479,27 @@ fn or(a: String, b: String) -> String {
     if a.is_empty() { b } else { a }
 }
 
+/// A list of strings in the answer, without empty ones.
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().filter_map(|n| n.as_str()).map(str::to_string).filter(|n| !n.trim().is_empty()).collect())
+        .unwrap_or_default()
+}
+
+/// The "how it works" steps in the answer, without empty ones.
+fn how_steps(v: &Value) -> Vec<crate::model::HowStep> {
+    let list = v.get("how").and_then(Value::as_array).cloned().unwrap_or_default();
+    list.iter()
+        .map(|st| crate::model::HowStep {
+            text: st.get("text").and_then(Value::as_str).unwrap_or_default().trim().to_string(),
+            file: st.get("file").and_then(Value::as_str).unwrap_or_default().trim().to_string(),
+            line: st.get("line").and_then(Value::as_u64).unwrap_or(0) as usize,
+        })
+        .filter(|st| !st.text.is_empty())
+        .collect()
+}
+
 fn review_from_value(v: &Value, head_sha: &str, session: &str, cost: f64, worktree: &Path) -> Review {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_string();
     let mut items = Vec::new();
@@ -436,14 +523,16 @@ fn review_from_value(v: &Value, head_sha: &str, session: &str, cost: f64, worktr
         // Transcripts of reviews started by older builds use the old names.
         title: or(s("title"), s("ideal_title")),
         description: or(s("description"), s("ideal_description")),
-        author_notes: v
-            .get("author_notes")
-            .and_then(|a| a.as_array())
-            .map(|a| a.iter().filter_map(|n| n.as_str()).map(str::to_string).filter(|n| !n.trim().is_empty()).collect())
-            .unwrap_or_default(),
+        author_notes: strings(v, "author_notes"),
         walkthrough: items,
         agent_summary: s("agent_summary"),
         overall: s("overall"),
+        part: s("part"),
+        how: how_steps(v),
+        touches: strings(v, "touches"),
+        merge: s("merge"),
+        stack_goal: s("stack_goal"),
+        stack_name: s("stack_name"),
         assist_session_id: session.to_string(),
         cost_usd: cost,
         created_at: chrono::Utc::now(),
@@ -622,7 +711,7 @@ pub fn walk_new_commits(
         cwd,
         session: if resumed { Session::Resume(session) } else { Session::New(session) },
         system: None,
-        schema: Some(review_schema()),
+        schema: Some(commits_schema()),
         kind: RunKind::Automatic,
         tools: "Read,Grep,Glob",
         extra_dirs,
@@ -643,6 +732,8 @@ pub fn walk_new_commits(
         walkthrough: r.walkthrough,
         overall: r.overall,
         agent_summary: r.agent_summary,
+        significant: v.get("significant").and_then(Value::as_bool),
+        how_to_look: v.get("how_to_look").and_then(Value::as_str).unwrap_or_default().trim().to_string(),
         assist_session_id: r.assist_session_id,
         cost_usd: r.cost_usd,
         created_at: r.created_at,
@@ -966,6 +1057,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_review_reads_the_overview_fields() {
+        let v = json!({
+            "title": "t", "description": "d", "author_notes": [], "overall": "Merge it.", "agent_summary": "s",
+            "part": "Adds the Chirp service.",
+            "how": [{"text": "Splits the text", "file": "a.rb", "line": 12}, {"text": "No file"}],
+            "touches": ["app/services", "the image"],
+            "merge": "Merge as is.", "stack_goal": "Narration with Chirp.", "stack_name": "Chirp narration",
+            "walkthrough": []
+        });
+        let r = review_from_value(&v, "abc", "sess", 0.0, Path::new("/wt"));
+        assert_eq!(r.part, "Adds the Chirp service.");
+        assert_eq!(r.how.len(), 2);
+        assert_eq!((r.how[0].file.as_str(), r.how[0].line), ("a.rb", 12));
+        assert_eq!((r.how[1].file.as_str(), r.how[1].line), ("", 0), "a step needn't name a file");
+        assert_eq!(r.touches, vec!["app/services".to_string(), "the image".to_string()]);
+        assert_eq!(
+            (r.merge.as_str(), r.stack_goal.as_str(), r.stack_name.as_str()),
+            ("Merge as is.", "Narration with Chirp.", "Chirp narration")
+        );
+        assert_eq!(r.lede(), "Adds the Chirp service.");
+    }
+
+    #[test]
+    fn the_prompt_lists_the_stack_bottom_up_and_marks_this_pr() {
+        use crate::model::{StackMember, StackPos};
+        let alone = crate::actions::tests::info(5);
+        assert_eq!(stack_text(&alone), "This PR is not part of a stack.");
+
+        let members = (1..=3)
+            .map(|p| StackMember { label: format!("#{}", 10 + p), title: format!("Part {p}"), position: p })
+            .collect();
+        let stacked = PrInfo {
+            stack: Some(StackPos {
+                id: "s".into(),
+                position: 2,
+                size: 3,
+                members,
+                base: Some("main".into()),
+                ..Default::default()
+            }),
+            ..crate::actions::tests::info(12)
+        };
+        let text = stack_text(&stacked);
+        assert!(text.contains("stack of 3 open PRs that lands in main"), "{text}");
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(lines, vec!["1. #11 Part 1", "2. #12 Part 2  <- this PR", "3. #13 Part 3"]);
+    }
+
+    #[test]
     fn a_joint_answer_goes_to_each_pr_by_its_label() {
         let member = |n: u64| JointMember {
             info: PrInfo { number: Some(n), head_sha: format!("{n}{n}"), ..crate::actions::tests::reviewed().info },
@@ -1049,6 +1189,7 @@ mod tests {
             cost_usd: 0.,
             created_at: chrono::Utc::now(),
             worktree: None,
+            ..Default::default()
         });
         let b = briefing(&cfg, &rec);
         assert!(b.starts_with(&plain.trim_end()[..plain.trim_end().len() - 1]), "the review's briefing comes first");
