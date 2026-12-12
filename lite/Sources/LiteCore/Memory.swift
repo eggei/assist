@@ -1,0 +1,56 @@
+import Foundation
+
+/// What you have already seen. Only this Mac knows it, so it is saved.
+public struct Memory: Codable, Sendable {
+    public struct Request: Codable, Hashable, Sendable {
+        /// Your latest review when the request was first seen. A newer one means a new request.
+        public var after: Date?
+        public var since: Date
+        public var opened: Bool
+    }
+
+    /// When assist lite first looked. What was waiting by then gets no dot.
+    public var startedAt: Date?
+    /// Comments and mentions up to this time are acknowledged.
+    public var acknowledged: [Key: Date] = [:]
+    public var requests: [Key: Request] = [:]
+    /// New things the notch has glowed for.
+    public var announced: Set<String> = []
+
+    public init() {}
+
+    /// Comments older than this at the first launch are left alone: an old thread is not news.
+    static let lookBack: TimeInterval = 7 * 24 * 3600
+
+    /// Takes in a refresh: remembers new review requests and forgets finished ones.
+    public mutating func take(_ snapshot: Snapshot, now: Date) {
+        let first = startedAt == nil
+        if first { startedAt = now }
+        requests = requests.filter { snapshot.requested.contains($0.key) }
+        for key in snapshot.requested {
+            let after = snapshot.details[key]?.myReviews.map(\.at).max()
+            if let known = requests[key], known.after == after { continue }
+            let since = first ? snapshot.subjects[key]?.updatedAt ?? now : now
+            requests[key] = Request(after: after, since: since, opened: first)
+        }
+        let keys = snapshot.keys
+        acknowledged = acknowledged.filter { keys.contains($0.key) }
+    }
+
+    /// You opened the item, or read it on GitHub at `time`.
+    public mutating func acknowledge(_ key: Key, upTo time: Date) {
+        acknowledged[key] = max(acknowledged[key] ?? .distantPast, time)
+    }
+
+    public mutating func openRequest(_ key: Key) {
+        requests[key]?.opened = true
+    }
+
+    /// True when the board shows something new that the notch has not glowed for yet.
+    public mutating func announce(_ board: Board) -> Bool {
+        let now = Set(board.waiting.filter(\.isNew).map(\.signature))
+        let fresh = !now.isSubset(of: announced)
+        announced = now
+        return fresh
+    }
+}
