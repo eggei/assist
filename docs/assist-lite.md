@@ -134,6 +134,8 @@ Swift 6, SwiftUI in AppKit windows: `NSStatusItem` for the icon, a borderless `N
 
 The glow is worked out point by point in a small bitmap, 20 times a second. Blurring shapes with SwiftUI looked the same and took twice the work.
 
+The open list casts a large, soft shadow, strongest below it. It is a window of its own behind the list, under the menu bar, and clicks go through it.
+
 `assist-lite --pictures folder` draws every state with made-up PRs into PNG files, to check a change to the looks. `ASSIST_LITE_HOME` moves the saved list, to try the app without touching yours.
 
 ## With assist
