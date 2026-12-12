@@ -194,7 +194,7 @@ pub fn finish_remote(rec: &mut PrRecord, id: &str, result: Result<(), String>) {
 }
 
 /// What GitHub will say once your review (`review`) or plain comment (None) is in, shown
-/// right away so the list and the notch move before the status check that follows confirms
+/// right away so the list moves before the status check that follows confirms
 /// it. A review answers the request for it, and someone else's PR you reviewed is followed
 /// from then on; a plain comment only counts as your latest word on a PR you already reviewed.
 pub fn spoke(rec: &mut PrRecord, review: Option<MyReview>, now: DateTime<Utc>) {
@@ -440,7 +440,7 @@ pub(crate) mod tests {
         assert_eq!(rec.info.my_review, Some(MyReview::Approved));
         assert!(!rec.info.review_requested && rec.kept);
         assert_eq!(rec.info.reviewed.as_ref().and_then(|r| r.mine_at), Some(now));
-        assert!(rec.is_quiet_reviewed(), "it leaves the PRs waiting for you, and the notch's count");
+        assert!(rec.is_quiet_reviewed(), "it leaves the PRs waiting for you");
 
         // A comment-only review after it doesn't take the approval back.
         spoke(&mut rec, Some(MyReview::Commented), now);

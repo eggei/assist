@@ -138,6 +138,7 @@ The glow is worked out point by point in a small bitmap, 20 times a second. Blur
 
 - Two apps in one repository: `lite/` is a Swift package, assist stays in Rust. Neither needs the other to build, install or run.
 - assist lite opens at login: it is most useful while assist is closed.
+- The count at the notch is assist lite's alone; assist shows nothing there.
 - Later: an `assist://` link, so a row can offer "Open in assist".
 
 ## Decided by default, easy to change

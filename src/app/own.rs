@@ -192,7 +192,7 @@ impl Workspace {
                         if this.rec_mut(&key).is_some_and(|r| r.mark_seen()) {
                             this.save(&key);
                         }
-                        // Out of the list and the notch now; asking GitHub confirms the merge
+                        // Out of the list now; asking GitHub confirms the merge
                         // and deletes what assist kept for it.
                         if let Some(r) = this.rec_mut(&key) {
                             r.closed = true;
