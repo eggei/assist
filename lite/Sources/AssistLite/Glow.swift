@@ -1,7 +1,7 @@
 import AppKit
 
-/// Soft light that rises from the edge of the notch in a few long, low waves. Each one drifts,
-/// swells and changes strength at its own pace, and it never repeats.
+/// Soft light along the whole edge of the notch, thickest in the middle. The swell stays where it
+/// is: only its outline ripples, and the shades slide through it.
 ///
 /// The light is worked out point by point in a small bitmap. That looks the same as blurred shapes
 /// and takes a fraction of the work, which matters because it can run until you come back.
@@ -46,48 +46,57 @@ final class GlowView: NSView {
     }
 }
 
-/// One wave at one moment.
-struct Wave {
-    static let count = 6
-    /// Its middle, along the edge.
-    var at: Double
-    var long: Double
-    var high: Double
-    var strength: Double
-
-    init(_ i: Int, along length: Double, at t: Double) {
-        let turn = Double(i) * 1.7 + 1
-        let size = 0.5 + 0.5 * Wave.drift(t * 1.2, turn + 11), strong = 0.5 + 0.5 * Wave.drift(t * 1.5, turn + 23)
-        at = length * ((Double(i) + 0.5) / Double(Wave.count) + 0.22 * Wave.drift(t, turn))
-        long = 21 + 8 * Wave.drift(t * 0.8, turn + 5)
-        high = 4 + 15 * size
-        strength = 0.12 + 0.88 * strong * strong * (3 - 2 * strong)
-    }
-
-    /// Slow, uneven change between -1 and 1. Every seed gives a different course.
-    private static func drift(_ t: Double, _ seed: Double) -> Double {
-        0.5 * sin(0.37 * t + seed * 2.4) + 0.3 * sin(0.61 * t + seed * 5.1 + 1.3 * sin(0.19 * t + seed)) + 0.2 * sin(1.03 * t + seed * 3.7)
-    }
-}
-
 /// The light around a black shape whose top edge is the edge of the screen. One pixel per point.
 struct Light {
     private struct Spot {
         var pixel: Int
-        /// How far along the left side, the bottom and the right side, and how far out from there.
-        var along: Double
+        /// The column of the shape it is in, and the point of the edge next to it.
+        var x: Int
+        var along: Int
+        /// How far out from the edge.
         var out: Double
     }
 
     let width: Int, height: Int
     private let length: Double
+    /// The width of the black shape.
+    private let across: Int
     private let spots: [Spot]
-    /// Deep orange, the ball's orange, light orange.
-    private static let shades: [SIMD3<Double>] = [0xd24e12, 0xee7a36, 0xffb067].map { hex in
-        SIMD3(Double(hex >> 16 & 255), Double(hex >> 8 & 255), Double(hex & 255)) / 255
+    private struct Layer {
+        /// How much of the light's height it fills.
+        var reach: Double
+        var blur: Double
+        /// The shades and strengths it moves between.
+        var from, to: SIMD3<Double>
+        var low, high: Double
+
+        init(reach: Double, blur: Double, from: Int, to: Int, low: Double, high: Double) {
+            func color(_ hex: Int) -> SIMD3<Double> { SIMD3(Double(hex >> 16 & 255), Double(hex >> 8 & 255), Double(hex & 255)) / 255 }
+            (self.reach, self.blur, self.from, self.to, self.low, self.high) = (reach, blur, color(from), color(to), low, high)
+        }
     }
-    /// A wave is three shapes of falling height, so it fades out toward its tip.
-    private static let layers: [(reach: Double, blur: Double, opacity: Double)] = [(1, 3.4, 0.26), (0.66, 2.2, 0.34), (0.34, 1.1, 0.5)]
+
+    /// From the outside in: deep orange to nearly white.
+    private static let layers = [
+        Layer(reach: 1, blur: 3, from: 0xd64e12, to: 0xf07e3a, low: 0.6, high: 0.76),
+        Layer(reach: 0.7, blur: 1.8, from: 0xe05c1e, to: 0xffa054, low: 0.6, high: 0.9),
+        Layer(reach: 0.42, blur: 1.2, from: 0xf4863e, to: 0xffce98, low: 0.55, high: 0.95),
+        Layer(reach: 0.17, blur: 0.7, from: 0xffd6aa, to: 0xfff7ee, low: 0.08, high: 0.85),
+    ]
+
+    /// How thick the light is at a point of the edge: 2 at the ends, 10 in the middle. It never changes.
+    private static func swell(_ s: Double, of length: Double) -> Double { 2 + 8 * pow(sin(.pi * min(max(s / length, 0), 1)), 2.4) }
+
+    /// Small, uneven ripples that run along the outline, between -1 and 1.
+    private static func ripple(_ s: Double, _ t: Double, _ k: Double) -> Double {
+        0.46 * sin(s / 11 - 0.95 * t + k) + 0.32 * sin(s / 7.3 + 0.7 * t + 2.1 * k + 1.2 * sin(0.23 * t)) + 0.22 * sin(s / 17 - 0.5 * t + 4 * k)
+    }
+
+    /// Which shade sits where, between 0 and 1. It slides along the edge at its own pace.
+    private static func shade(_ x: Double, _ t: Double, _ k: Double) -> Double {
+        let v = 0.5 + 0.5 * (0.6 * sin(x / 27 - 0.62 * t + k) + 0.4 * sin(x / 15 + 0.41 * t + 2.3 * k))
+        return v * v * (3 - 2 * v)
+    }
 
     init(_ shape: CGSize, radius r: Double = 10) {
         let m = Double(GlowView.margin), w = shape.width, h = shape.height
@@ -110,35 +119,41 @@ struct Light {
                 }
                 if !isLeft { along = all - along }
                 // The shape covers what is further in.
-                if out > -4, out < 30 { spots.append(Spot(pixel: row * width + column, along: along, out: out)) }
+                if out > -4, out < 22 { spots.append(Spot(pixel: row * width + column, x: min(max(Int(x), 0), Int(w)), along: Int(min(max(along, 0), all) * 2), out: out)) }
             }
         }
-        (self.width, self.height, length, self.spots) = (width, height, all, spots)
+        (self.width, self.height, length, across, self.spots) = (width, height, all, Int(w), spots)
     }
 
     func image(at t: Double) -> CGImage? {
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let waves = (0..<Wave.count).map { Wave($0, along: length, at: t) }
-        // The highest point any light reaches now, with its blur.
-        let reach = waves.map(\.high).max()! + 10
-        for spot in spots where spot.out < reach {
-            // A faint line that is always there, so the edge never goes dark between waves.
-            var alpha = 0.3 * Light.soft(1.2 - abs(spot.out))
-            var color = Light.shades[1] * alpha
-            for (i, wave) in waves.enumerated() {
-                let x = (spot.along - wave.at) / wave.long
-                // Beyond its ends, or above it.
-                guard abs(x) < 2.6, spot.out < wave.high + 10 else { continue }
-                let bump = exp(-x * x)
-                for layer in Light.layers {
-                    let top = (wave.high * layer.reach * bump - spot.out) / layer.blur
-                    guard top > -3 else { continue }
-                    // Between the top of the wave and 3 points inside the edge.
-                    let a = layer.opacity * wave.strength * (Light.soft(top) - Light.soft(-(spot.out + 3 * bump) / layer.blur))
-                    color = color * (1 - a) + Light.shades[i % 3] * a
-                    alpha = alpha * (1 - a) + a
-                }
+        // The outline and the shades change along the edge only, so work them out once for each point of it.
+        let lines = Light.layers.enumerated().map { k, layer in
+            (0...Int(length * 2)).map { i in
+                let s = Double(i) / 2, thick = Light.swell(s, of: length)
+                return layer.reach * thick + (0.35 + 0.06 * thick) * (1 - 0.22 * Double(k)) * Light.ripple(s, t, Double(k) * 0.5)
             }
+        }
+        let colors = Light.layers.enumerated().map { k, layer in
+            (0...across).map { x -> (color: SIMD3<Double>, opacity: Double) in
+                let e = Light.shade(Double(x), t, Double(k) * 0.9)
+                // The nearly white one fades toward the ends.
+                let middle = k == Light.layers.count - 1 ? 0.35 + 0.65 * sin(.pi * Double(x) / Double(across)) : 1
+                return (layer.from + (layer.to - layer.from) * e, (layer.low + (layer.high - layer.low) * e) * middle)
+            }
+        }
+        for spot in spots {
+            var color = SIMD3<Double>.zero, alpha = 0.0
+            for (k, layer) in Light.layers.enumerated() {
+                let top = (lines[k][spot.along] - spot.out) / layer.blur
+                guard top > -3 else { continue }
+                let shade = colors[k][spot.x]
+                // Between the outline and 4 points inside the edge.
+                let a = shade.opacity * (Light.soft(top) - Light.soft(-(spot.out + 4) / layer.blur))
+                color = color * (1 - a) + shade.color * a
+                alpha = alpha * (1 - a) + a
+            }
+            guard alpha > 0 else { continue }
             let at = spot.pixel * 4
             for c in 0..<3 { pixels[at + c] = UInt8(color[c] * 255) }
             pixels[at + 3] = UInt8(alpha * 255)

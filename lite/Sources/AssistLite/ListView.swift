@@ -262,8 +262,14 @@ private struct RowView: View {
             HStack(spacing: 10) {
                 Avatar(login: row.subject.author.login, url: row.subject.author.avatar).frame(maxHeight: .infinity, alignment: .top)
                 VStack(alignment: .leading, spacing: 2) {
+                    if let reason = row.reason {
+                        HStack(spacing: 5) {
+                            Icon(kind: reason.mark, size: 13, weight: 2.4)
+                            Text(reason.text)
+                        }
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.news).frame(height: 16)
+                    }
                     Text(row.subject.title).fontWeight(.medium).frame(height: 17)
-                    if let reason = row.reason { Text(reason.text).font(.system(size: 12, weight: .semibold)).frame(height: 16) }
                     HStack(spacing: 4) {
                         Text(verbatim: "\(row.subject.author.login) · #\(row.id.number)").layoutPriority(1)
                         if row.stack != nil, !isGrouped {
@@ -283,6 +289,16 @@ private struct RowView: View {
         }
         .buttonStyle(.plain).help(row.subject.key.description)
         .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
+    }
+}
+
+extension Reason {
+    fileprivate var mark: Mark.Kind {
+        switch self {
+        case .reReview: .again
+        case .comment: .comment
+        case .mention: .mention
+        }
     }
 }
 
