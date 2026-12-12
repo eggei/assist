@@ -13,7 +13,7 @@ A menu bar and notch app that shows which pull requests are waiting on you. This
 | Reviewed (collapsed) | You reviewed it and it is still open | It is merged or closed, or it needs you again |
 
 - Two sections and Reviewed. The count is both sections together. A PR counts once.
-- A row in "Needs your attention" says why, in these words: "Dana mentioned you in a comment", "Re-review request", "New comment".
+- A row in "Needs your attention" says why in its first line, above the title, in orange with a small icon: "Dana mentioned you in a comment", "Re-review request", "New comment".
 - Under the title: author, PR number, and a stack mark if it is in a stack. No repository, no time, no "2 of 3".
 - **A commit never notifies.** It does not change the count, glow, or bring a PR back.
 - Your own comments and comments from bots do not count.

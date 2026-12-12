@@ -1,16 +1,18 @@
 import SwiftUI
 
 struct Theme {
-    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note: Color
+    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note, news: Color
 
     static let light = Theme(
         ink: Color(hex: 0x1d1d1f), muted: Color(hex: 0x5e5e66), line: Color(hex: 0xe2e2e6), background: Color(hex: 0xf7f7f8), selected: Color(hex: 0xe3e3e8),
         key: .white, keyLine: Color(hex: 0xcfcfd5), good: Color(hex: 0x1e7a3c), bad: Color(hex: 0xb3261e), rail: Color(hex: 0xc9c9cf), dash: Color(hex: 0xb4b4bc),
-        on: Color(hex: 0x2f9e54), off: Color(hex: 0x8e8e94), bone: Color(hex: 0xe4e4e8), ring: .black.opacity(0.12), button: .white, note: Color(hex: 0xececf0))
+        on: Color(hex: 0x2f9e54), off: Color(hex: 0x8e8e94), bone: Color(hex: 0xe4e4e8), ring: .black.opacity(0.12), button: .white, note: Color(hex: 0xececf0),
+        news: Color(hex: 0x8f3806))
     static let dark = Theme(
         ink: Color(hex: 0xededef), muted: Color(hex: 0xa3a3ab), line: Color(hex: 0x333338), background: Color(hex: 0x1f1f22), selected: Color(hex: 0x38383f),
         key: Color(hex: 0x2c2c31), keyLine: Color(hex: 0x4a4a52), good: Color(hex: 0x5fb87a), bad: Color(hex: 0xec7c74), rail: Color(hex: 0x4a4a52), dash: Color(hex: 0x6a6a73),
-        on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e))
+        on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e),
+        news: Color(hex: 0xffb48a))
 
     static let orange = Color(nsColor: Hoop.ball)
     static let red = Color(hex: 0xc4302b)
@@ -102,7 +104,7 @@ struct SwitchStyle: ToggleStyle {
 
 /// The line icons of the design, on a 24-unit grid.
 struct Mark: Shape {
-    enum Kind { case settings, refresh, stack, back, caret }
+    enum Kind { case settings, refresh, stack, back, caret, again, mention, comment }
     var kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -120,6 +122,17 @@ struct Mark: Shape {
             line((12, 3), (3, 8), (12, 13), (21, 8), (12, 3)); line((3, 13), (12, 18), (21, 13))
         case .back: line((15, 5), (8, 12), (15, 19))
         case .caret: line((8, 4), (18, 12), (8, 20))
+        case .again:
+            p.addArc(center: CGPoint(x: 12, y: 12), radius: 8, startAngle: .degrees(-4), endAngle: .degrees(45), clockwise: true)
+            line((20, 5), (20, 11.5), (13.5, 11.5))
+        case .mention:
+            p.move(to: CGPoint(x: 16, y: 8))
+            p.addArc(center: CGPoint(x: 19, y: 13), radius: 3, startAngle: .degrees(180), endAngle: .zero, clockwise: true)
+            p.addArc(center: CGPoint(x: 12, y: 12), radius: 10, startAngle: .zero, endAngle: .degrees(53), clockwise: true)
+            p.addEllipse(in: CGRect(x: 8, y: 8, width: 8, height: 8))
+        case .comment:
+            line((5, 5.5), (19, 5.5), (19, 15.5), (11.5, 15.5), (8, 19), (8, 15.5), (5, 15.5))
+            p.closeSubpath()
         }
         return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
     }
@@ -128,9 +141,10 @@ struct Mark: Shape {
 struct Icon: View {
     var kind: Mark.Kind
     var size: CGFloat
+    var weight: CGFloat = 2
 
     var body: some View {
-        Mark(kind: kind).stroke(style: StrokeStyle(lineWidth: 2 * size / 24, lineCap: .round, lineJoin: .round))
+        Mark(kind: kind).stroke(style: StrokeStyle(lineWidth: weight * size / 24, lineCap: .round, lineJoin: .round))
             .frame(width: size, height: size).accessibilityHidden(true)
     }
 }
