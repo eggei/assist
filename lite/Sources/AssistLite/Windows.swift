@@ -135,6 +135,12 @@ final class Windows: NSObject, NSWindowDelegate {
                 guard let self, event.window === panel else { return event }
                 return model.press(event) ? nil : event
             },
+            NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                guard let self, event.window === panel else { return event }
+                let holds = event.modifierFlags.intersection(Shortcut.modifiers) == .command
+                if model.holdsCommand != holds { model.holdsCommand = holds }
+                return event
+            },
         ].compactMap { $0 }
         findNotch()
         watch()

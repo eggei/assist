@@ -39,8 +39,9 @@ import Testing
             review(1, "Me", "APPROVED", "", "2026-12-01T10:00:00Z"), review(2, "me", "PENDING", "", nil),
             review(3, "dana", "COMMENTED", "", "2026-12-01T10:00:00Z"), review(4, "dana", "COMMENTED", "hi @me", "2026-12-01T10:00:00Z"),
         ].joined(separator: ",") + "]"
-        let (mine, notes) = try GitHubJSON.reviews(Data(json.utf8), me: "me")
+        let (mine, others, notes) = try GitHubJSON.reviews(Data(json.utf8), me: "me")
         #expect(mine.map(\.verdict) == [.approved])
+        #expect(others.map(\.id) == ["r3", "r4"])
         #expect(notes.map(\.id) == ["r4"], "a review without text only carries line comments, which are read on their own")
         #expect(notes[0].mentionsMe)
     }

@@ -37,4 +37,6 @@ public enum Pace {
     /// How often a repo's open PRs are read to find stacks, and GitHub's inbox for what you read.
     public static let pulls: TimeInterval = 300
     public static let inbox: TimeInterval = 60
+    /// How often a quiet PR of yours is asked about its checks and conflicts: they do not count as an update of the PR.
+    public static let states: TimeInterval = 105
 }

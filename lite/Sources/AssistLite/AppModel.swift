@@ -8,6 +8,7 @@ import ServiceManagement
 @MainActor @Observable
 final class AppModel {
     enum Page { case list, settings }
+    enum Tab { case reviews, mine }
     enum Recording: Equatable { case off, waiting, refused(String) }
 
     private(set) var board = Board()
@@ -19,7 +20,10 @@ final class AppModel {
     private(set) var isGlowing = false
     private(set) var isOpen = false
     var page = Page.list
+    private(set) var tab = Tab.reviews
     var selected: Key?
+    /// The keys of Refresh and Settings show while ⌘ is held.
+    var holdsCommand = false
     var showsReviewed = false
     /// Set when the arrow keys move the selection, so the list can scroll to it.
     private(set) var reveal: Key?
@@ -41,6 +45,10 @@ final class AppModel {
     @ObservationIgnored private var wroteAt = Date.distantPast
     /// After Tab, Space and Enter belong to the focused button.
     @ObservationIgnored private var isTabbing = false
+    /// What was selected on the other tab.
+    @ObservationIgnored private var other: Key?
+    /// The tabs with something new since the list was last open.
+    @ObservationIgnored private var fresh: Set<Tab> = []
     @ObservationIgnored private let network = NWPathMonitor()
     /// Registers the shortcut, or nothing while new keys are recorded.
     @ObservationIgnored var useShortcut: (Shortcut?) -> Bool = { _ in true }
@@ -66,11 +74,20 @@ final class AppModel {
     var isStale: Bool { trouble != nil && !isSignedOut }
     var usesNotch: Bool { atNotch && hasNotch }
     /// Rows in the order the arrow keys walk them.
-    var walk: [Row] { isSignedOut ? [] : board.waiting + (showsReviewed ? board.reviewed : []) }
+    var walk: [Row] { isSignedOut ? [] : walk(tab) }
+    private func walk(_ tab: Tab) -> [Row] {
+        switch tab {
+        case .reviews: board.waiting + (showsReviewed ? board.reviewed : [])
+        case .mine: board.news + board.mine.flatMap(\.rows)
+        }
+    }
     var summary: String {
         if trouble == .noCLI { return "assist lite: GitHub CLI is missing" }
         if isSignedOut { return "assist lite: GitHub CLI is signed out" }
-        return board.count == 0 ? "Nothing waiting on you" : "\(board.count) waiting on you"
+        let parts = [
+            board.waiting.isEmpty ? nil : "\(board.waiting.count) waiting on you", board.news.isEmpty ? nil : "\(board.news.count) of your PRs with news",
+        ].compactMap { $0 }
+        return parts.isEmpty ? "Nothing waiting on you" : parts.joined(separator: ", ")
     }
 
     // MARK: Checking
@@ -163,9 +180,13 @@ final class AppModel {
             let follower = at.flatMap { i in before.dropFirst(i + 1).first { row in after.contains { $0.id == row.id } } }
             selected = (follower ?? at.flatMap { after.isEmpty ? nil : after[min($0, after.count - 1)] } ?? after.first)?.id
         }
-        if saved.memory.announce(board) { glow() }
-        if !board.waiting.contains(where: \.isNew) { isGlowing = false }
-        if old.waiting.map(\.signature) != board.waiting.map(\.signature) || old.reviewed.map(\.id) != board.reviewed.map(\.id) { write() }
+        let new = saved.memory.announce(board)
+        if !new.isEmpty {
+            if !isOpen { fresh.formUnion(new.map { saved.snapshot.mine.contains($0.id) ? .mine : .reviews }) }
+            glow()
+        }
+        if board.news.isEmpty, !board.waiting.contains(where: \.isNew) { isGlowing = false }
+        if old.waiting.map(\.signature) != board.waiting.map(\.signature) || old.news.map(\.signature) != board.news.map(\.signature) || old.reviewed.map(\.id) != board.reviewed.map(\.id) { write() }
     }
 
     func write() {
@@ -191,7 +212,12 @@ final class AppModel {
         guard !isOpen else { return }
         page = .list
         showsReviewed = false
+        holdsCommand = false
+        // Where the news is. With news on both, or none, Reviews comes first.
+        tab = fresh == [.mine] || (fresh.isEmpty && board.waiting.isEmpty && !board.news.isEmpty) ? .mine : .reviews
+        fresh = []
         selected = walk.first?.id
+        other = nil
         isTabbing = false
         readLoginItem()
         isOpen = true
@@ -212,6 +238,15 @@ final class AppModel {
         saved.memory.open(row, in: saved.snapshot)
         show()
         write()
+    }
+
+    /// Goes to a tab, where what you had selected still is.
+    func show(_ new: Tab) {
+        page = .list
+        guard new != tab else { return }
+        (tab, selected, other) = (new, other, selected)
+        if !walk.contains(where: { $0.id == selected }) { selected = walk.first?.id }
+        reveal = selected
     }
 
     func toggleReviewed() {
@@ -242,6 +277,8 @@ final class AppModel {
             switch letter {
             case ",": page = page == .list ? .settings : .list
             case "r" where page == .list: refresh()
+            case "1" where !isSignedOut && !isFirstCheck: show(.reviews)
+            case "2" where !isSignedOut && !isFirstCheck: show(.mine)
             case "w": close()
             default: return false
             }
@@ -262,7 +299,7 @@ final class AppModel {
         case (126, _), (_, "k"): isTabbing = false; move(-1)
         case (36, _) where !isTabbing, (76, _) where !isTabbing:
             if let row = walk.first(where: { $0.id == selected }) { open(row) }
-        case (49, _) where !isTabbing: if !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
+        case (49, _) where !isTabbing: if tab == .reviews, !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
         default: return false
         }
         return true

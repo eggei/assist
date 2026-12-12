@@ -9,6 +9,12 @@ public struct Memory: Codable, Sendable {
         public var opened: Bool
     }
 
+    /// Failed checks or conflicts on a PR of yours.
+    public struct Problem: Codable, Hashable, Sendable {
+        public var since: Date
+        public var seen: Bool
+    }
+
     /// When assist lite first looked. What was waiting by then gets no dot.
     public var startedAt: Date?
     /// Comments and mentions up to this time are acknowledged.
@@ -16,8 +22,23 @@ public struct Memory: Codable, Sendable {
     public var requests: [Key: Request] = [:]
     /// New things the notch has glowed for.
     public var announced: Set<String> = []
+    /// When assist lite first looked at your own PRs. What happened on them before is no news.
+    public var mineSince: Date?
+    /// What is wrong with your own PRs now, by `PullState.problems`.
+    public var problems: [Key: [String: Problem]] = [:]
 
     public init() {}
+
+    public init(from decoder: any Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        startedAt = try saved.decodeIfPresent(Date.self, forKey: .startedAt)
+        acknowledged = try saved.decode([Key: Date].self, forKey: .acknowledged)
+        requests = try saved.decode([Key: Request].self, forKey: .requests)
+        announced = try saved.decode(Set<String>.self, forKey: .announced)
+        // Missing in a list saved before your own PRs were on it.
+        mineSince = try saved.decodeIfPresent(Date.self, forKey: .mineSince)
+        problems = try saved.decodeIfPresent([Key: [String: Problem]].self, forKey: .problems) ?? [:]
+    }
 
     /// Comments older than this at the first launch are left alone: an old thread is not news.
     static let lookBack: TimeInterval = 7 * 24 * 3600
@@ -33,6 +54,15 @@ public struct Memory: Codable, Sendable {
             let since = first ? snapshot.subjects[key]?.updatedAt ?? now : now
             requests[key] = Request(after: after, since: since, opened: first)
         }
+        let firstMine = mineSince == nil
+        if firstMine { mineSince = now }
+        let known = problems
+        problems = [:]
+        for key in snapshot.mine {
+            for id in snapshot.states[key]?.problems ?? [] {
+                problems[key, default: [:]][id] = known[key]?[id] ?? Problem(since: now, seen: firstMine)
+            }
+        }
         let keys = snapshot.keys
         acknowledged = acknowledged.filter { keys.contains($0.key) }
     }
@@ -44,21 +74,27 @@ public struct Memory: Codable, Sendable {
 
     /// You opened a row. That answers every comment so far, and a review request loses its dot.
     public mutating func open(_ row: Row, in snapshot: Snapshot) {
+        if snapshot.mine.contains(row.id) {
+            let details = snapshot.details[row.id]
+            acknowledge(row.id, upTo: ((details?.notes.map(\.at) ?? []) + (details?.reviews.map(\.at) ?? [])).max() ?? .distantPast)
+            for id in (problems[row.id] ?? [:]).keys { problems[row.id]?[id]?.seen = true }
+            return
+        }
         requests[row.id]?.opened = true
         switch row.reason {
         case .comment, .mention: acknowledge(row.id, upTo: snapshot.details[row.id]?.notes.map(\.at).max() ?? row.at)
-        case .reReview, nil: break
+        default: break
         }
     }
 
     /// Nothing older than this is ever listed as a comment or mention.
     public func floor(now: Date) -> Date { (startedAt ?? now).addingTimeInterval(-Memory.lookBack) }
 
-    /// True when the board shows something new that the notch has not glowed for yet.
-    public mutating func announce(_ board: Board) -> Bool {
-        let now = Set(board.waiting.filter(\.isNew).map(\.signature))
-        let fresh = !now.isSubset(of: announced)
-        announced = now
+    /// What is new on the board and the notch has not glowed for yet.
+    public mutating func announce(_ board: Board) -> [Row] {
+        let new = board.waiting.filter(\.isNew) + board.news
+        let fresh = new.filter { !announced.contains($0.signature) }
+        announced = Set(new.map(\.signature))
         return fresh
     }
 }

@@ -24,7 +24,7 @@ struct SettingsPage: View {
             }
             .disabled(!model.hasNotch).padding(.horizontal, 16).padding(.vertical, 9)
             Toggle(isOn: $model.glows) {
-                name("Glow when something new arrives", model.usesNotch ? "For reviews, comments and mentions. Never for commits." : "Needs the count at the notch.")
+                name("Glow when something new arrives", model.usesNotch ? "For reviews, comments, mentions and failed checks. Never for commits." : "Needs the count at the notch.")
             }
             .disabled(!model.usesNotch).padding(.horizontal, 16).padding(.vertical, 9)
         }
@@ -34,6 +34,7 @@ struct SettingsPage: View {
                 GridRow { pair("Move", "↑", "↓", "J", "K"); pair("Refresh", "⌘ R") }
                 GridRow { pair("Open on GitHub", "↵"); pair("Settings", "⌘ ,") }
                 GridRow { pair("Show reviewed", "Space"); pair("Close", "esc") }
+                GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
         }

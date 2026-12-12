@@ -51,7 +51,7 @@ private struct World {
 
     mutating func glows(_ minutes: Double = 0) -> Bool {
         let board = refresh(minutes)
-        return memory.announce(board)
+        return !memory.announce(board).isEmpty
     }
 
     var board: Board { Board(snapshot, memory: memory, me: "Me") }
@@ -236,8 +236,8 @@ private struct World {
         let board = world.refresh()
         #expect(board.count == 2)
         #expect(board.waiting.allSatisfy { !$0.isNew })
-        let glows = world.memory.announce(board)
-        #expect(!glows)
+        let fresh = world.memory.announce(board)
+        #expect(fresh.isEmpty)
     }
 
     @Test func theFirstLaunchLeavesOldThreadsAlone() {

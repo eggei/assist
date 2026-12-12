@@ -89,11 +89,23 @@ public struct Details: Codable, Sendable {
     public var readFor: Date
     public var notes: [Note]
     public var myReviews: [MyReview]
+    /// Other people's reviews. Only your own PRs need them.
+    public var reviews: [Review]
 
-    public init(readFor: Date, notes: [Note] = [], myReviews: [MyReview] = []) {
+    public init(readFor: Date, notes: [Note] = [], myReviews: [MyReview] = [], reviews: [Review] = []) {
         self.readFor = readFor
         self.notes = notes
         self.myReviews = myReviews
+        self.reviews = reviews
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        readFor = try saved.decode(Date.self, forKey: .readFor)
+        notes = try saved.decode([Note].self, forKey: .notes)
+        myReviews = try saved.decode([MyReview].self, forKey: .myReviews)
+        // Missing in an older saved list.
+        reviews = try saved.decodeIfPresent([Review].self, forKey: .reviews) ?? []
     }
 }
 
@@ -116,20 +128,38 @@ public struct Snapshot: Codable, Sendable {
     public var requested: Set<Key>
     public var reviewed: Set<Key>
     public var mentioned: Set<Key>
+    /// Your own open PRs.
+    public var mine: Set<Key>
     public var subjects: [Key: Subject]
     public var details: [Key: Details]
+    public var states: [Key: PullState]
     public var pulls: [String: [PullRef]]
 
     public init(
-        requested: Set<Key> = [], reviewed: Set<Key> = [], mentioned: Set<Key> = [],
-        subjects: [Key: Subject] = [:], details: [Key: Details] = [:], pulls: [String: [PullRef]] = [:]
+        requested: Set<Key> = [], reviewed: Set<Key> = [], mentioned: Set<Key> = [], mine: Set<Key> = [],
+        subjects: [Key: Subject] = [:], details: [Key: Details] = [:], states: [Key: PullState] = [:], pulls: [String: [PullRef]] = [:]
     ) {
         self.requested = requested
         self.reviewed = reviewed
         self.mentioned = mentioned
+        self.mine = mine
         self.subjects = subjects
         self.details = details
+        self.states = states
         self.pulls = pulls
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        requested = try saved.decode(Set<Key>.self, forKey: .requested)
+        reviewed = try saved.decode(Set<Key>.self, forKey: .reviewed)
+        mentioned = try saved.decode(Set<Key>.self, forKey: .mentioned)
+        subjects = try saved.decode([Key: Subject].self, forKey: .subjects)
+        details = try saved.decode([Key: Details].self, forKey: .details)
+        pulls = try saved.decode([String: [PullRef]].self, forKey: .pulls)
+        // Missing in a list saved before your own PRs were on it.
+        mine = try saved.decodeIfPresent(Set<Key>.self, forKey: .mine) ?? []
+        states = try saved.decodeIfPresent([Key: PullState].self, forKey: .states) ?? [:]
     }
 
     /// Whether a review of yours is asked for. For a moment after you review, one search can still
@@ -140,15 +170,15 @@ public struct Snapshot: Codable, Sendable {
         return subject.updatedAt > last.addingTimeInterval(5)
     }
 
-    public var keys: Set<Key> { requested.union(reviewed).union(mentioned) }
+    public var keys: Set<Key> { requested.union(reviewed).union(mentioned).union(mine) }
 
     /// Items whose comments and reviews must be read (again). A first review request needs none,
     /// and neither does a mention on something that has been quiet since `floor`.
     public func needDetails(since floor: Date) -> [Key] {
-        reviewed.union(mentioned)
+        reviewed.union(mentioned).union(mine)
             .filter { key in
-                guard let subject = subjects[key], details[key]?.readFor != subject.updatedAt else { return false }
-                return reviewed.contains(key) || subject.updatedAt > floor
+                guard let subject = subjects[key], details[key]?.readFor != subject.updatedAt || mine.contains(key) && states[key] == nil else { return false }
+                return reviewed.contains(key) || mine.contains(key) || subject.updatedAt > floor
             }
             .sorted { $0.description < $1.description }
     }
@@ -158,6 +188,7 @@ public struct Snapshot: Codable, Sendable {
         let keys = keys
         subjects = subjects.filter { keys.contains($0.key) }
         details = details.filter { keys.contains($0.key) }
+        states = states.filter { mine.contains($0.key) }
         let repos = Set(keys.map(\.repo))
         pulls = pulls.filter { repos.contains($0.key) }
     }

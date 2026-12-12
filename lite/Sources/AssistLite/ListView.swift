@@ -45,21 +45,20 @@ private struct ListPage: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, maxHeight - 81 - (bannerText == nil ? 0 : 49)))
+            .frame(height: min(contentHeight, maxHeight - 87 - (bannerText == nil ? 0 : 49)))
             .onChange(of: model.reveal) { _, key in if let key { scroll.scrollTo(key) } }
+            .id(model.tab)
         }
         footer
     }
 
-    private var title: String {
-        if model.isSignedOut { return "assist lite" }
-        if model.isFirstCheck { return model.trouble == nil ? "Checking GitHub…" : "assist lite" }
-        return model.summary
-    }
-
     private var header: some View {
         HStack(spacing: 2) {
-            Text(title).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if model.isSignedOut || model.isFirstCheck {
+                Text(model.isFirstCheck && model.trouble == nil ? "Checking GitHub…" : "assist lite").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            } else {
+                TabSwitch(model: model)
+            }
             Spacer(minLength: 8)
             if let at = model.checkedAt, !model.isSignedOut {
                 TimelineView(.periodic(from: .now, by: 1)) { time in
@@ -68,15 +67,19 @@ private struct ListPage: View {
                 .padding(.trailing, 2)
             }
             Button { model.refresh() } label: {
-                HStack(spacing: 5) { Spinner(isOn: model.isChecking); Keys("⌘ R") }.padding(.horizontal, 7).frame(height: 28)
+                ZStack {
+                    Spinner(isOn: model.isChecking).opacity(model.holdsCommand ? 0 : 1)
+                    if model.holdsCommand { Keys("R") }
+                }
+                .frame(width: 28, height: 28)
             }
-            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Refresh").accessibilityLabel("Refresh")
+            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Refresh, ⌘R").accessibilityLabel("Refresh")
             Button { model.page = .settings } label: {
-                HStack(spacing: 5) { Icon(kind: .settings, size: 16); Keys("⌘ ,") }.padding(.horizontal, 7).frame(height: 28)
+                ZStack { if model.holdsCommand { Keys(",") } else { Icon(kind: .settings, size: 16) } }.frame(width: 28, height: 28)
             }
-            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Settings").accessibilityLabel("Settings")
+            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Settings, ⌘,").accessibilityLabel("Settings")
         }
-        .padding(.leading, 16).padding(.trailing, 8).frame(height: 44)
+        .padding(.leading, 16).padding(.trailing, 8).frame(height: 50)
         .overlay(alignment: .bottom) { theme.line.frame(height: 1) }
     }
 
@@ -119,6 +122,16 @@ private struct ListPage: View {
                     commands: ["brew install gh", "gh auth login"], check: model.refresh)
             } else if model.isFirstCheck {
                 Placeholder()
+            } else if model.tab == .mine {
+                if !model.board.news.isEmpty {
+                    section("New on your PRs", model.board.news.count)
+                    ForEach(model.board.news) { RowView(model: model, row: $0, isGrouped: false).id($0.id) }
+                }
+                if !model.board.mine.isEmpty {
+                    section(model.board.news.isEmpty ? "Your open PRs" : "Nothing new", model.board.mine.reduce(0) { $0 + $1.rows.count })
+                    ForEach(model.board.mine) { GroupView(model: model, group: $0) }
+                }
+                if model.walk.isEmpty { empty("Your open PRs show up here, with new reviews and comments on top.") }
             } else {
                 if !model.board.attention.isEmpty {
                     section("Needs your attention", model.board.attention.count)
@@ -128,16 +141,18 @@ private struct ListPage: View {
                     section("Waiting for your review", model.board.review.reduce(0) { $0 + $1.rows.count })
                     ForEach(model.board.review) { GroupView(model: model, group: $0) }
                 }
-                if model.board.count == 0 {
-                    VStack(spacing: 12) {
-                        HoopView(size: 64, ink: theme.ink, net: .full).opacity(0.3)
-                        Text("New review requests, comments and mentions show up here.").lineSpacing(2).foregroundStyle(theme.muted).multilineTextAlignment(.center)
-                    }
-                    .padding(.init(top: 32, leading: 40, bottom: 26, trailing: 40))
-                }
+                if model.board.waiting.isEmpty { empty("New review requests, comments and mentions show up here.") }
                 if !model.board.reviewed.isEmpty { reviewed }
             }
         }
+    }
+
+    private func empty(_ text: String) -> some View {
+        VStack(spacing: 12) {
+            HoopView(size: 64, ink: theme.ink, net: .full).opacity(0.3)
+            Text(text).lineSpacing(2).foregroundStyle(theme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.init(top: 32, leading: 40, bottom: 26, trailing: 40)).frame(maxWidth: .infinity)
     }
 
     private func section(_ title: String, _ count: Int) -> some View {
@@ -199,18 +214,64 @@ private struct ListPage: View {
     }
 }
 
+/// Reviews and Mine, each with what waits there.
+private struct TabSwitch: View {
+    var model: AppModel
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 4) {
+            tab(.reviews, "Reviews", key: "1", count: model.board.waiting.count)
+            tab(.mine, "Mine", key: "2", count: model.board.news.count)
+        }
+        .padding(2).background(theme.track, in: .rect(cornerRadius: 9)).padding(.top, 4)
+        .accessibilityElement(children: .contain).accessibilityLabel("Lists")
+    }
+
+    private func tab(_ tab: AppModel.Tab, _ word: String, key: String, count: Int) -> some View {
+        let isOn = model.tab == tab
+        return Button { model.show(tab) } label: {
+            HStack(spacing: 7) {
+                Text(word).font(.system(size: 13, weight: .semibold)).foregroundStyle(isOn ? theme.ink : theme.muted)
+                Text("⌘\(key)").font(.system(size: 12)).foregroundStyle(theme.muted)
+            }
+            .lineLimit(1).fixedSize().padding(.leading, 15).padding(.trailing, 10).frame(height: 26)
+            .background {
+                if isOn {
+                    RoundedRectangle(cornerRadius: 7).fill(theme.thumb).shadow(color: .black.opacity(0.16), radius: 1.5, y: 1)
+                        .overlay { RoundedRectangle(cornerRadius: 7).stroke(.black.opacity(0.08), lineWidth: 0.5) }
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topLeading) {
+            if count > 0 {
+                Text("\(count)").font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(theme.onBadge).fixedSize()
+                    .padding(.horizontal, 4).frame(minWidth: 16).frame(height: 16)
+                    .background(theme.badge, in: .capsule)
+                    .background { Capsule().inset(by: -1.5).fill(theme.background) }
+                    .offset(x: -6, y: -7).allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel(count == 0 ? word : tab == .mine ? "\(word), \(count) with news" : "\(word), \(count)")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 /// A stack, or one row.
 private struct GroupView: View {
     var model: AppModel
     var group: LiteCore.Group
     @Environment(\.theme) private var theme
+    private var isMine: Bool { model.tab == .mine }
 
     var body: some View {
         if let stack = group.stack {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Icon(kind: .stack, size: 13).foregroundStyle(theme.muted)
-                    Text("\(Text(group.isWhole ? "Stack of \(stack.size)" : "Part of a stack of \(stack.size)").fontWeight(.semibold).foregroundStyle(theme.ink))\(group.isWhole ? " · on \(stack.base)" : " · \(group.rows.count) for you")")
+                    Text("\(Text(group.isWhole ? "Stack of \(stack.size)" : "Part of a stack of \(stack.size)").fontWeight(.semibold).foregroundStyle(theme.ink))\(group.isWhole ? " · on \(stack.base)" : isMine ? "" : " · \(group.rows.count) for you")")
                         .lineLimit(1)
                 }
                 .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.vertical, 4)
@@ -256,22 +317,31 @@ private struct RowView: View {
     var row: Row
     var isGrouped: Bool
     @Environment(\.theme) private var theme
+    private var isMine: Bool { model.tab == .mine }
 
     var body: some View {
         Button { model.open(row) } label: {
             HStack(spacing: 10) {
-                Avatar(login: row.subject.author.login, url: row.subject.author.avatar).frame(maxHeight: .infinity, alignment: .top)
+                SwiftUI.Group {
+                    if isMine { StandingMark(row: row) } else { Avatar(login: row.subject.author.login, url: row.subject.author.avatar) }
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
                 VStack(alignment: .leading, spacing: 2) {
                     if let reason = row.reason {
                         HStack(spacing: 5) {
-                            Icon(kind: reason.mark, size: 13, weight: 2.4)
+                            // Your own PRs have it in the circle in front.
+                            if !isMine { Icon(kind: reason.mark, size: 13, weight: 2.4) }
                             Text(reason.text)
                         }
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.news).frame(height: 16)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.news(reason.tone)).frame(height: 16)
                     }
                     Text(row.subject.title).fontWeight(.medium).frame(height: 17)
                     HStack(spacing: 4) {
-                        Text(verbatim: "\(row.subject.author.login) · #\(row.id.number)").layoutPriority(1)
+                        Text(verbatim: isMine ? "#\(row.id.number)" : "\(row.subject.author.login) · #\(row.id.number)").layoutPriority(1)
+                        if let status = row.status {
+                            Text("·")
+                            Text(status.text).fontWeight(status.tone == .calm ? .regular : .medium).foregroundStyle(theme.word(status.tone))
+                        }
                         if row.stack != nil, !isGrouped {
                             Text("·")
                             Icon(kind: .stack, size: 13)
@@ -292,12 +362,47 @@ private struct RowView: View {
     }
 }
 
+/// In front of your own PRs: the news, or where the PR stands.
+private struct StandingMark: View {
+    var row: Row
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let tone = row.reason?.tone ?? row.standing?.tone ?? .calm
+        Icon(kind: row.reason?.mark ?? row.standing?.mark ?? .clock, size: 15, weight: 2.4)
+            .foregroundStyle(tone == .calm ? theme.calm : theme.news(tone)).frame(width: 24, height: 24)
+            .background(tone == .good ? theme.goodTint : tone == .bad ? theme.badTint : theme.calmTint, in: .circle)
+    }
+}
+
+extension Theme {
+    fileprivate func news(_ tone: Tone) -> Color { tone == .good ? goodNews : tone == .bad ? badNews : news }
+    fileprivate func word(_ tone: Tone) -> Color { tone == .good ? good : tone == .bad ? bad : muted }
+}
+
 extension Reason {
     fileprivate var mark: Mark.Kind {
         switch self {
         case .reReview: .again
-        case .comment: .comment
+        case .comment, .commentFrom: .comment
         case .mention: .mention
+        case .approved: .check
+        case .changesRequested: .changes
+        case .checksFailed: .cross
+        case .conflicts: .warning
+        }
+    }
+}
+
+extension Standing {
+    fileprivate var mark: Mark.Kind {
+        switch self {
+        case .ready, .approved: .check
+        case .changesRequested: .changes
+        case .checksFailed: .cross
+        case .conflicts: .warning
+        case .draft: .draft
+        case .checksRunning, .unasked, .waiting: .clock
         }
     }
 }

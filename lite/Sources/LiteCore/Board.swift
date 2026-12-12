@@ -5,12 +5,31 @@ public enum Reason: Hashable, Sendable {
     case comment
     /// Who mentioned you, and whether in a comment rather than in the description.
     case mention(String, inComment: Bool)
+    // On your own PRs, with who did it.
+    case approved(String)
+    case changesRequested(String)
+    case commentFrom(String, several: Bool)
+    case checksFailed
+    case conflicts(String)
 
     public var text: String {
         switch self {
         case .reReview: "Re-review request"
         case .comment: "New comment"
         case .mention(let who, let inComment): inComment ? "\(who) mentioned you in a comment" : "\(who) mentioned you"
+        case .approved(let who): "\(who) approved"
+        case .changesRequested(let who): "\(who) asked for changes"
+        case .commentFrom(let who, let several): "\(several ? "New comments" : "New comment") from \(who)"
+        case .checksFailed: "Checks failed"
+        case .conflicts(let base): "Conflicts with \(base)"
+        }
+    }
+
+    public var tone: Tone {
+        switch self {
+        case .approved: .good
+        case .changesRequested, .checksFailed, .conflicts: .bad
+        case .reReview, .comment, .mention, .commentFrom: .calm
         }
     }
 }
@@ -27,10 +46,20 @@ public struct Row: Identifiable, Hashable, Sendable {
     public var stack: StackPlace?
     /// Your last review, in Reviewed.
     public var verdict: Verdict?
+    /// Where your own PR stands.
+    public var standing: Standing?
     /// The same until something newer happens on the item.
     public var signature: String
 
     public var id: Key { subject.key }
+
+    /// Where your own PR stands, unless the reason says it already.
+    public var status: Standing? {
+        switch (reason, standing) {
+        case (.changesRequested, .changesRequested), (.checksFailed, .checksFailed), (.conflicts, .conflicts): nil
+        default: standing
+        }
+    }
 }
 
 /// PRs of one stack, top first, or a single PR.
@@ -48,22 +77,26 @@ public struct Board: Sendable {
     public var attention: [Row] = []
     public var review: [Group] = []
     public var reviewed: [Row] = []
+    /// Your own open PRs: those with news, and the rest.
+    public var news: [Row] = []
+    public var mine: [Group] = []
 
     public init() {}
 
-    /// Everything that counts, in the order the list shows it.
+    /// Everything that waits on you, in the order the list shows it.
     public var waiting: [Row] { attention + review.flatMap(\.rows) }
-    public var count: Int { attention.count + review.reduce(0) { $0 + $1.rows.count } }
+    /// The number at the notch: what waits on you, and your own PRs with news.
+    public var count: Int { waiting.count + news.count }
     public func row(_ key: Key) -> Row? { waiting.first { $0.id == key } ?? reviewed.first { $0.id == key } }
 
-    /// Sorts everything into the two sections and Reviewed. Each item shows up once.
+    /// Sorts everything into its sections. Each item shows up once.
     public init(_ snapshot: Snapshot, memory: Memory, me: String) {
         var stacks: [String: [Int: StackPlace]] = [:]
         for (repo, pulls) in snapshot.pulls { stacks[repo] = stackPlaces(pulls) }
         let floor = memory.floor(now: .distantPast)
         var review: [Row] = []
 
-        for key in snapshot.keys {
+        for key in snapshot.keys where !snapshot.mine.contains(key) {
             guard let subject = snapshot.subjects[key] else { continue }
             let details = snapshot.details[key]
             let requested = snapshot.isRequested(key)
@@ -114,12 +147,14 @@ public struct Board: Sendable {
             }
         }
 
-        let newestFirst: (Row, Row) -> Bool = { $0.at == $1.at ? $0.id.description < $1.id.description : $0.at > $1.at }
         attention.sort(by: newestFirst)
         reviewed.sort(by: newestFirst)
         self.review = grouped(review.sorted(by: newestFirst))
+        addMine(snapshot, memory: memory, me: me, stacks: stacks)
     }
 }
+
+func newestFirst(_ a: Row, _ b: Row) -> Bool { a.at == b.at ? a.id.description < b.id.description : a.at > b.at }
 
 /// Puts the PRs of one stack together, stacks before single PRs, and new single PRs first.
 func grouped(_ rows: [Row]) -> [Group] {

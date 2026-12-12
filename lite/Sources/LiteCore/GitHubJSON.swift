@@ -69,8 +69,8 @@ public enum GitHubJSON {
         }
     }
 
-    /// Your reviews, and other people's reviews that say something.
-    public static func reviews(_ data: Data, me: String) throws -> (mine: [MyReview], notes: [Note]) {
+    /// Your reviews, other people's reviews, and those of them that say something.
+    public static func reviews(_ data: Data, me: String) throws -> (mine: [MyReview], others: [Review], notes: [Note]) {
         struct Item: Decodable {
             var id: Int
             var user: User?
@@ -81,23 +81,75 @@ public enum GitHubJSON {
             var submittedAt: Date?
         }
         var mine: [MyReview] = []
+        var others: [Review] = []
         var notes: [Note] = []
         for item in try decode([Item].self, data) {
             guard let at = item.submittedAt else { continue }
             let author = person(item.user)
+            let verdict: Verdict = switch item.state {
+            case "APPROVED": .approved
+            case "CHANGES_REQUESTED": .changesRequested
+            case "DISMISSED": .dismissed
+            default: .commented
+            }
             if author.isSame(as: me) {
-                let verdict: Verdict = switch item.state {
-                case "APPROVED": .approved
-                case "CHANGES_REQUESTED": .changesRequested
-                case "DISMISSED": .dismissed
-                default: .commented
-                }
                 mine.append(MyReview(verdict, at: at))
-            } else if let body = item.body, !body.isEmpty {
+                continue
+            }
+            others.append(Review(id: "r\(item.id)", author: author, verdict: verdict, at: at, url: item.htmlUrl))
+            if let body = item.body, !body.isEmpty {
                 notes.append(Note(id: "r\(item.id)", author: author, at: at, url: item.htmlUrl, mentionsMe: mentions(me, in: body)))
             }
         }
-        return (mine, notes)
+        return (mine, others, notes)
+    }
+
+    /// Where a PR stands, without its checks.
+    public static func state(_ data: Data) throws -> PullState {
+        struct Branch: Decodable {
+            var ref: String
+            var sha: String
+        }
+        struct Team: Decodable { var slug: String }
+        struct Pull: Decodable {
+            var draft: Bool?
+            var head: Branch
+            var base: Branch
+            var mergeableState: String?
+            var requestedReviewers: [User]?
+            var requestedTeams: [Team]?
+        }
+        let pull = try decode(Pull.self, data)
+        let merge: PullState.Merge = switch pull.mergeableState {
+        case "clean", "has_hooks": .ready
+        case "dirty": .conflicts
+        // GitHub works it out after the first question, and again after every merge.
+        case "unknown", nil: .unknown
+        default: .blocked
+        }
+        return PullState(
+            isDraft: pull.draft ?? false, head: pull.head.sha, base: pull.base.ref,
+            asked: (pull.requestedReviewers ?? []).map(\.login) + (pull.requestedTeams ?? []).map(\.slug), merge: merge)
+    }
+
+    /// The checks of a commit, such as those of GitHub Actions.
+    public static func checkRuns(_ data: Data) throws -> [PullState.Checks] {
+        struct Run: Decodable {
+            var status: String
+            var conclusion: String?
+        }
+        struct Answer: Decodable { var checkRuns: [Run] }
+        return try decode(Answer.self, data).checkRuns.map { run in
+            guard run.status == "completed" else { return .running }
+            return ["failure", "timed_out", "startup_failure"].contains(run.conclusion ?? "") ? .failed : .passed
+        }
+    }
+
+    /// The older kind of checks, which some services still report.
+    public static func statuses(_ data: Data) throws -> [PullState.Checks] {
+        struct Status: Decodable { var state: String }
+        struct Answer: Decodable { var statuses: [Status] }
+        return try decode(Answer.self, data).statuses.map { $0.state == "success" ? .passed : $0.state == "pending" ? .running : .failed }
     }
 
     public static func pulls(_ data: Data) throws -> [PullRef] {

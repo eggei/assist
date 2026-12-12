@@ -20,6 +20,15 @@ enum Pictures {
         try panel("list-dark", dark: true)
         try panel("list-reviewed") { $0.toggleReviewed() }
         try panel("list-scrolls", maxHeight: 420)
+        try panel("list-command") { $0.holdsCommand = true }
+        try panel("mine") { $0.show(.mine) }
+        try panel("mine-dark", dark: true) { $0.show(.mine) }
+        try panel("mine-quiet") { model in
+            model.visit = { _ in }
+            for row in model.board.news { model.open(row) }
+            model.open()
+            model.show(.mine)
+        }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }
         try panel("limited") { $0.pretend(trouble: .limited(until: now + 900), checkedAt: now - 130) }
@@ -33,6 +42,8 @@ enum Pictures {
         try panel("settings-no-notch") { $0.page = .settings; $0.hasNotch = false }
         let empty = AppModel(saved: Saved(login: me, checkedAt: now), defaults: UserDefaults(suiteName: "pictures")!)
         try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: 432, to: folder.appending(path: "empty.png"))
+        empty.show(.mine)
+        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: 432, to: folder.appending(path: "mine-empty.png"))
         try draw(indicators, width: 420, to: folder.appending(path: "indicator.png"))
     }
 
@@ -99,6 +110,25 @@ enum Pictures {
         memory.take(snapshot, now: now - 60)
         // Everything asked of you is opened already, except one.
         for row in Board(snapshot, memory: memory, me: me).review.flatMap(\.rows) where row.id.number != 490 { memory.open(row, in: snapshot) }
+        func own(_ repo: String, _ number: Int, _ title: String, at minutes: Double, _ state: PullState, _ reviews: (String, Verdict)...) {
+            let key = add(repo, number, title, by: me, at: minutes)
+            snapshot.mine.insert(key)
+            snapshot.states[key] = state
+            for (i, (who, verdict)) in reviews.enumerated() {
+                snapshot.details[key]!.reviews.append(Review(id: "r\(i)", author: Person(who), verdict: verdict, at: now - minutes * 60, url: snapshot.subjects[key]!.url))
+            }
+        }
+        own("web", 521, "Validate addresses at checkout", at: 5, PullState(head: "a", merge: .ready), ("lena", .approved))
+        own("api", 514, "Batch the nightly exports", at: 20, PullState(head: "a", merge: .blocked), ("tomas", .changesRequested))
+        own("api", 508, "Store invoices as PDF", at: 30, PullState(head: "a", asked: ["priya", "omar"], merge: .blocked), ("priya", .commented))
+        own("web", 530, "Rename the address fields", at: 400, PullState(head: "a", asked: ["sam"], merge: .blocked, checks: .failed))
+        own("web", 527, "Show the address book in settings", at: 300, PullState(head: "a", asked: ["omar"], merge: .blocked))
+        own("web", 526, "Edit and delete saved addresses", at: 301, PullState(head: "a", asked: ["omar"], merge: .blocked))
+        own("web", 525, "Add a table for saved addresses", at: 302, PullState(head: "a", merge: .blocked), ("lena", .approved))
+        own("api", 503, "Cache exchange rates for an hour", at: 310, PullState(head: "a", asked: ["sam"], merge: .blocked))
+        own("web", 498, "Try the new date picker", at: 320, PullState(isDraft: true, head: "a"))
+        snapshot.pulls["acme/web"]! += chain(525...527)
+        memory.take(snapshot, now: now - 50)
         let defaults = UserDefaults(suiteName: "pictures")!
         return AppModel(saved: Saved(login: me, snapshot: snapshot, memory: memory, checkedAt: now), defaults: defaults)
     }
