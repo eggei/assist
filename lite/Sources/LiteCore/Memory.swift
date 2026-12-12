@@ -26,8 +26,8 @@ public struct Memory: Codable, Sendable {
     public mutating func take(_ snapshot: Snapshot, now: Date) {
         let first = startedAt == nil
         if first { startedAt = now }
-        requests = requests.filter { snapshot.requested.contains($0.key) }
-        for key in snapshot.requested {
+        requests = requests.filter { snapshot.isRequested($0.key) }
+        for key in snapshot.requested where snapshot.isRequested(key) {
             let after = snapshot.details[key]?.myReviews.map(\.at).max()
             if let known = requests[key], known.after == after { continue }
             let since = first ? snapshot.subjects[key]?.updatedAt ?? now : now

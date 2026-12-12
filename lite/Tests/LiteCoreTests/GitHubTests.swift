@@ -1,0 +1,79 @@
+import Foundation
+import Testing
+
+@testable import LiteCore
+
+@Suite struct Mentions {
+    @Test(arguments: ["@dana", "hey @Dana, look", "(@dana)", "cc @sam @dana.", "`x` @dana", "a ` b @dana"])
+    func yes(_ text: String) { #expect(mentions("dana", in: text)) }
+
+    @Test(arguments: ["dana", "@dana-k", "@danaher", "me@dana.com", "@dana/team", "> @dana said", "`@dana`", "```\n@dana\n```", ""])
+    func no(_ text: String) { #expect(!mentions("dana", in: text)) }
+
+    @Test func afterACodeBlock() { #expect(mentions("dana", in: "```\r\nx\r\n```\r\n@dana")) }
+}
+
+@Suite struct Answers {
+    private let user = #"{"login":"dana","avatar_url":"https://a/1","type":"User"}"#
+
+    @Test func search() throws {
+        let json = """
+            {"total_count":2,"incomplete_results":true,"items":[
+            {"number":12,"title":"Add login","user":\(user),"html_url":"https://github.com/acme/web/pull/12","repository_url":"https://api.github.com/repos/acme/web","created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-02T10:00:00Z","body":"cc @me","pull_request":{"url":"x"}},
+            {"number":13,"title":"Bug","user":null,"html_url":"https://github.com/acme/web/issues/13","repository_url":"https://api.github.com/repos/acme/web","created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-02T10:00:00Z","body":null}]}
+            """
+        let found = try GitHubJSON.search(Data(json.utf8), me: "me")
+        #expect(found.isPartial)
+        #expect(found.subjects.map(\.key.description) == ["acme/web#12", "acme/web#13"])
+        #expect(found.subjects.map(\.isPull) == [true, false])
+        #expect(found.subjects.map(\.mentionsMe) == [true, false])
+        #expect(found.subjects[1].author.login == "ghost")
+    }
+
+    @Test func reviews() throws {
+        func review(_ id: Int, _ login: String, _ state: String, _ body: String, _ time: String?) -> String {
+            let at = time.map { ",\"submitted_at\":\"\($0)\"" } ?? ""
+            return #"{"id":\#(id),"user":{"login":"\#(login)"},"body":"\#(body)","state":"\#(state)","html_url":"https://g/\#(id)"\#(at)}"#
+        }
+        let json = "[" + [
+            review(1, "Me", "APPROVED", "", "2026-12-01T10:00:00Z"), review(2, "me", "PENDING", "", nil),
+            review(3, "dana", "COMMENTED", "", "2026-12-01T10:00:00Z"), review(4, "dana", "COMMENTED", "hi @me", "2026-12-01T10:00:00Z"),
+        ].joined(separator: ",") + "]"
+        let (mine, notes) = try GitHubJSON.reviews(Data(json.utf8), me: "me")
+        #expect(mine.map(\.verdict) == [.approved])
+        #expect(notes.map(\.id) == ["r4"], "a review without text only carries line comments, which are read on their own")
+        #expect(notes[0].mentionsMe)
+    }
+
+    @Test func inbox() throws {
+        func item(_ number: Int, unread: Bool, kind: String = "pulls") -> String {
+            #"{"unread":\#(unread),"last_read_at":"2026-12-01T10:00:00Z","subject":{"url":"https://api.github.com/repos/acme/web/\#(kind)/\#(number)"},"repository":{"full_name":"acme/web"}}"#
+        }
+        let json = "[\(item(1, unread: false)),\(item(2, unread: true)),\(item(3, unread: false, kind: "commits"))]"
+        #expect(try Array(GitHubJSON.readTimes(Data(json.utf8)).keys) == [Key("acme/web", 1)])
+    }
+
+    @Test func pullsFromForksHaveNoHead() throws {
+        let json = #"[{"number":1,"base":{"ref":"main","repo":{"full_name":"a/b"}},"head":{"ref":"x","repo":{"full_name":"a/b"}}},{"number":2,"base":{"ref":"main","repo":{"full_name":"a/b"}},"head":{"ref":"y","repo":null}}]"#
+        #expect(try GitHubJSON.pulls(Data(json.utf8)) == [PullRef(1, base: "main", head: "x"), PullRef(2, base: "main", head: nil)])
+    }
+}
+
+@Suite struct LimitRules {
+    private let now = Date(timeIntervalSince1970: 1000)
+
+    @Test func waitsAsLongAsGitHubSays() {
+        #expect(Limits(headers: ["retry-after": "30"]).blockedUntil(status: 403, now: now) == Date(timeIntervalSince1970: 1030))
+        #expect(Limits(headers: ["x-ratelimit-remaining": "0", "x-ratelimit-reset": "1200"]).blockedUntil(status: 403, now: now) == Date(timeIntervalSince1970: 1200))
+        #expect(Limits(headers: [:]).blockedUntil(status: 429, now: now) == Date(timeIntervalSince1970: 1060))
+    }
+
+    @Test func aMissingPermissionIsNoLimit() {
+        #expect(Limits(headers: ["x-ratelimit-remaining": "40"]).blockedUntil(status: 403, now: now) == nil)
+    }
+
+    @Test func lowMeansATenthOfTheHour() {
+        #expect(Limits(headers: ["x-ratelimit-remaining": "400", "x-ratelimit-limit": "5000"]).isLow)
+        #expect(!Limits(headers: ["x-ratelimit-remaining": "2", "x-ratelimit-limit": "30"]).isLow)
+    }
+}

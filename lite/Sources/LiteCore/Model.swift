@@ -132,6 +132,14 @@ public struct Snapshot: Codable, Sendable {
         self.pulls = pulls
     }
 
+    /// Whether a review of yours is asked for. For a moment after you review, one search can still
+    /// list the request while another already knows better: nothing happened on the PR since then.
+    public func isRequested(_ key: Key) -> Bool {
+        guard requested.contains(key) else { return false }
+        guard let last = details[key]?.myReviews.map(\.at).max(), let subject = subjects[key] else { return true }
+        return subject.updatedAt > last.addingTimeInterval(5)
+    }
+
     public var keys: Set<Key> { requested.union(reviewed).union(mentioned) }
 
     /// Items whose comments and reviews must be read (again). A first review request needs none.
