@@ -1,8 +1,21 @@
 # assist lite
 
-A menu bar and notch app that shows which pull requests are waiting on you. This is what it does and why. The code is in [`lite/`](../lite): the rules in `Sources/LiteCore`, with tests, and the app in `Sources/AssistLite`.
+A menu bar and notch app that shows which pull requests are waiting on you, and what is new on your own. This is what it does and why. The code is in [`lite/`](../lite): the rules in `Sources/LiteCore`, with tests, and the app in `Sources/AssistLite`.
 
-## What it shows
+## Two tabs
+
+| Tab | Key | Shows | Its orange number |
+|---|---|---|---|
+| Reviews | `⌘1` | Other people's PRs, and issues that mention you | Everything that waits on you |
+| Mine | `⌘2` | Your own open PRs | Those with news |
+
+- One number at the notch or in the menu bar: both together. One glow, for news on either tab.
+- Each number sits on the top left corner of its tab. At zero there is none.
+- The list opens on the tab with news since you last looked. With news on both, or on neither, it opens on Reviews. If only Mine has anything to show, it opens there.
+- Each tab remembers its selected row while the list is open.
+- Your own PRs are only on Mine, also when someone mentions you there.
+
+## Reviews
 
 | Section | What puts something there | What takes it out |
 |---|---|---|
@@ -12,7 +25,7 @@ A menu bar and notch app that shows which pull requests are waiting on you. This
 | Needs your attention | Someone mentions you in an issue or PR | You open it or reply. It goes back to where it was (below) |
 | Reviewed (collapsed) | You reviewed it and it is still open | It is merged or closed, or it needs you again |
 
-- Two sections and Reviewed. The count is both sections together. A PR counts once.
+- Two sections and Reviewed. The tab's number is both sections together. A PR counts once.
 - A row in "Needs your attention" says why in its first line, above the title, in orange with a small icon: "Dana mentioned you in a comment", "Re-review request", "New comment".
 - Under the title: author, PR number, and a stack mark if it is in a stack. No repository, no time, no "2 of 3".
 - **A commit never notifies.** It does not change the count, glow, or bring a PR back.
@@ -41,7 +54,33 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - Something new on the same item brings the dot back.
 - Replying or reviewing on GitHub also removes it. On first launch, what is already waiting gets no dot.
 
-### Where a click goes
+## Mine
+
+- **New on your PRs**: those with news, newest first. Each says what happened above its title.
+- **Nothing new**: the rest, with stacks together as on Reviews. It is called "Your open PRs" when there is no news at all.
+- A mark in front, instead of a face, shows the news or where the PR stands. The same in words follows the number, unless the line above the title says it already.
+
+| News | Says | Color | Opens |
+|---|---|---|---|
+| Changes requested | "Tomas asked for changes" | Red | The review |
+| A check failed | "Checks failed" | Red | The PR's checks |
+| The branch cannot be merged | "Conflicts with main", or the branch it merges into | Red | The PR |
+| Approval | "Lena approved" | Green | The review |
+| Mention | "Dana mentioned you in a comment" | Orange | The comment |
+| Comment, or a review without a verdict | "New comment from Priya" | Orange | The oldest new comment |
+
+- With several, the row shows the first of this table. Opening the PR once takes all of them in: the dot and the count go, and the PR moves to "Nothing new".
+- Your own comment or reply answers every review and comment before it. Reading the PR in GitHub's inbox does too.
+- A commit is never news. Comments and reviews by bots are not either.
+- Failed checks are news once per commit, and leave by themselves when a new run starts. Conflicts are news until they are solved, then again if they come back.
+- What happened before assist lite first looked at your PRs is no news.
+
+**Where a PR stands**, the first that fits: Draft, Changes requested, Checks failed, Conflicts with main, Ready to merge, Waiting for Priya and Omar, Approved, Checks running, No reviewer yet.
+
+- "Ready to merge" is GitHub's own answer (`mergeable_state` is `clean`), and no review you asked for is missing unless someone approved.
+- Each person's last approval or request for changes counts. Asking them again makes it "Waiting for" them.
+
+### Where a click goes on Reviews
 
 | Item | Opens |
 |---|---|
@@ -76,7 +115,8 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 | Anywhere in macOS | `⌃⌥⌘P` (can be changed) | Open or close the list |
 | List | `↑` `↓` or `K` `J` | Move |
 | List | `↵` | Open the PR or the comment on GitHub, close the list |
-| List | `Space` | Open or close Reviewed |
+| List | `⌘1` `⌘2` | Go to Reviews or Mine |
+| Reviews | `Space` | Open or close Reviewed |
 | List | `⌘R` | Refresh now |
 | List, Settings | `⌘,` | Switch between list and Settings |
 | List, Settings | `esc` | Close, or back to the list |
@@ -86,7 +126,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - macOS does not use `⌃⌥⌘P` itself.
 - A new shortcut needs at least two modifiers, one of them `⌃` or `⌘`. Compare it with `CopySymbolicHotKeys` and refuse the ones macOS uses. `RegisterEventHotKey` does not report a clash: it accepted `⌘Space` in the test.
 - The list is a non-activating `NSPanel` that takes the keys while open and gives them back on close.
-- Hints sit next to what they do: footer, Reviewed row, Refresh, Settings, selected row.
+- Hints sit next to what they do: footer, tabs, Reviewed row, selected row. The icons of Refresh and Settings turn into their keys while `⌘` is held.
 - Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.
 
 ## Settings
@@ -101,18 +141,19 @@ Also on wake, on `⌘R`, and when the network returns.
 
 | Request | Counter | Cost, measured 2026-12-12 |
 |---|---|---|
-| Three REST searches (`GET /search/issues`) | Search: 30 a minute | 6 a minute; GraphQL and REST unchanged |
+| Four REST searches (`GET /search/issues`) | Search: 30 a minute | 8 a minute; GraphQL and REST unchanged |
 | Comments, reviews and events of one changed PR, over REST | REST: 5,000 an hour | 1 per request, 0 if unchanged (ETag, answer 304) |
 | `/notifications`, once a minute | REST | 0 if unchanged |
 | The same over GraphQL, for comparison | GraphQL: 5,000 points an hour | 120 an hour for the light query, 4,080 for everything |
 
 There is no daily limit in GitHub's docs; the counters start again every hour.
 
-1. Every 30 s, run the searches: `user-review-requested:@me`, `reviewed-by:@me -author:@me`, `mentions:@me`.
-2. Fetch details only for items whose `updated_at` moved, always with the saved ETag, one request after another.
-3. Compare comments, review requests and mentions with what was last seen. A commit also moves `updated_at`, but it only causes a fetch, never a notification.
-4. Once a minute, read `/notifications`: a mention already read on GitHub loses its dot. GitHub asks for 60 s between calls there (`X-Poll-Interval`).
-5. Read the `X-RateLimit-*` headers. If one counter runs low, slow down by itself, and obey `Retry-After`.
+1. Every 30 s, run the searches: `user-review-requested:@me`, `reviewed-by:@me -author:@me`, `mentions:@me`, `author:@me`.
+2. Fetch details only for items whose `updated_at` moved, always with the saved ETag, at most four items at once.
+3. For your own PRs, also read the PR, its check runs and its commit statuses. Checks and conflicts change without moving `updated_at`, so each quiet PR is asked again about every two minutes, a few per refresh. Unchanged answers cost nothing (ETag).
+4. Compare comments, review requests and mentions with what was last seen. A commit also moves `updated_at`, but it only causes a fetch, never a notification.
+5. Once a minute, read `/notifications`: a mention already read on GitHub loses its dot. GitHub asks for 60 s between calls there (`X-Poll-Interval`).
+6. Read the `X-RateLimit-*` headers. If one counter runs low, slow down by itself, and obey `Retry-After`.
 
 **A refresh never empties the list.** The rows, the selection and the scroll position stay, and only the refresh icon turns. Changes go in when the answer arrives. "Nothing waiting" stays up too while it refreshes.
 

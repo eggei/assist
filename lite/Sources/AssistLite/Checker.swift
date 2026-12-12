@@ -50,13 +50,12 @@ actor Checker {
         next.mine = try await search("is:open is:pr author:@me archived:false", before: snapshot.mine, into: &next, me: me)
         next.forgetRest()
 
-        for key in next.needDetails(since: floor) {
-            guard let subject = next.subjects[key] else { continue }
-            let details = try await details(of: subject, me: me)
-            next.details[key] = details
+        let subjects = next.needDetails(since: floor).compactMap { next.subjects[$0] }
+        try await each(subjects) { try await self.details(of: $0, me: me) } take: { subject, details in
+            next.details[subject.key] = details
             // Kept even if a later request fails.
-            snapshot.details[key] = details
-            if next.mine.contains(key) { statesAt[key] = nil }
+            snapshot.details[subject.key] = details
+            statesAt[subject.key] = nil
         }
         try await readStates(into: &next)
 
@@ -93,10 +92,9 @@ actor Checker {
         let isLow = await github.isLow
         let quiet = next.mine.filter { statesAt[$0].map { Date.now.timeIntervalSince($0) > Pace.states } ?? false }
             .sorted { statesAt[$0]! < statesAt[$1]! }.prefix(isLow ? 2 : max(5, next.mine.count / 3))
-        for key in moved.sorted(by: { $0.description < $1.description }) + quiet {
-            let found = try await state(of: key)
+        try await each(Array(moved) + quiet) { try await self.state(of: $0) } take: { key, found in
             statesAt[key] = .now
-            guard var state = found else { continue }
+            guard var state = found else { return }
             if state.merge == .unknown {
                 // GitHub is still working it out. Ask again at the next check.
                 statesAt[key] = .now.addingTimeInterval(25 - Pace.states)
@@ -105,6 +103,24 @@ actor Checker {
             next.states[key] = state
             // Kept even if a later request fails.
             snapshot.states[key] = state
+        }
+    }
+
+    /// Four at a time: your own PRs can be many, and GitHub allows a hundred requests at once.
+    private func each<Item: Sendable, Found: Sendable>(
+        _ items: [Item], _ read: @escaping @Sendable (Item) async throws -> Found, take: (Item, Found) -> Void
+    ) async throws {
+        try await withThrowingTaskGroup(of: (Item, Found).self) { group in
+            var rest = items[...]
+            func start() {
+                guard let item = rest.popFirst() else { return }
+                group.addTask { (item, try await read(item)) }
+            }
+            for _ in 0..<4 { start() }
+            while let (item, found) = try await group.next() {
+                take(item, found)
+                start()
+            }
         }
     }
 

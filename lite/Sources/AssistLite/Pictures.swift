@@ -9,6 +9,10 @@ enum Pictures {
 
     static func write(to folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Opening a row saves the list. Keep the made-up one away from yours.
+        let home = FileManager.default.temporaryDirectory.appending(path: "assist-lite-pictures-\(ProcessInfo.processInfo.processIdentifier)")
+        setenv("ASSIST_LITE_HOME", home.path, 1)
+        defer { try? FileManager.default.removeItem(at: home) }
         func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, _ change: (AppModel) -> Void = { _ in }) throws {
             let model = sample()
             model.open()
