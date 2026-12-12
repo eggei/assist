@@ -118,7 +118,7 @@ final class Windows: NSObject, NSWindowDelegate {
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.level = .statusBar + 3
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = Windows.everywhere
         panel.title = "assist lite"
         // Under the menu bar, over everything else, and clicks go through it.
         shade.level = .mainMenu + -1
@@ -140,6 +140,9 @@ final class Windows: NSObject, NSWindowDelegate {
         watch()
     }
 
+    /// On every desktop, and in place during Mission Control. All windows share it: macOS would hide the list there and leave its shadow.
+    private static let everywhere: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
     /// A window that lies over the menu bar on every desktop.
     private static func overlay() -> NSPanel {
         let window = OverlayPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -148,7 +151,7 @@ final class Windows: NSObject, NSWindowDelegate {
         window.hasShadow = false
         window.hidesOnDeactivate = false
         window.animationBehavior = .none
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        window.collectionBehavior = everywhere
         return window
     }
 
