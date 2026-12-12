@@ -42,9 +42,17 @@ public struct Memory: Codable, Sendable {
         acknowledged[key] = max(acknowledged[key] ?? .distantPast, time)
     }
 
-    public mutating func openRequest(_ key: Key) {
-        requests[key]?.opened = true
+    /// You opened a row. That answers every comment so far, and a review request loses its dot.
+    public mutating func open(_ row: Row, in snapshot: Snapshot) {
+        requests[row.id]?.opened = true
+        switch row.reason {
+        case .comment, .mention: acknowledge(row.id, upTo: snapshot.details[row.id]?.notes.map(\.at).max() ?? row.at)
+        case .reReview, nil: break
+        }
     }
+
+    /// Nothing older than this is ever listed as a comment or mention.
+    public func floor(now: Date) -> Date { (startedAt ?? now).addingTimeInterval(-Memory.lookBack) }
 
     /// True when the board shows something new that the notch has not glowed for yet.
     public mutating func announce(_ board: Board) -> Bool {

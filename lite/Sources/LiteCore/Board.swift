@@ -60,7 +60,7 @@ public struct Board: Sendable {
     public init(_ snapshot: Snapshot, memory: Memory, me: String) {
         var stacks: [String: [Int: StackPlace]] = [:]
         for (repo, pulls) in snapshot.pulls { stacks[repo] = stackPlaces(pulls) }
-        let floor = memory.startedAt?.addingTimeInterval(-Memory.lookBack) ?? .distantPast
+        let floor = memory.floor(now: .distantPast)
         var review: [Row] = []
 
         for key in snapshot.keys {

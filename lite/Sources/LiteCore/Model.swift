@@ -142,10 +142,14 @@ public struct Snapshot: Codable, Sendable {
 
     public var keys: Set<Key> { requested.union(reviewed).union(mentioned) }
 
-    /// Items whose comments and reviews must be read (again). A first review request needs none.
-    public var needDetails: [Key] {
+    /// Items whose comments and reviews must be read (again). A first review request needs none,
+    /// and neither does a mention on something that has been quiet since `floor`.
+    public func needDetails(since floor: Date) -> [Key] {
         reviewed.union(mentioned)
-            .filter { key in subjects[key].map { details[key]?.readFor != $0.updatedAt } ?? false }
+            .filter { key in
+                guard let subject = subjects[key], details[key]?.readFor != subject.updatedAt else { return false }
+                return reviewed.contains(key) || subject.updatedAt > floor
+            }
             .sorted { $0.description < $1.description }
     }
 

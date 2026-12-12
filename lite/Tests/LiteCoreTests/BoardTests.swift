@@ -158,7 +158,7 @@ private struct World {
         world.comment(key, -20)
         world.comment(key, -10)
         let row = world.refresh().attention[0]
-        world.memory.acknowledge(key, upTo: row.at)
+        world.memory.open(row, in: world.snapshot)
         #expect(world.board.count == 0)
         #expect(world.board.reviewed.map(\.id) == [key])
         world.comment(key, 10)
@@ -172,19 +172,30 @@ private struct World {
         world.comment(asked, -10, mentionsMe: true)
         let issue = world.add(2, isPull: false)
         world.comment(issue, -10, mentionsMe: true)
-        for row in world.refresh().attention { world.memory.acknowledge(row.id, upTo: row.at) }
+        for row in world.refresh().attention { world.memory.open(row, in: world.snapshot) }
         #expect(world.board.attention.isEmpty)
         #expect(world.board.review.map(\.id) == [asked])
         #expect(world.board.row(issue) == nil)
     }
 
+    @Test func oneClickCoversEveryComment() {
+        var world = World()
+        let key = world.reviewedPull(1)
+        world.comment(key, -20, mentionsMe: true)
+        world.comment(key, -10)
+        let row = world.refresh().attention[0]
+        #expect(row.reason == .mention("dana", inComment: true))
+        world.memory.open(row, in: world.snapshot)
+        #expect(world.board.attention.isEmpty)
+    }
+
     @Test func openingARequestOnlyRemovesTheDot() {
         var world = World()
         _ = world.refresh()
-        let key = world.request(1, updated: 1)
+        world.request(1, updated: 1)
         let board8 = world.refresh(2)
         #expect(board8.review.first?.rows.first?.isNew == true)
-        world.memory.openRequest(key)
+        world.memory.open(world.board.review[0].rows[0], in: world.snapshot)
         let board9 = world.refresh(3)
         #expect(board9.review.first?.rows.first?.isNew == false)
     }
