@@ -1,0 +1,122 @@
+import SwiftUI
+
+struct Theme {
+    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note: Color
+
+    static let light = Theme(
+        ink: Color(hex: 0x1d1d1f), muted: Color(hex: 0x5e5e66), line: Color(hex: 0xe2e2e6), background: Color(hex: 0xf7f7f8), selected: Color(hex: 0xe3e3e8),
+        key: .white, keyLine: Color(hex: 0xcfcfd5), good: Color(hex: 0x1e7a3c), bad: Color(hex: 0xb3261e), rail: Color(hex: 0xc9c9cf), dash: Color(hex: 0xb4b4bc),
+        on: Color(hex: 0x2f9e54), off: Color(hex: 0x8e8e94), bone: Color(hex: 0xe4e4e8), ring: .black.opacity(0.12), button: .white, note: Color(hex: 0xececf0))
+    static let dark = Theme(
+        ink: Color(hex: 0xededef), muted: Color(hex: 0xa3a3ab), line: Color(hex: 0x333338), background: Color(hex: 0x1f1f22), selected: Color(hex: 0x38383f),
+        key: Color(hex: 0x2c2c31), keyLine: Color(hex: 0x4a4a52), good: Color(hex: 0x5fb87a), bad: Color(hex: 0xec7c74), rail: Color(hex: 0x4a4a52), dash: Color(hex: 0x6a6a73),
+        on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e))
+
+    static let orange = Color(nsColor: Hoop.ball)
+}
+
+extension EnvironmentValues {
+    @Entry var theme = Theme.light
+}
+
+/// A key, such as ⌘ R, next to what it does.
+struct Keys: View {
+    @Environment(\.theme) private var theme
+    var keys: [String]
+    init(_ keys: String...) { self.keys = keys }
+    init(_ keys: [String]) { self.keys = keys }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
+                Text(key).font(.system(size: 11, weight: .medium)).foregroundStyle(theme.muted).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 4).frame(minWidth: 18).frame(height: 18)
+                    .background(theme.key, in: .rect(cornerRadius: 5))
+                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(theme.keyLine) }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// A button with a border.
+struct PushStyle: ButtonStyle {
+    @Environment(\.theme) private var theme
+    var isMain = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+            .foregroundStyle(isMain ? theme.background : theme.ink)
+            .padding(.horizontal, 11).frame(height: isMain ? 32 : 28)
+            .background(isMain ? theme.ink : theme.button, in: .rect(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(isMain ? theme.ink : theme.keyLine) }
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// A button that only shows its shape under the pointer.
+struct QuietStyle: ButtonStyle {
+    @Environment(\.theme) private var theme
+    @State private var isOver = false
+    var radius: CGFloat = 7
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.contentShape(.rect)
+            .background(isOver || configuration.isPressed ? theme.selected : .clear, in: .rect(cornerRadius: radius))
+            .onHover { isOver = $0 }
+    }
+}
+
+struct SwitchStyle: ToggleStyle {
+    @Environment(\.theme) private var theme
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            HStack(spacing: 16) {
+                configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+                Capsule().fill(configuration.isOn ? theme.on : theme.off).frame(width: 40, height: 24)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) { Circle().fill(.white).shadow(color: .black.opacity(0.3), radius: 1, y: 1).padding(2) }
+                    .opacity(isEnabled ? 1 : 0.45)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label } }
+    }
+}
+
+/// The line icons of the design, on a 24-unit grid.
+struct Mark: Shape {
+    enum Kind { case settings, refresh, stack, back, caret }
+    var kind: Kind
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        func line(_ points: (Double, Double)...) { p.addLines(points.map { CGPoint(x: $0.0, y: $0.1) }) }
+        switch kind {
+        case .settings:
+            line((4, 7), (13, 7)); line((19, 7), (20, 7)); line((4, 17), (5, 17)); line((11, 17), (20, 17))
+            p.addEllipse(in: CGRect(x: 13, y: 4, width: 6, height: 6))
+            p.addEllipse(in: CGRect(x: 5, y: 14, width: 6, height: 6))
+        case .refresh:
+            p.addArc(center: CGPoint(x: 12, y: 12), radius: 8, startAngle: .degrees(-7), endAngle: .degrees(22), clockwise: true)
+            line((20, 4), (20, 11), (13, 11))
+        case .stack:
+            line((12, 3), (3, 8), (12, 13), (21, 8), (12, 3)); line((3, 13), (12, 18), (21, 13))
+        case .back: line((15, 5), (8, 12), (15, 19))
+        case .caret: line((8, 4), (18, 12), (8, 20))
+        }
+        return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
+    }
+}
+
+struct Icon: View {
+    var kind: Mark.Kind
+    var size: CGFloat
+
+    var body: some View {
+        Mark(kind: kind).stroke(style: StrokeStyle(lineWidth: 2 * size / 24, lineCap: .round, lineJoin: .round))
+            .frame(width: size, height: size).accessibilityHidden(true)
+    }
+}

@@ -1,0 +1,399 @@
+import AppKit
+import LiteCore
+import SwiftUI
+
+/// The panel under the notch or the menu bar icon.
+struct PanelView: View {
+    static let width: CGFloat = 384
+    var model: AppModel
+    /// The panel never grows past this.
+    var maxHeight: CGFloat
+    var resized: (CGFloat) -> Void = { _ in }
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let theme = scheme == .dark ? Theme.dark : Theme.light
+        VStack(spacing: 0) {
+            switch model.page {
+            case .list: ListPage(model: model, maxHeight: maxHeight)
+            case .settings: SettingsPage(model: model)
+            }
+        }
+        .environment(\.theme, theme)
+        .font(.system(size: 13)).foregroundStyle(theme.ink)
+        .frame(width: PanelView.width).fixedSize(horizontal: false, vertical: true)
+        .background(theme.background)
+        .clipShape(.rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.ring) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resized($0) }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+private struct ListPage: View {
+    var model: AppModel
+    var maxHeight: CGFloat
+    @Environment(\.theme) private var theme
+    @State private var contentHeight: CGFloat = 0
+
+    var body: some View {
+        header
+        if let text = bannerText { banner(text) }
+        ScrollViewReader { scroll in
+            ScrollView {
+                content.padding(.init(top: 4, leading: 6, bottom: 6, trailing: 6))
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(contentHeight, maxHeight - 81 - (bannerText == nil ? 0 : 49)))
+            .onChange(of: model.reveal) { _, key in if let key { scroll.scrollTo(key) } }
+        }
+        footer
+    }
+
+    private var title: String {
+        if model.isSignedOut { return "assist lite" }
+        if model.isFirstCheck { return model.trouble == nil ? "Checking GitHub…" : "assist lite" }
+        return model.summary
+    }
+
+    private var header: some View {
+        HStack(spacing: 2) {
+            Text(title).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            if let at = model.checkedAt, !model.isSignedOut {
+                TimelineView(.periodic(from: .now, by: 1)) { time in
+                    Text(age(of: at, now: time.date)).font(.system(size: 12)).monospacedDigit().foregroundStyle(theme.muted)
+                }
+                .padding(.trailing, 2)
+            }
+            Button { model.refresh() } label: {
+                HStack(spacing: 5) { Spinner(isOn: model.isChecking); Keys("⌘ R") }.padding(.horizontal, 7).frame(height: 28)
+            }
+            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Refresh").accessibilityLabel("Refresh")
+            Button { model.page = .settings } label: {
+                HStack(spacing: 5) { Icon(kind: .settings, size: 16); Keys("⌘ ,") }.padding(.horizontal, 7).frame(height: 28)
+            }
+            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Settings").accessibilityLabel("Settings")
+        }
+        .padding(.leading, 16).padding(.trailing, 8).frame(height: 44)
+        .overlay(alignment: .bottom) { theme.line.frame(height: 1) }
+    }
+
+    private func age(of date: Date, now: Date) -> String {
+        let seconds = Int(now.timeIntervalSince(date))
+        return switch seconds {
+        case ..<5: "just now"
+        case ..<60: "\(seconds) s ago"
+        case ..<3600: "\(seconds / 60) min ago"
+        default: "\(seconds / 3600) h ago"
+        }
+    }
+
+    private var bannerText: String? {
+        let old = model.checkedAt.map { " This list is from \(age(of: $0, now: .now))." } ?? " It tries again every 30 seconds."
+        return switch model.trouble {
+        case .offline: "Can’t reach GitHub.\(old)"
+        case .failed(let why): "\(why)\(old)"
+        case .limited(let until): "GitHub’s limit is used up. Next check at \(until.formatted(date: .omitted, time: .shortened))."
+        case .noCLI, .signedOut, nil: nil
+        }
+    }
+
+    private func banner(_ text: String) -> some View {
+        HStack(spacing: 12) {
+            Text(text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            if case .limited = model.trouble {} else { Button("Try again") { model.refresh() }.buttonStyle(PushStyle()) }
+        }
+        .padding(.init(top: 10, leading: 16, bottom: 10, trailing: 12)).frame(minHeight: 48)
+        .background(theme.note).overlay(alignment: .bottom) { theme.line.frame(height: 1) }
+    }
+
+    @ViewBuilder private var content: some View {
+        VStack(spacing: 0) {
+            if model.trouble == .signedOut {
+                SetupView(title: "GitHub CLI is signed out", text: "assist lite uses its login. Sign in from a terminal, then check again.", commands: ["gh auth login"], check: model.refresh)
+            } else if model.trouble == .noCLI {
+                SetupView(
+                    title: "GitHub CLI is missing", text: "assist lite uses its login. Install it and sign in from a terminal, then check again.",
+                    commands: ["brew install gh", "gh auth login"], check: model.refresh)
+            } else if model.isFirstCheck {
+                Placeholder()
+            } else {
+                if !model.board.attention.isEmpty {
+                    section("Needs your attention", model.board.attention.count)
+                    ForEach(model.board.attention) { RowView(model: model, row: $0, isGrouped: false).id($0.id) }
+                }
+                if !model.board.review.isEmpty {
+                    section("Waiting for your review", model.board.review.reduce(0) { $0 + $1.rows.count })
+                    ForEach(model.board.review) { GroupView(model: model, group: $0) }
+                }
+                if model.board.count == 0 {
+                    VStack(spacing: 12) {
+                        HoopView(size: 64, ink: theme.ink, net: .full)
+                        Text("New review requests, comments and mentions show up here.").lineSpacing(2).foregroundStyle(theme.muted).multilineTextAlignment(.center)
+                    }
+                    .padding(.init(top: 32, leading: 40, bottom: 26, trailing: 40))
+                }
+                if !model.board.reviewed.isEmpty { reviewed }
+            }
+        }
+    }
+
+    private func section(_ title: String, _ count: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(title).fontWeight(.semibold)
+            Text("\(count)").monospacedDigit().foregroundStyle(theme.muted)
+            Spacer()
+        }
+        .padding(.init(top: 10, leading: 10, bottom: 4, trailing: 10))
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var reviewed: some View {
+        theme.line.frame(height: 1).padding(.init(top: 8, leading: 10, bottom: 4, trailing: 10))
+        Button { model.toggleReviewed() } label: {
+            HStack(spacing: 6) {
+                Mark(kind: .caret).fill().frame(width: 10, height: 10).rotationEffect(.degrees(model.showsReviewed ? 90 : 0))
+                Text("Reviewed").fontWeight(.semibold)
+                Text("\(model.board.reviewed.count)").monospacedDigit().foregroundStyle(theme.muted)
+                Spacer()
+                Keys("Space")
+            }
+            .padding(.horizontal, 10).frame(height: 32)
+        }
+        .buttonStyle(QuietStyle(radius: 8)).accessibilityValue(model.showsReviewed ? "Open" : "Closed")
+        if model.showsReviewed {
+            ForEach(model.board.reviewed) { ReviewedRow(model: model, row: $0).id($0.id) }
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 16) {
+            if model.isSignedOut {
+                hint(["⌘ R"], "check again")
+            } else if !model.walk.isEmpty {
+                HStack(spacing: 4) {
+                    Keys("↑", "↓")
+                    Text("or")
+                    Keys("J", "K")
+                    Text("move").padding(.leading, 2)
+                }
+                hint(["↵"], "open")
+            } else {
+                hint(model.shortcut.keys, "opens this from anywhere")
+            }
+            Spacer(minLength: 0)
+            hint(["esc"], "close")
+        }
+        .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.horizontal, 16).frame(height: 37)
+        .overlay(alignment: .top) { theme.line.frame(height: 1) }
+        .accessibilityHidden(true)
+    }
+
+    private func hint(_ keys: [String], _ word: String) -> some View {
+        HStack(spacing: 6) { Keys(keys); Text(word) }
+    }
+}
+
+/// A stack, or one row.
+private struct GroupView: View {
+    var model: AppModel
+    var group: LiteCore.Group
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        if let stack = group.stack {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Icon(kind: .stack, size: 13).foregroundStyle(theme.muted)
+                    Text("\(Text(group.isWhole ? "Stack of \(stack.size)" : "Part of a stack of \(stack.size)").fontWeight(.semibold).foregroundStyle(theme.ink))\(group.isWhole ? " · top first · on \(stack.base)" : " · \(group.rows.count) for you")")
+                        .lineLimit(1)
+                }
+                .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.vertical, 4)
+                VStack(spacing: 0) { ForEach(group.rows) { RowView(model: model, row: $0, isGrouped: true).id($0.id) } }
+                    .padding(.leading, 6)
+                    .overlay(alignment: .leading) {
+                        Line().stroke(group.isWhole ? theme.rail : theme.dash, style: StrokeStyle(lineWidth: 2, dash: group.isWhole ? [] : [4, 4])).frame(width: 2)
+                    }
+                    .padding(.leading, 4)
+            }
+            .padding(.init(top: 4, leading: 10, bottom: 4, trailing: 0))
+        } else {
+            ForEach(group.rows) { RowView(model: model, row: $0, isGrouped: false).id($0.id) }
+        }
+    }
+
+    private struct Line: Shape {
+        func path(in rect: CGRect) -> Path { Path { $0.move(to: CGPoint(x: rect.midX, y: 0)); $0.addLine(to: CGPoint(x: rect.midX, y: rect.maxY)) } }
+    }
+}
+
+/// Selecting with the pointer, but not when the list scrolls under a pointer at rest.
+private struct Selects: ViewModifier {
+    var model: AppModel
+    var key: Key
+    @Environment(\.theme) private var theme
+    @MainActor private static var last = NSPoint.zero
+
+    func body(content: Content) -> some View {
+        content.contentShape(.rect)
+            .background(model.selected == key ? theme.selected : .clear, in: .rect(cornerRadius: 8))
+            .onContinuousHover { phase in
+                guard case .active = phase else { return }
+                let now = NSEvent.mouseLocation
+                if now != Selects.last, model.selected != key { model.selected = key }
+                Selects.last = now
+            }
+    }
+}
+
+private struct RowView: View {
+    var model: AppModel
+    var row: Row
+    var isGrouped: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Button { model.open(row) } label: {
+            HStack(spacing: 10) {
+                Avatar(login: row.subject.author.login, url: row.subject.author.avatar).frame(maxHeight: .infinity, alignment: .top)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.subject.title).fontWeight(.medium).frame(height: 17)
+                    if let reason = row.reason { Text(reason.text).font(.system(size: 12, weight: .semibold)).frame(height: 16) }
+                    HStack(spacing: 4) {
+                        Text(verbatim: "\(row.subject.author.login) · #\(row.id.number)").layoutPriority(1)
+                        if row.stack != nil, !isGrouped {
+                            Text("·")
+                            Icon(kind: .stack, size: 13)
+                            Text("in a stack")
+                        }
+                    }
+                    .font(.system(size: 12)).foregroundStyle(theme.muted).frame(height: 16)
+                }
+                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                if row.isNew { Circle().fill(Theme.orange).frame(width: 8, height: 8).accessibilityLabel("New, not opened yet") }
+                if model.selected == row.id { Keys("↵") }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8).fixedSize(horizontal: false, vertical: true)
+            .modifier(Selects(model: model, key: row.id))
+        }
+        .buttonStyle(.plain).help(row.subject.key.description)
+        .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
+    }
+}
+
+private struct ReviewedRow: View {
+    var model: AppModel
+    var row: Row
+    @Environment(\.theme) private var theme
+
+    private var state: (text: String, color: Color) {
+        switch row.verdict {
+        case .approved: ("You approved", theme.good)
+        case .changesRequested: ("You asked for changes", theme.bad)
+        case .dismissed: ("Your review was dismissed", theme.muted)
+        case .commented, nil: ("You commented", theme.muted)
+        }
+    }
+
+    var body: some View {
+        Button { model.open(row) } label: {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Text(row.subject.title)
+                    Text(verbatim: "#\(row.id.number)").foregroundStyle(theme.muted).layoutPriority(1)
+                }
+                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(state.text).fontWeight(.medium).foregroundStyle(state.color).fixedSize()
+                if model.selected == row.id { Keys("↵") }
+            }
+            .font(.system(size: 12)).padding(.leading, 26).padding(.trailing, 10).frame(height: 28)
+            .modifier(Selects(model: model, key: row.id))
+        }
+        .buttonStyle(.plain).help(row.subject.key.description)
+        .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
+    }
+}
+
+/// How to sign in, with commands to copy.
+private struct SetupView: View {
+    var title: String
+    var text: String
+    var commands: [String]
+    var check: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var copied: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                Text(text).lineSpacing(2).foregroundStyle(theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(commands, id: \.self) { command in
+                HStack {
+                    Text(command).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    Spacer()
+                    Button(copied == command ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(command, forType: .string)
+                        copied = command
+                    }
+                    .buttonStyle(PushStyle()).accessibilityLabel("Copy \(command)")
+                }
+                .padding(.init(top: 6, leading: 12, bottom: 6, trailing: 6)).background(theme.note, in: .rect(cornerRadius: 8))
+            }
+            Button("Check again", action: check).buttonStyle(PushStyle(isMain: true)).padding(.top, 2)
+        }
+        .padding(.init(top: 12, leading: 10, bottom: 8, trailing: 10)).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Only for the first check: later ones keep the list on screen.
+private struct Placeholder: View {
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var isStill
+    @State private var isDim = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach([(0.78, 0.46), (0.62, 0.52), (0.84, 0.40), (0.56, 0.48), (0.70, 0.44)], id: \.0) { wide, short in
+                HStack(alignment: .top, spacing: 10) {
+                    Circle().frame(width: 24, height: 24)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Capsule().frame(width: 318 * wide, height: 10)
+                        Capsule().frame(width: 318 * short, height: 8)
+                    }
+                    .padding(.top, 4)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+            }
+        }
+        .foregroundStyle(theme.bone).padding(.vertical, 8).opacity(isDim ? 0.5 : 1)
+        .onAppear { if !isStill { withAnimation(.easeInOut(duration: 0.8).repeatForever()) { isDim = true } } }
+        .accessibilityElement().accessibilityLabel("Loading")
+    }
+}
+
+/// The refresh arrow. It turns while a check runs, and always finishes the turn.
+private struct Spinner: View {
+    var isOn: Bool
+    @Environment(\.accessibilityReduceMotion) private var isStill
+    @State private var turns = 0.0
+    @State private var isTurning = false
+
+    var body: some View {
+        Icon(kind: .refresh, size: 15).rotationEffect(.degrees(turns * 360)).onAppear(perform: turn).onChange(of: isOn) { turn() }
+    }
+
+    private func turn() {
+        guard isOn, !isTurning, !isStill else { return }
+        isTurning = true
+        withAnimation(.linear(duration: 0.7)) { turns += 1 } completion: {
+            isTurning = false
+            turn()
+        }
+    }
+}

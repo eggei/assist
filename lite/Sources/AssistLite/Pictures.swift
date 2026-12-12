@@ -1,0 +1,103 @@
+import AppKit
+import LiteCore
+import SwiftUI
+
+/// Draws every state with made-up PRs into PNG files: `assist-lite --pictures folder`.
+@MainActor
+enum Pictures {
+    private static let me = "octocat", now = Date.now
+
+    static func write(to folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, _ change: (AppModel) -> Void = { _ in }) throws {
+            let model = sample()
+            model.open()
+            model.pretend()
+            change(model)
+            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: 432, dark: dark, to: folder.appending(path: name + ".png"))
+        }
+        try panel("list")
+        try panel("list-dark", dark: true)
+        try panel("list-reviewed") { $0.toggleReviewed() }
+        try panel("list-scrolls", maxHeight: 420)
+        try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
+        try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }
+        try panel("limited") { $0.pretend(trouble: .limited(until: now + 900), checkedAt: now - 130) }
+        try panel("signed-out") { $0.pretend(trouble: .signedOut, checkedAt: nil) }
+        try panel("no-cli") { $0.pretend(trouble: .noCLI, checkedAt: nil) }
+        try panel("first-check") { $0.pretend(checkedAt: nil) }
+        try panel("settings") { $0.page = .settings }
+        try panel("settings-dark", dark: true) { $0.page = .settings }
+        try panel("settings-recording") { $0.page = .settings; $0.pretend(recording: .waiting) }
+        try panel("settings-refused") { $0.page = .settings; $0.pretend(recording: .refused("Apps use **⌘K** themselves. Add ⌃ or ⌥.")) }
+        try panel("settings-no-notch") { $0.page = .settings; $0.hasNotch = false }
+        let empty = AppModel(saved: Saved(login: me, checkedAt: now), defaults: UserDefaults(suiteName: "pictures")!)
+        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: 432, to: folder.appending(path: "empty.png"))
+        try draw(indicators, width: 420, to: folder.appending(path: "indicator.png"))
+    }
+
+    private static var indicators: some View {
+        VStack(alignment: .leading, spacing: 36) {
+            ForEach([(9, false, false, false), (10, false, false, true), (0, false, false, false), (9, true, false, false), (0, false, true, false)], id: \.0) { count, stale, out, glows in
+                let size = CGSize(width: 186 + (count == 0 && !out ? PillView.bareWing : PillView.wing), height: 32)
+                PillView(count: count, isStale: stale, isSignedOut: out, height: 32).padding(.leading, 186)
+                    .frame(width: size.width).background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
+                    .background(alignment: .top) { if glows { Glow(shape: size, moving: false) } }
+            }
+        }
+        .padding(60)
+    }
+
+    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL) throws {
+        let wall = dark ? Color(hex: 0x22303b) : Color(hex: 0xb7ccd9)
+        let host = NSHostingView(rootView: view.frame(width: width).background(wall))
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.contentView = host
+        // The list measures itself, so give it a few rounds.
+        for _ in 0..<4 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: .now + 0.05)
+            window.setContentSize(host.fittingSize)
+        }
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        try bitmap.representation(using: .png, properties: [:])?.write(to: file)
+    }
+
+    private static func sample() -> AppModel {
+        var snapshot = Snapshot(), memory = Memory()
+        memory.take(Snapshot(), now: now - 86400)
+        func add(_ repo: String, _ number: Int, _ title: String, by author: String, at minutes: Double, verdict: Verdict? = nil) -> Key {
+            let key = Key("acme/\(repo)", number), at = now - minutes * 60
+            snapshot.subjects[key] = Subject(
+                key: key, title: title, author: Person(author), url: URL(string: "https://github.com/acme/\(repo)/pull/\(number)")!, createdAt: at, updatedAt: at)
+            snapshot.details[key] = Details(readFor: at, myReviews: verdict.map { [MyReview($0, at: now - 80000 - minutes * 60)] } ?? [])
+            if verdict != nil { snapshot.reviewed.insert(key) }
+            return key
+        }
+        func note(_ key: Key, by who: String, at minutes: Double, mentionsMe: Bool) {
+            let url = snapshot.subjects[key]!.url
+            snapshot.details[key]?.notes.append(Note(id: "c1", author: Person(who), at: now - minutes * 60, url: url, mentionsMe: mentionsMe))
+        }
+        let again = add("api", 482, "Retry webhook deliveries with backoff", by: "priya", at: 5, verdict: .changesRequested)
+        note(add("web", 471, "Cache session lookups", by: "tomas", at: 10, verdict: .approved), by: "tomas", at: 10, mentionsMe: false)
+        note(add("infra", 468, "Postgres 17 upgrade plan", by: "dana", at: 20, verdict: .commented), by: "dana", at: 20, mentionsMe: true)
+        snapshot.requested = [
+            again, add("web", 497, "Add an export button to invoices", by: "lena", at: 30), add("web", 496, "Stream CSV rows from the API", by: "lena", at: 31),
+            add("web", 495, "Add the export job table", by: "lena", at: 32), add("web", 512, "Show seat usage on the billing page", by: "omar", at: 40),
+            add("web", 510, "Count active seats per day", by: "omar", at: 41), add("api", 490, "Fix the flaky date test in CI, which only fails on the last day of a month", by: "kofi", at: 50),
+            add("api", 498, "Page the audit log", by: "nadia", at: 51),
+        ]
+        _ = add("api", 481, "Split the webhook worker", by: "priya", at: 100, verdict: .approved)
+        _ = add("web", 465, "Drop the legacy invoice view", by: "nadia", at: 110, verdict: .changesRequested)
+        _ = add("infra", 459, "Document the on-call rotation", by: "dana", at: 120, verdict: .commented)
+        func chain(_ numbers: ClosedRange<Int>) -> [PullRef] { numbers.map { PullRef($0, base: $0 == numbers.lowerBound ? "main" : "b\($0 - 1)", head: "b\($0)") } }
+        snapshot.pulls = ["acme/web": chain(495...497) + chain(509...513), "acme/api": chain(498...499)]
+        memory.take(snapshot, now: now - 60)
+        // Everything asked of you is opened already, except one.
+        for row in Board(snapshot, memory: memory, me: me).review.flatMap(\.rows) where row.id.number != 490 { memory.open(row, in: snapshot) }
+        let defaults = UserDefaults(suiteName: "pictures")!
+        return AppModel(saved: Saved(login: me, snapshot: snapshot, memory: memory, checkedAt: now), defaults: defaults)
+    }
+}

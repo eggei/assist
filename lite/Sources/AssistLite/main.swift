@@ -1,15 +1,48 @@
-import Foundation
-import LiteCore
+import AppKit
 
-let saved = Saved()
-let checker = Checker(login: nil, snapshot: Snapshot())
-let from = Date.now
-let result = try await checker.check(floor: from.addingTimeInterval(-7 * 86400))
-var memory = Memory()
-memory.take(result.snapshot, now: .now)
-let board = Board(result.snapshot, memory: memory, me: result.login)
-print("attention", board.attention.count, "review", board.review.map(\.rows.count), "reviewed", board.reviewed.count, "seconds", Date.now.timeIntervalSince(from))
-for row in board.attention { print(" ", row.reason!.text.split(separator: " ").dropFirst().joined(separator: " "), row.url.fragment ?? "-") }
-let again = Date.now
-_ = try await checker.check(floor: from.addingTimeInterval(-7 * 86400))
-print("again", Date.now.timeIntervalSince(again), "low", result.isLow, "pulls", result.snapshot.pulls.mapValues(\.count).values.sorted(), "read", result.read.count)
+let arguments = CommandLine.arguments.dropFirst()
+let app = NSApplication.shared
+
+@MainActor
+final class Delegate: NSObject, NSApplicationDelegate {
+    private var model: AppModel?
+    private var windows: Windows?
+    private var hotKey: HotKey?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let isFirst = !FileManager.default.fileExists(atPath: Saved.folder.path)
+        let model = AppModel(), windows = Windows(model: model)
+        let hotKey = HotKey { [weak windows] in windows?.toggle() }
+        (self.model, self.windows, self.hotKey) = (model, windows, hotKey)
+        model.useShortcut = { hotKey.use($0) }
+        hotKey.use(model.shortcut)
+        model.openAtLoginByDefault()
+        model.start()
+        // Show where it lives, once.
+        if isFirst { model.open() }
+    }
+
+    /// Opened again from Finder or Spotlight.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        model?.open()
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { model?.write() }
+}
+
+switch arguments.first {
+case "--icon":
+    // For script/bundle-lite.sh.
+    guard let path = arguments.dropFirst().first, let icon = Hoop.appIcon() else { exit(1) }
+    try icon.write(to: URL(fileURLWithPath: path))
+case "--pictures":
+    guard let path = arguments.dropFirst().first else { exit(1) }
+    app.setActivationPolicy(.prohibited)
+    try Pictures.write(to: URL(fileURLWithPath: path, isDirectory: true))
+default:
+    let delegate = Delegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.run()
+}
