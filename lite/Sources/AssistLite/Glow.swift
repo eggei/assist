@@ -1,57 +1,59 @@
-import SwiftUI
+import AppKit
 
 /// Soft light that rises from the edge of the notch in a few long, low waves. Each one drifts,
 /// swells and changes strength at its own pace, and it never repeats.
-struct Glow: View {
-    /// The black shape the light comes from. Its top edge is the edge of the screen.
-    var shape: CGSize
-    var moving: Bool
+///
+/// The light is worked out point by point in a small bitmap. That looks the same as blurred shapes
+/// and takes a fraction of the work, which matters because it can run until you come back.
+final class GlowView: NSView {
+    /// Room around the black shape for the light.
+    nonisolated static let margin: CGFloat = 48
+    let shape: CGSize
+    private let light: Light
+    private var timer: Timer?
 
-    /// Room around the shape for the light.
-    static let margin: CGFloat = 48
-    private static let shades = [Color(hex: 0xd24e12), Color(hex: 0xee7a36), Color(hex: 0xffb067)]
-    /// A wave is three shapes of falling height, so it fades out toward its tip.
-    private static let layers: [(reach: Double, blur: Double, strength: Double)] = [(1, 3.4, 0.26), (0.66, 2.2, 0.34), (0.34, 1.1, 0.5)]
-
-    var body: some View {
-        // 30 frames a second: the light is slow, so more would only cost power.
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !moving)) { time in
-            Canvas { context, _ in
-                draw(in: &context, at: moving ? time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1_000_000) : 5)
-            }
-        }
-        .frame(width: shape.width + 2 * Glow.margin, height: shape.height + Glow.margin)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    init(shape: CGSize) {
+        self.shape = shape
+        light = Light(shape)
+        super.init(frame: CGRect(x: 0, y: 0, width: light.width, height: light.height))
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        layer?.contentsGravity = .resize
+        // With Reduce Motion the light stays still.
+        layer?.contents = light.image(at: 5)
+        setAccessibilityElement(false)
     }
 
-    private func draw(in context: inout GraphicsContext, at t: Double) {
-        context.translateBy(x: Glow.margin, y: 0)
-        let edge = Edge(shape)
-        // A faint line that is always there, so the edge never goes dark between waves.
-        context.drawLayer { layer in
-            layer.addFilter(.blur(radius: 1))
-            layer.stroke(edge.outline, with: .color(Glow.shades[1].opacity(0.3)), lineWidth: 2.4)
-        }
-        let waves = (0..<Wave.count).map { Wave($0, along: edge.length, at: t) }
-        for (reach, blur, strength) in Glow.layers {
-            context.drawLayer { layer in
-                layer.addFilter(.blur(radius: blur))
-                for (i, wave) in waves.enumerated() {
-                    layer.fill(edge.path(of: wave, reach: reach), with: .color(Glow.shades[i % 3].opacity(strength * wave.light)))
-                }
-            }
-        }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidMoveToWindow() {
+        timer?.invalidate()
+        timer = nil
+        guard window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // 20 frames a second: the light is slow and soft, so more would only cost power.
+        let timer = Timer(timeInterval: 1 / 20, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.step() } }
+        timer.tolerance = 0.01
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        step()
+    }
+
+    private func step() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer?.contents = light.image(at: ProcessInfo.processInfo.systemUptime)
+        CATransaction.commit()
     }
 }
 
 /// One wave at one moment.
 struct Wave {
     static let count = 6
+    /// Its middle, along the edge.
     var at: Double
     var long: Double
     var high: Double
-    var light: Double
+    var strength: Double
 
     init(_ i: Int, along length: Double, at t: Double) {
         let turn = Double(i) * 1.7 + 1
@@ -59,7 +61,7 @@ struct Wave {
         at = length * ((Double(i) + 0.5) / Double(Wave.count) + 0.22 * Wave.drift(t, turn))
         long = 21 + 8 * Wave.drift(t * 0.8, turn + 5)
         high = 4 + 15 * size
-        light = 0.12 + 0.88 * strong * strong * (3 - 2 * strong)
+        strength = 0.12 + 0.88 * strong * strong * (3 - 2 * strong)
     }
 
     /// Slow, uneven change between -1 and 1. Every seed gives a different course.
@@ -68,49 +70,89 @@ struct Wave {
     }
 }
 
-/// The left side, the bottom and the right side of the notch, as points with the way out.
-private struct Edge {
-    struct Spot { var along: Double, at: CGPoint, out: CGVector }
-    let length: Double
-    let outline: Path
+/// The light around a black shape whose top edge is the edge of the screen. One pixel per point.
+struct Light {
+    private struct Spot {
+        var pixel: Int
+        /// How far along the left side, the bottom and the right side, and how far out from there.
+        var along: Double
+        var out: Double
+    }
+
+    let width: Int, height: Int
+    private let length: Double
     private let spots: [Spot]
+    /// Deep orange, the ball's orange, light orange.
+    private static let shades: [SIMD3<Double>] = [0xd24e12, 0xee7a36, 0xffb067].map { hex in
+        SIMD3(Double(hex >> 16 & 255), Double(hex >> 8 & 255), Double(hex & 255)) / 255
+    }
+    /// A wave is three shapes of falling height, so it fades out toward its tip.
+    private static let layers: [(reach: Double, blur: Double, opacity: Double)] = [(1, 3.4, 0.26), (0.66, 2.2, 0.34), (0.34, 1.1, 0.5)]
 
-    init(_ size: CGSize, radius r: Double = 10) {
-        let w = size.width, h = size.height, side = h - r, corner = Double.pi * r / 2, bottom = w - 2 * r
-        let all = 2 * side + 2 * corner + bottom, n = Int((all / 2.5).rounded())
-        length = all
-        let spots = (0...n).map { i in
-            let along = all * Double(i) / Double(n)
-            var s = along
-            if s <= side { return Spot(along: along, at: CGPoint(x: 0, y: s), out: CGVector(dx: -1, dy: 0)) }
-            s -= side
-            if s <= corner {
-                let k = s / r
-                return Spot(along: along, at: CGPoint(x: r - r * cos(k), y: side + r * sin(k)), out: CGVector(dx: -cos(k), dy: sin(k)))
+    init(_ shape: CGSize, radius r: Double = 10) {
+        let m = Double(GlowView.margin), w = shape.width, h = shape.height
+        let side = h - r, corner = Double.pi * r / 2, all = 2 * side + 2 * corner + w - 2 * r
+        let width = Int(w + 2 * m), height = Int(h + m)
+        var spots: [Spot] = []
+        for row in 0..<height {
+            for column in 0..<width {
+                let x = Double(column) + 0.5 - m, y = Double(row) + 0.5
+                // The shape is symmetric: measure from the nearer side.
+                let isLeft = x < w / 2, inward = isLeft ? x : w - x
+                var along: Double, out: Double
+                if y <= side {
+                    (along, out) = (y, -inward)
+                } else if inward >= r {
+                    (along, out) = (side + corner + inward - r, y - h)
+                } else {
+                    let dx = r - inward, dy = y - side
+                    (along, out) = (side + r * atan2(dy, dx), (dx * dx + dy * dy).squareRoot() - r)
+                }
+                if !isLeft { along = all - along }
+                // The shape covers what is further in.
+                if out > -4, out < 30 { spots.append(Spot(pixel: row * width + column, along: along, out: out)) }
             }
-            s -= corner
-            if s <= bottom { return Spot(along: along, at: CGPoint(x: r + s, y: h), out: CGVector(dx: 0, dy: 1)) }
-            s -= bottom
-            if s <= corner {
-                let k = s / r
-                return Spot(along: along, at: CGPoint(x: w - r + r * sin(k), y: side + r * cos(k)), out: CGVector(dx: sin(k), dy: cos(k)))
-            }
-            return Spot(along: along, at: CGPoint(x: w, y: side - (s - corner)), out: CGVector(dx: 1, dy: 0))
         }
-        self.spots = spots
-        outline = Path { $0.addLines(spots.map(\.at)) }
+        (self.width, self.height, length, self.spots) = (width, height, all, spots)
     }
 
-    func path(of wave: Wave, reach: Double) -> Path {
-        let near = spots.filter { abs($0.along - wave.at) < wave.long * 2.6 }
-        guard near.count > 1 else { return Path() }
-        func moved(_ spot: Spot, _ by: Double) -> CGPoint {
-            let x = (spot.along - wave.at) / wave.long, d = by * exp(-x * x)
-            return CGPoint(x: spot.at.x + spot.out.dx * d, y: spot.at.y + spot.out.dy * d)
+    func image(at t: Double) -> CGImage? {
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let waves = (0..<Wave.count).map { Wave($0, along: length, at: t) }
+        // The highest point any light reaches now, with its blur.
+        let reach = waves.map(\.high).max()! + 10
+        for spot in spots where spot.out < reach {
+            // A faint line that is always there, so the edge never goes dark between waves.
+            var alpha = 0.3 * Light.soft(1.2 - abs(spot.out))
+            var color = Light.shades[1] * alpha
+            for (i, wave) in waves.enumerated() {
+                let x = (spot.along - wave.at) / wave.long
+                // Beyond its ends, or above it.
+                guard abs(x) < 2.6, spot.out < wave.high + 10 else { continue }
+                let bump = exp(-x * x)
+                for layer in Light.layers {
+                    let top = (wave.high * layer.reach * bump - spot.out) / layer.blur
+                    guard top > -3 else { continue }
+                    // Between the top of the wave and 3 points inside the edge.
+                    let a = layer.opacity * wave.strength * (Light.soft(top) - Light.soft(-(spot.out + 3 * bump) / layer.blur))
+                    color = color * (1 - a) + Light.shades[i % 3] * a
+                    alpha = alpha * (1 - a) + a
+                }
+            }
+            let at = spot.pixel * 4
+            for c in 0..<3 { pixels[at + c] = UInt8(color[c] * 255) }
+            pixels[at + 3] = UInt8(alpha * 255)
         }
-        return Path { path in
-            path.addLines(near.map { moved($0, wave.high * reach) } + near.reversed().map { moved($0, -3) })
-            path.closeSubpath()
-        }
+        guard let data = CGDataProvider(data: Data(pixels) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
+
+    /// How much light a blurred edge lets through, `z` blurs inside of it.
+    private static func soft(_ z: Double) -> Double {
+        z <= -4 ? 0 : z >= 4 ? 1 : table[Int((z + 4) * 64)]
+    }
+
+    private static let table = (0..<512).map { 1 / (1 + exp(-1.702 * ((Double($0) + 0.5) / 64 - 4))) }
 }

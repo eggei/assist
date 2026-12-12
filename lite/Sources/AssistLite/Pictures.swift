@@ -38,11 +38,13 @@ enum Pictures {
 
     private static var indicators: some View {
         VStack(alignment: .leading, spacing: 36) {
-            ForEach([(9, false, false, false), (10, false, false, true), (0, false, false, false), (9, true, false, false), (0, false, true, false)], id: \.0) { count, stale, out, glows in
+            let states = [(9, false, false, false), (10, false, false, true), (0, false, false, false), (9, true, false, false), (0, false, true, false)]
+            ForEach(states.indices, id: \.self) { i in
+                let (count, stale, out, glows) = states[i]
                 let size = CGSize(width: 186 + (count == 0 && !out ? PillView.bareWing : PillView.wing), height: 32)
                 PillView(count: count, isStale: stale, isSignedOut: out, height: 32).padding(.leading, 186)
                     .frame(width: size.width).background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
-                    .background(alignment: .top) { if glows { Glow(shape: size, moving: false) } }
+                    .background(alignment: .top) { if glows, let light = Light(size).image(at: 5) { Image(decorative: light, scale: 1).interpolation(.high) } }
             }
         }
         .padding(60)

@@ -1,16 +1,6 @@
-# assist lite: plan
+# assist lite
 
-A menu bar and notch app that shows which pull requests are waiting on you.
-Design: https://claude.ai/artifact/CiX5YKYR6dkFVBjpujw9Lo
-
-## Progress
-
-- [x] Rules (`lite/Sources/LiteCore`): compiles
-- [ ] Tests for the rules
-- [ ] GitHub client, refresh loop, saved list
-- [ ] List, menu bar icon, notch, glow, settings, shortcut, open at login
-- [ ] `script/bundle-lite.sh`, CI, README
-- [ ] PR 1: assist lite. PR 2, on top of it: remove the notch code from assist
+A menu bar and notch app that shows which pull requests are waiting on you. This is what it does and why. The code is in [`lite/`](../lite): the rules in `Sources/LiteCore`, with tests, and the app in `Sources/AssistLite`.
 
 ## What it shows
 
@@ -59,8 +49,8 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 | New comment | That comment, not the top of the PR |
 | Mention | The comment that mentions you; the issue or PR itself if you are mentioned in its description |
 
-- With several unseen comments, open the oldest one.
-- GitHub gives the address of each comment (`html_url` in REST, `url` in GraphQL; GraphQL checked 2026-12-12): `#issuecomment-…` for a comment, `#discussion_r…` for a comment on a line, `#pullrequestreview-…` for a review.
+- With several unseen comments, it opens the oldest one.
+- GitHub gives the address of each comment (`html_url`): `#issuecomment-…` for a comment, `#discussion_r…` for a comment on a line, `#pullrequestreview-…` for a review.
 
 ### Stacks
 
@@ -92,7 +82,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 - Only `⌃⌥⌘P` is global. The others work only while the list is open.
 - Register it with `RegisterEventHotKey`: no Accessibility permission needed.
-- No macOS shortcut that is switched on for this Mac uses `⌃⌥⌘P` (checked 2026-12-12). Other apps were not checked.
+- macOS does not use `⌃⌥⌘P` itself.
 - A new shortcut needs at least two modifiers, one of them `⌃` or `⌘`. Compare it with `CopySymbolicHotKeys` and refuse the ones macOS uses. `RegisterEventHotKey` does not report a clash: it accepted `⌘Space` in the test.
 - The list is a non-activating `NSPanel` that takes the keys while open and gives them back on close.
 - Hints sit next to what they do: footer, Reviewed row, Refresh, Settings, selected row.
@@ -128,7 +118,7 @@ The gray placeholder rows are only for the first check after sign-in, when there
 
 When limited or offline, keep the last list, dim the count, and say how old it is.
 
-To check while building: a push can make GitHub request code owners again by itself. That would look like a review request. Compare the event's actor and time with the push.
+After you review, one search can list the old request for a moment longer. A request only counts when something happened on the PR after your last review.
 
 ## Sign-in
 
@@ -138,12 +128,16 @@ The GitHub CLI login (`gh auth token`), read at launch and after a 401, is the o
 
 ## Stack
 
-Swift 6, SwiftUI in AppKit windows: `NSStatusItem` for the icon, a borderless `NSPanel` at the notch, `SMAppService` for login. The notch comes from `NSScreen.safeAreaInsets` and `auxiliaryTopLeftArea` / `auxiliaryTopRightArea`. No third-party packages to start.
+Swift 6, SwiftUI in AppKit windows: `NSStatusItem` for the icon, a borderless `NSPanel` at the notch, `SMAppService` for login. The notch comes from `NSScreen.safeAreaInsets` and `auxiliaryTopLeftArea` / `auxiliaryTopRightArea`. No third-party packages.
+
+The glow is worked out point by point in a small bitmap, 20 times a second. Blurring shapes with SwiftUI looked the same and took twice the work.
+
+`assist-lite --pictures folder` draws every state with made-up PRs into PNG files, to check a change to the looks. `ASSIST_LITE_HOME` moves the saved list, to try the app without touching yours.
 
 ## With assist
 
 - Two apps in one repository: `lite/` is a Swift package, assist stays in Rust. Neither needs the other to build, install or run.
-- assist lite opens at login. assist loses its own notch count, so the two never overlap.
+- assist lite opens at login: it is most useful while assist is closed.
 - Later: an `assist://` link, so a row can offer "Open in assist".
 
 ## Decided by default, easy to change

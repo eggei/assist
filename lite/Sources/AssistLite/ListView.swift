@@ -382,18 +382,15 @@ private struct Spinner: View {
     var isOn: Bool
     @Environment(\.accessibilityReduceMotion) private var isStill
     @State private var turns = 0.0
-    @State private var isTurning = false
 
     var body: some View {
-        Icon(kind: .refresh, size: 15).rotationEffect(.degrees(turns * 360)).onAppear(perform: turn).onChange(of: isOn) { turn() }
-    }
-
-    private func turn() {
-        guard isOn, !isTurning, !isStill else { return }
-        isTurning = true
-        withAnimation(.linear(duration: 0.7)) { turns += 1 } completion: {
-            isTurning = false
-            turn()
-        }
+        Icon(kind: .refresh, size: 15).rotationEffect(.degrees(turns * 360))
+            .task(id: isOn) {
+                // A canceled sleep ends the loop, and the turn that has begun still finishes.
+                while isOn, !isStill, !Task.isCancelled {
+                    withAnimation(.linear(duration: 0.7)) { turns += 1 }
+                    try? await Task.sleep(for: .milliseconds(700))
+                }
+            }
     }
 }

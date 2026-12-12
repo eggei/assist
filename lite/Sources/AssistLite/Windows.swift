@@ -167,12 +167,10 @@ final class Windows: NSObject, NSWindowDelegate {
             glow.contentView = nil
             return
         }
-        let m = Glow.margin
+        guard (glow.contentView as? GlowView)?.shape != shape else { return }
+        let m = GlowView.margin
         glow.setFrame(CGRect(x: origin.x - m, y: origin.y - m, width: shape.width + 2 * m, height: shape.height + m), display: false)
-        let view = NSHostingView(rootView: Glow(shape: shape, moving: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion))
-        view.sizingOptions = []
-        if let old = glow.contentView as? NSHostingView<Glow>, old.rootView.shape == shape { return }
-        glow.contentView = view
+        glow.contentView = GlowView(shape: shape)
         glow.orderFrontRegardless()
         pill.orderFrontRegardless()
     }

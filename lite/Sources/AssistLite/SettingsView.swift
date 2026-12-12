@@ -61,6 +61,7 @@ struct SettingsPage: View {
     }
 
     private var account: String {
+        if model.trouble == .noCLI { return "GitHub CLI is missing, so the list has stopped." }
         if model.isSignedOut { return "GitHub CLI is signed out, so the list has stopped." }
         return "\(model.login ?? "Signing in"), through GitHub CLI. Checks every 30 seconds."
     }

@@ -68,6 +68,7 @@ final class AppModel {
     /// Rows in the order the arrow keys walk them.
     var walk: [Row] { isSignedOut ? [] : board.waiting + (showsReviewed ? board.reviewed : []) }
     var summary: String {
+        if trouble == .noCLI { return "assist lite: GitHub CLI is missing" }
         if isSignedOut { return "assist lite: GitHub CLI is signed out" }
         return board.count == 0 ? "Nothing waiting on you" : "\(board.count) waiting on you"
     }
