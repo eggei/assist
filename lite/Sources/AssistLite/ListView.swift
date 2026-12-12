@@ -130,7 +130,7 @@ private struct ListPage: View {
                 }
                 if model.board.count == 0 {
                     VStack(spacing: 12) {
-                        HoopView(size: 64, ink: theme.ink, net: .full)
+                        HoopView(size: 64, ink: theme.ink, net: .full).opacity(0.3)
                         Text("New review requests, comments and mentions show up here.").lineSpacing(2).foregroundStyle(theme.muted).multilineTextAlignment(.center)
                     }
                     .padding(.init(top: 32, leading: 40, bottom: 26, trailing: 40))
@@ -169,30 +169,33 @@ private struct ListPage: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 16) {
-            if model.isSignedOut {
-                hint(["⌘ R"], "check again")
-            } else if !model.walk.isEmpty {
-                HStack(spacing: 4) {
-                    Keys("↑", "↓")
-                    Text("or")
-                    Keys("J", "K")
-                    Text("move").padding(.leading, 2)
+        HStack(spacing: 12) {
+            HStack(spacing: 12) {
+                if model.isSignedOut {
+                    hint(["⌘ R"], "check again")
+                } else if !model.walk.isEmpty {
+                    HStack(spacing: 4) {
+                        Keys("↑", "↓")
+                        Text("or")
+                        Keys("J", "K")
+                        Text("move").fixedSize().padding(.leading, 2)
+                    }
+                    hint(["↵"], "open")
+                } else {
+                    hint(model.shortcut.keys, "open anywhere")
                 }
-                hint(["↵"], "open")
-            } else {
-                hint(model.shortcut.keys, "opens this from anywhere")
+                Spacer(minLength: 0)
+                hint(["esc"], "close")
             }
-            Spacer(minLength: 0)
-            hint(["esc"], "close")
+            .accessibilityHidden(true)
+            QuitButton()
         }
         .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.horizontal, 16).frame(height: 37)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
-        .accessibilityHidden(true)
     }
 
     private func hint(_ keys: [String], _ word: String) -> some View {
-        HStack(spacing: 6) { Keys(keys); Text(word) }
+        HStack(spacing: 6) { Keys(keys); Text(word).fixedSize() }
     }
 }
 
@@ -207,7 +210,7 @@ private struct GroupView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Icon(kind: .stack, size: 13).foregroundStyle(theme.muted)
-                    Text("\(Text(group.isWhole ? "Stack of \(stack.size)" : "Part of a stack of \(stack.size)").fontWeight(.semibold).foregroundStyle(theme.ink))\(group.isWhole ? " · top first · on \(stack.base)" : " · \(group.rows.count) for you")")
+                    Text("\(Text(group.isWhole ? "Stack of \(stack.size)" : "Part of a stack of \(stack.size)").fontWeight(.semibold).foregroundStyle(theme.ink))\(group.isWhole ? " · on \(stack.base)" : " · \(group.rows.count) for you")")
                         .lineLimit(1)
                 }
                 .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.vertical, 4)

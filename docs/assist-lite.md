@@ -55,14 +55,15 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 ### Stacks
 
 - All PRs of the stack are in the section: "Stack of 3", solid rail, every PR listed.
-- Some of them: "Part of a stack of 5 · 2 for you", dashed rail, only those PRs, top first.
+- The bottom PR of the stack is at the bottom, and the others sit on it in order.
+- Some of them: "Part of a stack of 5 · 2 for you", dashed rail, only those PRs, in the same order.
 - One of them: a normal row with the stack icon and "in a stack".
 - Each section groups only its own PRs, so a full stack becomes a partial one as you review it.
 
 ## Indicator
 
 - **Icon**: a basketball in a hoop, seen from above. Rim and net are white or black to suit the background; only the ball is orange (`#e06a2c`). On a 100-unit grid: rim radius 44, ball radius 28.
-- **Nothing to check**: the hoop and the net, no ball and no number. The net follows a real one seen from above: each cord crosses its neighbors row by row and leaves an open ring. 8 hooks in the icon, 12 in the empty list.
+- **Nothing to check**: the hoop and the net, no ball and no number. The net follows a real one seen from above: each cord crosses its neighbors row by row and leaves an open ring. 8 hooks in the icon, 12 in the empty list, where it is faded to 30%.
 - Signed out: the same empty hoop with "!".
 - **At the notch** (setting, on by default): icon and number together, on the right. Nothing to check: the empty hoop alone, in a narrower tab.
 - **In the menu bar** (setting off, or a Mac without a notch): the same as an icon.
@@ -86,10 +87,11 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - A new shortcut needs at least two modifiers, one of them `⌃` or `⌘`. Compare it with `CopySymbolicHotKeys` and refuse the ones macOS uses. `RegisterEventHotKey` does not report a clash: it accepted `⌘Space` in the test.
 - The list is a non-activating `NSPanel` that takes the keys while open and gives them back on close.
 - Hints sit next to what they do: footer, Reviewed row, Refresh, Settings, selected row.
+- Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.
 
 ## Settings
 
-Show the count at the notch; glow when something new arrives; the shortcut; the list of keys; open at login; GitHub account; quit.
+Show the count at the notch; glow when something new arrives; the shortcut; the list of keys; open at login; GitHub account.
 
 ## Refresh: every 30 seconds
 

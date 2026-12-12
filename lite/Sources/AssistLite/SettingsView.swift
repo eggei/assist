@@ -51,12 +51,9 @@ struct SettingsPage: View {
         HStack {
             Text("assist lite \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")").foregroundStyle(theme.muted)
             Spacer()
-            Button { NSApp.terminate(nil) } label: {
-                HStack(spacing: 5) { Text("Quit").fontWeight(.medium); Keys("⌘ Q") }.padding(.horizontal, 7).frame(height: 28)
-            }
-            .buttonStyle(QuietStyle())
+            QuitButton()
         }
-        .font(.system(size: 12)).padding(.leading, 16).padding(.trailing, 8).frame(height: 41)
+        .font(.system(size: 12)).padding(.horizontal, 16).frame(height: 41)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
 

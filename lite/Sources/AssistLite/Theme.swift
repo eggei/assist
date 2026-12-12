@@ -13,6 +13,7 @@ struct Theme {
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e))
 
     static let orange = Color(nsColor: Hoop.ball)
+    static let red = Color(hex: 0xc4302b)
 }
 
 extension EnvironmentValues {
@@ -51,6 +52,19 @@ struct PushStyle: ButtonStyle {
             .background(isMain ? theme.ink : theme.button, in: .rect(cornerRadius: 7))
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(isMain ? theme.ink : theme.keyLine) }
             .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+/// Quits the app, from the bottom right of the list and of Settings. It has no key, so nothing quits by accident.
+struct QuitButton: View {
+    var body: some View { Button("Quit") { NSApp.terminate(nil) }.buttonStyle(Style()).help("Quit assist lite").accessibilityLabel("Quit assist lite") }
+
+    private struct Style: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize().foregroundStyle(.white)
+                .padding(.horizontal, 9).frame(height: 22).background(Theme.red, in: .rect(cornerRadius: 6))
+                .contentShape(.rect).opacity(configuration.isPressed ? 0.7 : 1)
+        }
     }
 }
 

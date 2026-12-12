@@ -242,7 +242,6 @@ final class AppModel {
             switch letter {
             case ",": page = page == .list ? .settings : .list
             case "r" where page == .list: refresh()
-            case "q": NSApp.terminate(nil)
             case "w": close()
             default: return false
             }

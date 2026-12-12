@@ -171,7 +171,7 @@ It needs macOS 14, Xcode 16 to build it, and `gh`, logged in.
 - **Needs your attention**: re-review requests, comments on PRs you reviewed, and mentions. Commits never notify.
 - Opening a comment or a mention goes right to it on GitHub and takes it off the list.
 - `⌃⌥⌘P` opens the list from any app. The arrow keys or `J` and `K` move, `↵` opens, `esc` closes. The list shows the other keys.
-- It opens at login. Its settings turn that off, move the count from the notch to the menu bar, and change the shortcut.
+- It opens at login. Its settings turn that off, move the count from the notch to the menu bar, and change the shortcut. The red **Quit** button closes the app.
 
 It asks GitHub every 30 seconds through REST, so it doesn't use the GraphQL points `gh pr` and assist need. The last list is kept in `~/Library/Application Support/assist lite`. [docs/assist-lite.md](docs/assist-lite.md) has every rule.
 
