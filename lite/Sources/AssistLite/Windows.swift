@@ -57,12 +57,46 @@ private final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+/// Stays where it is put: macOS would move a window that reaches into the menu bar below it.
+private final class OverlayPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
+/// The wide, soft shadow behind the list, on top of the small one macOS draws.
+private final class ShadeView: NSView {
+    static let margin: CGFloat = 170
+    private let shade = CALayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        shade.shadowOpacity = 0.6
+        shade.shadowRadius = 50
+        shade.shadowOffset = CGSize(width: 0, height: -28)
+        layer?.addSublayer(shade)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    /// The list is the window without its margin.
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        let list = bounds.insetBy(dx: ShadeView.margin, dy: ShadeView.margin)
+        guard list.width > 28, list.height > 28 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        shade.frame = bounds
+        shade.shadowPath = CGPath(roundedRect: list, cornerWidth: 14, cornerHeight: 14, transform: nil)
+        CATransaction.commit()
+    }
+}
+
 /// Shows the model on screen: at the notch, or as an icon in the menu bar, and the list below it.
 @MainActor
 final class Windows: NSObject, NSWindowDelegate {
     private let model: AppModel
     private let panel = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    private let pill = Windows.overlay(), glow = Windows.overlay()
+    private let pill = Windows.overlay(), glow = Windows.overlay(), shade = Windows.overlay()
     private var item: NSStatusItem?
     private var panelHeight: CGFloat = 0
     private var closedAt = Date.distantPast
@@ -86,6 +120,10 @@ final class Windows: NSObject, NSWindowDelegate {
         panel.level = .statusBar + 3
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.title = "assist lite"
+        // Under the menu bar, over everything else, and clicks go through it.
+        shade.level = .mainMenu + -1
+        shade.ignoresMouseEvents = true
+        shade.contentView = ShadeView()
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.findNotch(); self?.update() }
@@ -104,7 +142,7 @@ final class Windows: NSObject, NSWindowDelegate {
 
     /// A window that lies over the menu bar on every desktop.
     private static func overlay() -> NSPanel {
-        let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        let window = OverlayPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
@@ -210,6 +248,7 @@ final class Windows: NSObject, NSWindowDelegate {
                 closedAt = .now
                 panel.orderOut(nil)
                 panel.contentView = nil
+                shade.orderOut(nil)
             }
             return
         }
@@ -220,6 +259,8 @@ final class Windows: NSObject, NSWindowDelegate {
         panelHeight = min(500, place.space)
         panel.setFrame(frame(height: panelHeight), display: false)
         view.layoutSubtreeIfNeeded()
+        placeShade()
+        shade.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(nil)
     }
@@ -228,8 +269,11 @@ final class Windows: NSObject, NSWindowDelegate {
         guard height > 0, height != panelHeight else { return }
         panelHeight = height
         panel.setFrame(frame(height: height), display: true)
+        placeShade()
         DispatchQueue.main.async { [panel] in panel.invalidateShadow() }
     }
+
+    private func placeShade() { shade.setFrame(panel.frame.insetBy(dx: -ShadeView.margin, dy: -ShadeView.margin), display: true) }
 
     /// Where the list hangs: its middle, its top edge, the space below and the screen it is on.
     private func place() -> (middle: CGFloat, top: CGFloat, space: CGFloat, screen: CGRect)? {
