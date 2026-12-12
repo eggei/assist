@@ -67,7 +67,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - Signed out: the same empty hoop with "!".
 - **At the notch** (setting, on by default): icon and number together, on the right. Nothing to check: the empty hoop alone, in a narrower tab.
 - **In the menu bar** (setting off, or a Mac without a notch): the same as an icon.
-- **Glow**: when something new arrives, soft light rises from the edge of the notch in six long, low waves, two in each of three oranges: deep `#d24e12`, the ball's `#ee7a36`, light `#ffb067`. Each wave drifts along the edge, turns back, grows, shrinks and changes strength at its own uneven pace, and the pattern never repeats. Keep it subtle: about 4 to 19 pt high, fading out at the tips, some waves nearly invisible at any moment, over a faint line that is always there. It keeps going until you open the list, by click or by shortcut, and stops early if you deal with everything new on GitHub. If the list is already open: about 7 s, then it stops. Reduce Motion: the light stays still. No glow on first launch.
+- **Glow**: when something new arrives, soft light shows along the whole edge of the notch, about 2 pt thick at the ends and 10 pt in the middle. The swell stays in the middle. Only its outline moves, in small, uneven ripples, and the shades slide through it. They go from deep orange (`#d64e12`) outside to nearly white (`#fff7ee`) right at the edge, and the white is only a touch. The pattern never repeats. Keep it thin: 17 pt was too much. It keeps going until you open the list, by click or by shortcut, and stops early if you deal with everything new on GitHub. If the list is already open: about 7 s, then it stops. Reduce Motion: the light stays still. No glow on first launch.
 
 ## Keys
 
