@@ -76,7 +76,51 @@ Spacing scale, applied across the views:
   run the full width of a wide window.
 
 Light and dark: the app follows the system appearance (`Theme::sync_system_appearance`). Use
-only `Pal` fields and theme tokens, never hex colors, and check both appearances.
+only `Pal` fields and theme tokens, never hex colors, and check both appearances. The one
+place hex colors live is `apply_palette` in `theme.rs`: it sets the theme's tokens to the
+Figma palette ("In a stack · v2") after every appearance sync. Views still read `Pal`.
+
+## Inverted pyramid (supersedes the Overview, PR header and session notes below)
+
+The Overview reads top-down and every section is less essential than the one above it, so
+you can stop at any point. Understanding comes first, then what to check, then the decision.
+Figma: "In a stack · v2" (V1 one PR, V2 two PRs, V3 the whole stack) and its notes frame.
+
+Overview order (`render_overview`):
+
+1. In a stack: "What does the whole stack do?" with the stack's name and "N PRs into base"
+   on the right, the goal (`stack_goal`), a strip with one segment per PR in merge order
+   (this PR lit; others colored by their review), a position line with no PR numbers
+   ("7th of 11 · builds on the 6 PRs below it · 4 PRs build on it"), and the PR list, top
+   first, folded for stacks of more than 3.
+2. "What's this PR's part?" (in a stack) or "What does this PR do?": the lede (`part`, or
+   `overall` for older reviews), then "N to look at ↓ · reviewed <day>" and the primary
+   "Start walkthrough · N steps ⌘2" button.
+3. Back after new commits: "Since your review" (yellow rule) when a round might change your
+   review, with how to look at it; otherwise one quiet line: "There has been some activity
+   on the PR since you reviewed last, but none needs your attention."
+4. "How does it work?" (`how`, steps with file:line that open the file), "What does it
+   touch?" (`touches`: architecture, folders, services), "What needs a look?" (open
+   findings, click opens the walkthrough item), "Should it merge?" (`merge`).
+5. A divider, then folds: Conversation, Briefing, Activity.
+
+Author notes are not shown: the review reads them and puts what matters in the fields above.
+
+Header: the title, then one meta line "author · #n · head → base" (plus remote status and
+"reviewed an older head"), and two icon buttons, refresh and GitHub, with their keys in the
+tooltips. Re-review lives in the PR row's right-click menu (Re-review ⇧⌘R, Refresh ⌘R, Open
+on GitHub ⇧⌘O, Copy link, Mark as unseen).
+
+PR numbers in the Overview and session are links (`p.link`). Hovering one shows its number,
+its place in the stack, its title, author and review state; a click opens it in assist,
+⌘-click on GitHub.
+
+PR list: a stack's header line uses the stack's short name (`stack_name`); a row's number
+moves onto the meta line after the author; a "⇧↑ ⇧↓ move between PRs" hint sits at the
+bottom.
+
+Review session: suggested questions when the chat is empty (stack-aware for stacked PRs)
+and a "⇧⌘C quotes a selection" hint under the composer.
 
 ## Area by area
 

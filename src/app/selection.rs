@@ -181,6 +181,7 @@ mod tests {
                     cost_usd: 0.,
                     created_at: chrono::Utc::now(),
                     worktree: None,
+                    ..Default::default()
                 });
                 ws.prs.insert(key.clone(), rec);
                 let state = cx.new(|cx| DiffState::new(DiffFile::parse(PATCH).unwrap(), cx));

@@ -265,6 +265,7 @@ mod tests {
             cost_usd: 0.0,
             created_at: Utc::now(),
             worktree: None,
+            ..Default::default()
         });
         rec.status = ReviewStatus::Reviewed;
         rec

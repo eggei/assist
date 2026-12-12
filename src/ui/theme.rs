@@ -27,6 +27,10 @@ pub(super) struct Pal {
     /// Behind every find match, and behind the current one.
     pub find: Hsla,
     pub find_current: Hsla,
+    /// Body text: a step of a list, the detail of a finding. Between `fg` and `muted`.
+    pub body: Hsla,
+    /// A PR number that opens that PR.
+    pub link: Hsla,
 }
 
 impl Pal {
@@ -49,8 +53,82 @@ impl Pal {
             selected: t.list_active,
             find: t.yellow.opacity(0.3),
             find_current: t.yellow.mix(t.red, 0.5).opacity(0.6),
+            body: if t.is_dark() { rgb(0xc4c4c9).into() } else { t.foreground.mix(t.muted_foreground, 0.75) },
+            link: t.link,
         }
     }
+}
+
+/// The dark palette from the design (Figma "Inverted pyramid · in a stack · v2"): a
+/// near-black window, a slightly lighter sidebar, title bar and review session, quiet
+/// borders, three text levels and one link blue. Applied over gpui-kit's dark theme each
+/// time the appearance syncs, because a sync reloads the theme's own colors. Light mode
+/// keeps gpui-kit's colors, with only the link blue made to match.
+pub(crate) fn apply_palette(cx: &mut App) {
+    gpui_kit::component::Theme::update(cx, |t| {
+        if !t.is_dark() {
+            t.link = rgb(0x2f6fd6).into();
+            t.link_hover = t.link;
+            return;
+        }
+        let c = |hex: u32| -> Hsla { rgb(hex).into() };
+        let (bg, panel, field, border) = (c(0x161618), c(0x1b1b1e), c(0x242428), c(0x2c2c31));
+        let (fg, muted) = (c(0xededef), c(0x94949b));
+        let (popup, hover, active) = (c(0x1f1f23), c(0x222226), c(0x26262b));
+        t.background = bg;
+        t.foreground = fg;
+        t.muted_foreground = muted;
+        t.border = border;
+        t.window_border = c(0x34343a);
+        t.sidebar = panel;
+        t.sidebar_border = border;
+        t.sidebar_foreground = fg;
+        t.title_bar = panel;
+        t.title_bar_border = border;
+        t.tab_bar = bg;
+        t.tab = bg;
+        t.tab_active = bg;
+        t.tab_active_foreground = fg;
+        t.tab_foreground = muted;
+        t.status_bar = panel;
+        t.status_bar_border = border;
+        t.secondary = field;
+        t.secondary_hover = c(0x2a2a2f);
+        t.secondary_active = c(0x2e2e34);
+        t.secondary_foreground = fg;
+        t.muted = field;
+        t.input = border;
+        t.colors.list = bg;
+        t.list_hover = hover;
+        t.list_active = active;
+        t.list_active_border = active;
+        t.list_even = bg;
+        t.list_head = panel;
+        t.popover = popup;
+        t.popover_foreground = fg;
+        t.accent = c(0x2e2e34);
+        t.accent_foreground = fg;
+        t.primary = fg;
+        t.primary_hover = c(0xffffff);
+        t.primary_active = c(0xd9d9dc);
+        t.primary_foreground = bg;
+        t.button_primary = fg;
+        t.button_primary_hover = c(0xffffff);
+        t.button_primary_active = c(0xd9d9dc);
+        t.button_primary_foreground = bg;
+        t.link = c(0x7aa7f0);
+        t.link_hover = c(0x9bbdf4);
+        t.link_active = c(0x7aa7f0);
+        t.red = c(0xec6a6a);
+        t.danger = t.red;
+        t.green = c(0x5fb87a);
+        t.success = t.green;
+        t.yellow = c(0xe2b35c);
+        t.warning = t.yellow;
+        t.blue = c(0x7aa7f0);
+        t.scrollbar_thumb = c(0x34343a);
+        t.scrollbar_thumb_hover = c(0x44444b);
+    });
 }
 
 /// Text the reader can select and copy (Cmd-C). Plain `div().child(text)` can't be selected.

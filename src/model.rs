@@ -422,7 +422,19 @@ pub struct WalkItem {
     pub status: ItemStatus,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// One step of how a PR works, in the order the code runs, with where it happens.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HowStep {
+    pub text: String,
+    /// The file the step happens in, as in the diff. Empty when it isn't one place.
+    #[serde(default)]
+    pub file: String,
+    /// The step's first line in that file, in the new version. 0 when there is none.
+    #[serde(default)]
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Review {
     pub head_sha: String,
     /// The PR's title as Review Assist would write it, from the code rather than the author's text.
@@ -439,6 +451,26 @@ pub struct Review {
     /// Detailed summary for the review session: what changed, how it affects the rest of the app.
     pub agent_summary: String,
     pub overall: String,
+    /// What the PR does, in one or two sentences a newcomer understands; for a stacked PR,
+    /// its part in the stack. The Overview's first answer. Empty in reviews made before it
+    /// was asked for, which show `overall` instead.
+    #[serde(default)]
+    pub part: String,
+    /// How the change works, step by step in the order the code runs.
+    #[serde(default)]
+    pub how: Vec<HowStep>,
+    /// What the change touches: services, data, users, config, size. Short phrases.
+    #[serde(default)]
+    pub touches: Vec<String>,
+    /// Whether it should merge, and on what condition.
+    #[serde(default)]
+    pub merge: String,
+    /// For a stacked PR: what the whole stack does, in one sentence. Empty otherwise.
+    #[serde(default)]
+    pub stack_goal: String,
+    /// For a stacked PR: a name for the stack of two or three words ("Chirp narration").
+    #[serde(default)]
+    pub stack_name: String,
     /// The Review Assist session that made the review. Escalations resume it.
     #[serde(alias = "smart_session_id")]
     pub assist_session_id: String,
@@ -448,6 +480,14 @@ pub struct Review {
     /// None for reviews made before per-commit worktrees (they ran in the legacy folder).
     #[serde(default)]
     pub worktree: Option<PathBuf>,
+}
+
+impl Review {
+    /// The Overview's first answer: what the PR does (its part, for a stacked PR). Reviews
+    /// made before that was asked for give their verdict instead.
+    pub fn lede(&self) -> &str {
+        if self.part.trim().is_empty() { &self.overall } else { &self.part }
+    }
 }
 
 /// Where a walkthrough goes on after item `id` is handled: the first open item after it,
@@ -471,7 +511,7 @@ pub enum RoundKind {
 
 /// A walkthrough besides the review's own: most often of the commits pushed after the last
 /// walkthrough, so you see what changed without losing the walkthrough you read.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Round {
     #[serde(default)]
     pub kind: RoundKind,
@@ -496,6 +536,14 @@ pub struct Round {
     /// Briefing on the new commits for the review session.
     #[serde(default)]
     pub agent_summary: String,
+    /// Whether the new commits might change the reviewer's last review: new behavior, a fix
+    /// to something they flagged, a new problem. False for CI, lint, test and comment fixes
+    /// and rebases. None in rounds made before it was asked, which count as significant.
+    #[serde(default)]
+    pub significant: Option<bool>,
+    /// For a significant round: how to look at it, e.g. which items to read again.
+    #[serde(default)]
+    pub how_to_look: String,
     /// The Review Assist session that made it: the review's own, resumed, or a new one.
     #[serde(default)]
     pub assist_session_id: String,
@@ -524,7 +572,18 @@ impl Round {
             cost_usd: r.cost_usd,
             created_at: r.created_at,
             worktree: r.worktree,
+            ..Default::default()
         }
+    }
+
+    /// Whether the round might change the reviewer's last review. The model's word for it,
+    /// except that a round with an open issue, risk or question always counts. Rounds made
+    /// before the model was asked count too.
+    pub fn needs_attention(&self) -> bool {
+        let flags = self.walkthrough.iter().any(|i| {
+            matches!(i.kind, ItemKind::Issue | ItemKind::Risk | ItemKind::Question) && i.status == ItemStatus::Open
+        });
+        self.significant.unwrap_or(true) || flags
     }
 
     /// What the round covers, e.g. "3 commits since abc1234", or "rebased since abc1234".
@@ -1061,7 +1120,63 @@ pub struct PrRecord {
     pub read_only: bool,
 }
 
+/// A place in a list as a word: "1st", "2nd", "3rd", "4th", "11th", "12th", "21st".
+pub fn ordinal(n: usize) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// What happened on a reviewed PR since its review, for the top of the Overview.
+#[derive(Debug)]
+pub enum SinceReview<'a> {
+    /// Nothing walked through since the review.
+    Nothing,
+    /// New commits were walked through, but none of them needs the reviewer's attention:
+    /// CI, lint or test fixes, rebases.
+    Quiet,
+    /// The rounds since the review that might change it, oldest first.
+    Changed(Vec<&'a Round>),
+}
+
 impl PrRecord {
+    /// Where the PR's review stands, in a few words: "Not reviewed", "Reviewing…",
+    /// "Reviewed, no findings", "Reviewed · 1 issue, 2 risks". Counts open findings of the
+    /// review and the walkthroughs after it.
+    pub fn review_state(&self) -> String {
+        if matches!(self.status, ReviewStatus::Reviewing | ReviewStatus::Queued) {
+            return "Reviewing…".into();
+        }
+        if self.review.is_none() {
+            return "Not reviewed".into();
+        }
+        let open: Vec<&WalkItem> = self.current_items().filter(|i| i.status == ItemStatus::Open).collect();
+        let mut parts = Vec::new();
+        for (kind, word) in [(ItemKind::Issue, "issue"), (ItemKind::Risk, "risk"), (ItemKind::Question, "question")] {
+            let n = open.iter().filter(|i| i.kind == kind).count();
+            if n > 0 {
+                parts.push(format!("{n} {word}{}", if n == 1 { "" } else { "s" }));
+            }
+        }
+        if parts.is_empty() { "Reviewed, no findings".into() } else { format!("Reviewed · {}", parts.join(", ")) }
+    }
+
+    /// See [`SinceReview`]. Only walkthroughs of new commits count, not earlier reviews.
+    pub fn since_review(&self) -> SinceReview<'_> {
+        let rounds: Vec<&Round> =
+            self.follow_ups().map(|(_, r)| r).filter(|r| r.kind == RoundKind::NewCommits).collect();
+        if rounds.is_empty() {
+            return SinceReview::Nothing;
+        }
+        let changed: Vec<&Round> = rounds.into_iter().filter(|r| r.needs_attention()).collect();
+        if changed.is_empty() { SinceReview::Quiet } else { SinceReview::Changed(changed) }
+    }
+
     pub fn new(info: PrInfo) -> Self {
         Self {
             info,
@@ -1374,6 +1489,7 @@ mod tests {
             cost_usd: 0.,
             created_at: Utc::now(),
             worktree: None,
+            ..Default::default()
         };
         assert_eq!(next_open_after(&r.walkthrough, "W2"), Some(3), "skips handled items");
         assert_eq!(next_open_after(&r.walkthrough, "w2"), Some(3), "ids as the session writes them");
@@ -1416,6 +1532,7 @@ mod tests {
             cost_usd: 0.,
             created_at: at(day),
             worktree: Some(PathBuf::from(format!("/wt/{head}"))),
+            ..Default::default()
         }
     }
 
@@ -1435,6 +1552,7 @@ mod tests {
             cost_usd: 0.,
             created_at: at(day),
             worktree: Some(PathBuf::from(format!("/wt/{head}"))),
+            ..Default::default()
         }
     }
 
@@ -1646,6 +1764,83 @@ mod tests {
         assert_eq!(ReviewEvent::RequestChanges.refusal(&draft, false), None);
         assert!(ReviewEvent::Approve.refusal(&draft, true).is_some(), "not on your own PR");
         assert_eq!(ReviewEvent::Comment.refusal(&draft, true), None);
+    }
+
+    #[test]
+    fn only_rounds_that_might_change_the_review_need_attention() {
+        let mut rec = PrRecord::new(crate::actions::tests::info(7));
+        rec.info.head_sha = "aaa".into();
+        rec.set_review(review_at("aaa", 1, 1));
+        assert!(matches!(rec.since_review(), SinceReview::Nothing));
+
+        // CI and lint fixes: the model says they don't matter and they flag nothing.
+        let quiet = |since: &str, head: &str, day| Round { significant: Some(false), ..round_at(since, head, day, 0) };
+        rec.add_round(quiet("aaa", "bbb", 2));
+        rec.add_round(quiet("bbb", "ccc", 3));
+        assert!(matches!(rec.since_review(), SinceReview::Quiet));
+
+        // A round the model calls insignificant but that raises a risk still counts.
+        let mut flagged = quiet("ccc", "ddd", 4);
+        flagged.walkthrough.push(walk_item(1, ItemKind::Risk));
+        assert!(flagged.needs_attention());
+        flagged.walkthrough[0].status = ItemStatus::Resolved;
+        assert!(!flagged.needs_attention(), "a handled risk no longer does");
+
+        // A significant round shows, and only it.
+        rec.add_round(Round {
+            significant: Some(true),
+            how_to_look: "Read W3.".into(),
+            ..round_at("ccc", "ddd", 4, 0)
+        });
+        match rec.since_review() {
+            SinceReview::Changed(r) => assert_eq!(r.iter().map(|r| r.head_sha.as_str()).collect::<Vec<_>>(), ["ddd"]),
+            other => panic!("expected a change, got {other:?}"),
+        }
+
+        // Rounds from before the model was asked about it count as significant.
+        let old: Round = serde_json::from_value(serde_json::json!({
+            "head_sha": "x", "walkthrough": [], "overall": "o", "created_at": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        assert_eq!((old.significant, old.how_to_look.as_str()), (None, ""));
+        assert!(old.needs_attention());
+    }
+
+    #[test]
+    fn reviews_without_the_overview_fields_still_load_and_lead_with_the_verdict() {
+        let old = r#"{"head_sha": "a", "title": "T", "description": "D", "walkthrough": [],
+            "agent_summary": "", "overall": "Merge it.", "assist_session_id": "s", "cost_usd": 0.0,
+            "created_at": "2026-01-01T00:00:00Z"}"#;
+        let r: Review = serde_json::from_str(old).unwrap();
+        assert!(r.part.is_empty() && r.how.is_empty() && r.touches.is_empty() && r.merge.is_empty());
+        assert!(r.stack_goal.is_empty() && r.stack_name.is_empty());
+        assert_eq!(r.lede(), "Merge it.");
+        let r = Review { part: "Adds a cache.".into(), ..r };
+        assert_eq!(r.lede(), "Adds a cache.");
+    }
+
+    #[test]
+    fn places_read_as_ordinals() {
+        let words: Vec<String> = [1, 2, 3, 4, 7, 11, 12, 13, 21, 22, 23, 101, 111].map(ordinal).into();
+        assert_eq!(
+            words,
+            ["1st", "2nd", "3rd", "4th", "7th", "11th", "12th", "13th", "21st", "22nd", "23rd", "101st", "111th"]
+        );
+    }
+
+    #[test]
+    fn the_review_state_counts_open_findings() {
+        let mut rec = PrRecord::new(crate::actions::tests::info(8));
+        assert_eq!(rec.review_state(), "Not reviewed");
+        rec.info.head_sha = "aaa".into();
+        rec.set_review(review_at("aaa", 1, 2));
+        assert_eq!(rec.review_state(), "Reviewed · 2 issues");
+        rec.review.as_mut().unwrap().walkthrough[0].status = ItemStatus::Resolved;
+        rec.review.as_mut().unwrap().walkthrough[1].status = ItemStatus::Dismissed;
+        assert_eq!(rec.review_state(), "Reviewed, no findings");
+        rec.info.head_sha = "bbb".into();
+        rec.add_round(round_at("aaa", "bbb", 2, 1));
+        assert_eq!(rec.review_state(), "Reviewed · 1 risk", "the walkthroughs since count too");
     }
 
     #[test]

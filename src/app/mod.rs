@@ -57,7 +57,7 @@ pub use row_menu::RowMenu;
 pub use selection::SelectionBar;
 pub use session::{Asked, Streaming};
 pub use shortcuts::{
-    ApproveReview, AskInClaudeCode, AskReviewSession, NextPr, OpenOnGithub, PreviousPr, RefreshPr, ShowFiles,
+    ApproveReview, AskInClaudeCode, AskReviewSession, NextPr, OpenOnGithub, PreviousPr, ReReview, RefreshPr, ShowFiles,
     ShowOverview, ShowReview, ShowWalkthrough,
 };
 pub use threads::{ReplyBox, ThreadsUi};
@@ -165,6 +165,11 @@ pub struct Workspace {
     /// One editor per prompt, made when first opened.
     prompt_editors: HashMap<&'static str, Entity<TextareaState>>,
     pub show_briefing: bool,
+    /// The Overview's folds below the divider: the conversation and the activity log.
+    pub show_conversation: bool,
+    pub show_activity: bool,
+    /// The Overview lists every PR of a stack of more than three only when asked.
+    pub show_stack_list: bool,
     pub focused_item: Option<String>,
     /// Handled walkthrough items opened up again, by `<pr>|<item>`. Other handled items
     /// show as one line.
@@ -413,6 +418,7 @@ impl Workspace {
         // Follow the system's light or dark appearance as it changes.
         subs.push(cx.observe_window_appearance(window, |_, window, cx| {
             Theme::sync_system_appearance(Some(window), cx);
+            crate::ui::apply_palette(cx);
         }));
         // Remember where the window is; saved with the rest of the settings on quit.
         subs.push(cx.observe_window_bounds(window, |this, window, _| {
@@ -484,6 +490,9 @@ impl Workspace {
             prompt_key: prompts::REVIEW,
             prompt_editors: HashMap::new(),
             show_briefing: false,
+            show_conversation: false,
+            show_activity: false,
+            show_stack_list: false,
             focused_item: None,
             expanded_items: HashSet::new(),
             handled_now: None,
@@ -1339,6 +1348,20 @@ impl Workspace {
                 self.focused_item = Some(id);
             }
         }
+        cx.notify();
+    }
+
+    /// Opens the walkthrough at item `id`, in whichever walkthrough holds it.
+    pub fn open_item(&mut self, key: &str, id: &str, cx: &mut Context<Self>) {
+        self.tab = Tab::Walkthrough;
+        self.walk_shown.remove(key);
+        if let Some(rec) = self.rec(key) {
+            let walk = rec.current_walks().into_iter().find(|w| rec.walk_items(*w).iter().any(|i| i.id == id));
+            if let Some(w) = walk.filter(|w| Some(*w) != rec.latest_walk()) {
+                self.walk_shown.insert(key.to_string(), w);
+            }
+        }
+        self.focused_item = Some(id.to_string());
         cx.notify();
     }
 

@@ -784,6 +784,7 @@ mod launch_tests {
             cost_usd: 0.0,
             created_at: chrono::Utc::now(),
             worktree: None,
+            ..Default::default()
         });
         let start = Launch::new("/w".into(), "5f0c".into(), Some(message.clone()), &cfg, &rec, false, true);
         assert_eq!(start.new_name, Some(crate::agent::session_name(&rec)));

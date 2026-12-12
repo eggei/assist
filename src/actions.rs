@@ -271,6 +271,7 @@ pub(crate) mod tests {
             cost_usd: 0.,
             created_at: chrono::Utc::now(),
             worktree: None,
+            ..Default::default()
         });
         rec
     }

@@ -297,6 +297,27 @@ pub struct StackNav<'a> {
     pub entries: Vec<StackEntry<'a>>,
     /// The branch the bottom PR merges into, when known.
     pub base: Option<String>,
+    /// What the whole stack does and its short name, from the newest review of a PR in it
+    /// that says. None before any of them was reviewed with it.
+    pub story: Option<StackStory>,
+}
+
+/// What a stack does, as Review Assist put it when it reviewed one of its PRs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackStory {
+    /// Two or three words, e.g. "Chirp narration". May be empty.
+    pub name: String,
+    /// One sentence.
+    pub goal: String,
+}
+
+/// The newest stack story among `recs`' reviews, or None when none has one.
+pub fn stack_story<'a>(recs: impl IntoIterator<Item = &'a PrRecord>) -> Option<StackStory> {
+    recs.into_iter()
+        .filter_map(|r| r.review.as_ref())
+        .filter(|r| !r.stack_goal.trim().is_empty())
+        .max_by_key(|r| r.created_at)
+        .map(|r| StackStory { name: r.stack_name.trim().to_string(), goal: r.stack_goal.trim().to_string() })
 }
 
 /// The whole stack `current` is in: the PRs of it that assist keeps (`kept`, in list order,
@@ -344,7 +365,8 @@ pub fn stack_nav<'a>(current: &'a PrRecord, kept: impl IntoIterator<Item = &'a P
     let base = stack.base.clone().or_else(|| {
         entries.last().filter(|(position, _)| *position == 1).and_then(|(_, e)| Some(e.rec?.info.base.clone()))
     });
-    Some(StackNav { entries: entries.into_iter().map(|(_, e)| e).collect(), base })
+    let story = stack_story(entries.iter().filter_map(|(_, e)| e.rec));
+    Some(StackNav { entries: entries.into_iter().map(|(_, e)| e).collect(), base, story })
 }
 
 /// The page of PR `number` in the repo of the PR whose page is `url`.
@@ -375,6 +397,26 @@ pub fn split_reviewed(groups: Vec<Vec<PrRecord>>) -> (Vec<Vec<PrRecord>>, Vec<Ve
 mod tests {
     use super::*;
     use crate::actions::tests::info;
+
+    #[test]
+    fn the_stack_story_comes_from_the_newest_review_that_tells_it() {
+        let with = |n: u64, goal: &str, name: &str, mins: i64| {
+            let mut rec = crate::actions::tests::reviewed();
+            rec.info = info(n);
+            let r = rec.review.as_mut().unwrap();
+            r.stack_goal = goal.into();
+            r.stack_name = name.into();
+            r.created_at = chrono::Utc::now() - chrono::Duration::minutes(mins);
+            rec
+        };
+        let old = with(1, "Old goal", "Old", 60);
+        let new = with(2, " New goal ", "New", 5);
+        let silent = with(3, "", "", 0);
+        let unreviewed = PrRecord::new(info(4));
+        let story = stack_story([&old, &new, &silent, &unreviewed]).unwrap();
+        assert_eq!((story.goal.as_str(), story.name.as_str()), ("New goal", "New"));
+        assert!(stack_story([&silent, &unreviewed]).is_none(), "nothing to tell before a review says");
+    }
 
     fn poll(first_full: bool) -> Poll<'static> {
         Poll { repo: Path::new("/r"), kind: SourceKind::Gh, first_full, auto_review: true }

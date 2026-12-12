@@ -19,6 +19,7 @@ actions!(
         AskInClaudeCode,
         OpenOnGithub,
         RefreshPr,
+        ReReview,
         NextPr,
         PreviousPr,
         ShowOverview,
@@ -56,6 +57,7 @@ fn key_bindings(s: Shortcut, combo: &Combo, cx: &App) -> Vec<KeyBinding> {
         Shortcut::AskSession => vec![(Box::new(AskReviewSession), None)],
         Shortcut::AskInClaudeCode => vec![(Box::new(AskInClaudeCode), Some(format!("{SESSION_INPUT} > Input")))],
         Shortcut::RefreshPr => vec![(Box::new(RefreshPr), None)],
+        Shortcut::ReReview => vec![(Box::new(ReReview), None)],
         Shortcut::OpenOnGithub => vec![(Box::new(OpenOnGithub), None)],
         // Outside a text box: inside one, its own Shift+Up/Down (extend the selection) is bound in
         // a deeper context, so it wins.
@@ -254,6 +256,18 @@ impl Workspace {
             return;
         }
         self.refresh_pr(&key, cx);
+    }
+
+    /// Reviews the open PR again, unless a review of it is already running or waiting.
+    pub fn re_review_by_shortcut(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone() else { return };
+        if self.show_settings || self.show_prompts {
+            return;
+        }
+        let busy = self.rec(&key).is_some_and(|r| matches!(r.status, ReviewStatus::Reviewing | ReviewStatus::Queued));
+        if !busy {
+            self.request_review(&key, cx);
+        }
     }
 
     /// Selects the PR below (or above) the one selected in the PR list, as clicking it does,
@@ -671,23 +685,22 @@ mod tests {
             })
         });
         draw(cx);
-        assert!(cx.debug_bounds("keys-⇧⌘O").is_some(), "Open on GitHub shows its keys");
-        assert!(cx.debug_bounds("keys-⌘R").is_some(), "the refresh button shows its keys");
+        // The header's icon buttons keep their keys in their tooltips; the Overview's Review
+        // button shows them.
+        assert!(cx.debug_bounds("keys-⇧⌘R").is_some(), "Review shows its keys");
 
         let set = |cx: &mut VisualTestContext, combo: Option<&str>| {
             cx.update(|_, cx| {
-                ws.update(cx, |ws, cx| {
-                    ws.set_shortcut(Shortcut::OpenOnGithub, combo.map(|c| Combo::parse(c).unwrap()), cx)
-                })
+                ws.update(cx, |ws, cx| ws.set_shortcut(Shortcut::ReReview, combo.map(|c| Combo::parse(c).unwrap()), cx))
             });
             draw(cx);
         };
         set(cx, Some("alt-cmd-g"));
-        assert!(cx.debug_bounds("keys-⇧⌘O").is_none());
+        assert!(cx.debug_bounds("keys-⇧⌘R").is_none());
         assert!(cx.debug_bounds("keys-⌥⌘G").is_some());
         set(cx, None);
         assert!(cx.debug_bounds("keys-⌥⌘G").is_none(), "no keys, no hint");
-        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::OpenOnGithub, cx)));
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.reset_shortcut(Shortcut::ReReview, cx)));
 
         // Approve, in the Review tab.
         cx.update(|_, cx| ws.update(cx, |ws, _| ws.tab = Tab::Review));

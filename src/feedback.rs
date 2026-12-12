@@ -249,7 +249,6 @@ pub enum Block {
     Verdict,
     /// Review Assist's title and description.
     Description,
-    AuthorNotes,
     /// A walkthrough item, by id.
     Item(String),
     Briefing,
@@ -263,7 +262,6 @@ impl Block {
         match self {
             Block::Verdict => "verdict".into(),
             Block::Description => "description".into(),
-            Block::AuthorNotes => "author-notes".into(),
             Block::Item(id) => format!("item-{id}"),
             Block::Briefing => "briefing".into(),
             Block::Chat(i) => format!("chat-{i}"),
@@ -274,7 +272,6 @@ impl Block {
         match self {
             Block::Verdict => "Verdict".into(),
             Block::Description => "Title and description".into(),
-            Block::AuthorNotes => "Notes from the author".into(),
             Block::Item(id) => format!("Walkthrough item {id}"),
             Block::Briefing => "Briefing for the review session".into(),
             Block::Chat(i) => format!("Chat message {}", i + 1),
@@ -298,9 +295,8 @@ impl Block {
         }
         let r = rec.review.as_ref()?;
         Some(match self {
-            Block::Verdict => r.overall.clone(),
+            Block::Verdict => r.lede().to_string(),
             Block::Description => format!("Title: {}\n\n{}", r.title, r.description),
-            Block::AuthorNotes => r.author_notes.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"),
             Block::Item(id) => {
                 let i = r.walkthrough.iter().find(|i| &i.id == id)?;
                 format!(
@@ -555,6 +551,7 @@ mod tests {
             cost_usd: 1.0,
             created_at: Utc::now(),
             worktree: None,
+            ..Default::default()
         });
         let msg = |role, text: &str, context: Option<&str>| ChatMsg::new(role, text, context.map(str::to_string));
         r.chat = vec![

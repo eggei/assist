@@ -58,7 +58,10 @@ impl Workspace {
     pub(super) fn render_chat_log(&mut self, p: &Pal, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(key) = self.selected.clone() else { return div().into_any_element() };
         // Only what the messages need: the record also holds the review and the walkthroughs.
-        let Some((chat, repo)) = self.rec(&key).map(|r| (r.chat.clone(), r.info.repo_name.clone())) else {
+        let Some((chat, repo, stacked, reviewed)) = self
+            .rec(&key)
+            .map(|r| (r.chat.clone(), r.info.repo_name.clone(), r.info.stack.is_some(), r.review.is_some()))
+        else {
             return div().into_any_element();
         };
         if chat.len() != self.last_chat_len {
@@ -77,6 +80,31 @@ impl Workspace {
             msgs = msgs.child(div().text_xs().text_color(p.muted).child(
                 "Ask anything about this PR. It can also act on it, for example “approve with a short note” or “resolve W2”.",
             ));
+            if reviewed {
+                let mut list = v_flex().gap_1().child(div().text_xs().text_color(p.faint).child("Try asking"));
+                for (i, q) in suggestions(stacked).into_iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .id(sid(format!("suggest-{i}")))
+                            .px_2()
+                            .py_1()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(p.border)
+                            .text_sm()
+                            .text_color(p.body)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.elevated))
+                            .child(q)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.chat_input.update(cx, |s, cx| s.set_value(q, window, cx));
+                                let focus = this.chat_input.read(cx).focus_handle(cx);
+                                window.focus(&focus, cx);
+                            })),
+                    );
+                }
+                msgs = msgs.child(list);
+            }
         }
         let scroll = self.chat_scroll.clone();
         for (i, m) in chat.iter().enumerate() {
@@ -182,6 +210,7 @@ impl Workspace {
         let resume = self.resume_command(&key);
         let busy = self.chat_busy.get(&key).cloned();
         let msgs = self.part_element(Part::ChatLog, cx);
+        let quote = self.shortcut(Shortcut::AskSession).map(|c| c.symbols());
 
         let mut pending = v_flex().gap_1();
         for a in &actions {
@@ -312,13 +341,47 @@ impl Workspace {
                                         .on_click(cx.listener(|this, _, window, cx| this.chat_ask_in_claude_code(window, cx))),
                                 )
                             }),
-                    ),
+                    )
+                    .when_some(quote, |d, q| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "composer-hints".into())
+                                .text_xs()
+                                .text_color(p.faint)
+                                .child(format!("{q} quotes a selection")),
+                        )
+                    }),
             )
+    }
+}
+
+/// Questions to start a review session with. A PR in a stack gets ones about its place.
+pub(crate) fn suggestions(stacked: bool) -> Vec<&'static str> {
+    if stacked {
+        vec![
+            "How does this PR fit the stack?",
+            "What here do the PRs above it rely on?",
+            "Which PR should I review next?",
+        ]
+    } else {
+        vec![
+            "Walk me through the riskiest change",
+            "How do the new parts fit the existing code?",
+            "What would you test by hand?",
+        ]
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stacked_pr_gets_questions_about_its_place() {
+        let stacked = super::suggestions(true);
+        assert!(stacked.iter().any(|q| q.contains("stack")));
+        assert!(stacked.iter().any(|q| q.contains("next")));
+        assert!(super::suggestions(false).iter().all(|q| !q.contains("stack")));
+    }
+
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
