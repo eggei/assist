@@ -44,5 +44,6 @@ default:
     let delegate = Delegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
-    app.run()
+    // The app only holds its delegate weakly.
+    withExtendedLifetime(delegate) { app.run() }
 }
