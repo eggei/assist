@@ -338,7 +338,11 @@ mod tests {
         });
         let shown = ws.read_with(cx, |ws, _| (comments(ws, &key), ws.conversation_loading(&key)));
         assert_eq!(shown, (Some(vec!["Cached words".to_string()]), true), "the cached comments, while they're fetched");
-        draw(cx);
+        // Not `draw`, which runs what is waiting first: once GitHub has answered and the earlier
+        // diff isn't read yet, nothing is updating for a moment.
+        cx.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
         assert!(cx.debug_bounds("pr-updating").is_some(), "the header says it's updating");
 
         // The head's diff has to be made; the earlier head's shows meanwhile.
