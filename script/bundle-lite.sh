@@ -39,6 +39,7 @@ cp "$built" "$APP/Contents/MacOS/$BINARY"
 iconutil -c icns "$iconset" -o "$APP/Contents/Resources/$BINARY.icns"
 
 # LSUIElement: no Dock icon and no menus, only the notch or the menu bar.
+# NSAppleEventsUsageDescription: without it macOS refuses to let Chat control the terminal.
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -57,6 +58,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Chat opens a window in your terminal, and brings it back to the front.</string>
 </dict>
 </plist>
 PLIST

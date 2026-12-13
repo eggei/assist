@@ -3,6 +3,7 @@ import LiteCore
 import Network
 import Observation
 import ServiceManagement
+import UniformTypeIdentifiers
 
 /// Everything the windows show, and everything you can do.
 @MainActor @Observable
@@ -10,6 +11,20 @@ final class AppModel {
     enum Page { case list, settings }
     enum Tab { case reviews, mine }
     enum Recording: Equatable { case off, waiting, refused(String) }
+    /// What a swipe or a key does with a row, besides opening it.
+    enum RowAction { case chat, resume, snooze, wake, clear }
+
+    /// A row that is moved aside.
+    struct Pull: Equatable {
+        var key: Key
+        var swipe: Swipe
+        /// How far the fingers have gone. The row follows as far as it can.
+        var reach: Double
+        /// The fingers, or the mouse button, are still down.
+        var isHeld: Bool
+
+        var x: Double { isHeld ? swipe.offset(for: reach) : reach }
+    }
 
     private(set) var board = Board()
     private(set) var login: String?
@@ -21,7 +36,8 @@ final class AppModel {
     private(set) var isOpen = false
     var page = Page.list
     private(set) var tab = Tab.reviews
-    var selected: Key?
+    var selected: Key? { didSet { if pull?.key != selected { pull = nil } } }
+    private(set) var pull: Pull?
     /// The keys of Refresh and Settings show while ⌘ is held.
     var holdsCommand = false
     var showsReviewed = false
@@ -35,6 +51,14 @@ final class AppModel {
     var atNotch: Bool { didSet { defaults.set(atNotch, forKey: "atNotch"); if !atNotch { isGlowing = false } } }
     var glows: Bool { didSet { defaults.set(glows, forKey: "glows"); if !glows { isGlowing = false } } }
     private(set) var shortcut: Shortcut
+    var chatCommand: String { didSet { defaults.set(chatCommand, forKey: "chatCommand") } }
+    private(set) var terminal: TerminalChoice { didSet { defaults.set(terminal.saved, forKey: "terminal") } }
+    var ownTerminal: String { didSet { defaults.set(ownTerminal, forKey: "ownTerminal") } }
+    var nap: Nap { didSet { defaults.set(nap.rawValue, forKey: "nap") } }
+    /// Why the last chat did not open.
+    private(set) var chatTrouble: String?
+    /// The chats whose window is still open.
+    private var openChats: Set<Key> = []
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var saved: Saved
@@ -50,6 +74,10 @@ final class AppModel {
     @ObservationIgnored private var other: Key?
     /// The tabs with something new since the list was last open.
     @ObservationIgnored private var fresh: Set<Tab> = []
+    /// Where the rows are in the window, and the part of it that shows them.
+    @ObservationIgnored var frames: [Key: CGRect] = [:]
+    @ObservationIgnored var listFrame = CGRect.zero
+    @ObservationIgnored private var scrolled: Scrolled?
     @ObservationIgnored private let network = NWPathMonitor()
     /// Registers the shortcut, or nothing while new keys are recorded.
     @ObservationIgnored var useShortcut: (Shortcut?) -> Bool = { _ in true }
@@ -61,6 +89,10 @@ final class AppModel {
         atNotch = defaults.object(forKey: "atNotch") as? Bool ?? true
         glows = defaults.object(forKey: "glows") as? Bool ?? true
         shortcut = defaults.data(forKey: "shortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .standard
+        chatCommand = defaults.string(forKey: "chatCommand") ?? ChatCommand.standard
+        terminal = TerminalChoice(defaults.string(forKey: "terminal"))
+        ownTerminal = defaults.string(forKey: "ownTerminal") ?? ""
+        nap = Nap(rawValue: defaults.integer(forKey: "nap")) ?? .day
         checker = Checker(login: saved.login, snapshot: saved.snapshot)
         login = saved.login
         checkedAt = saved.checkedAt
@@ -75,7 +107,7 @@ final class AppModel {
     var isStale: Bool { trouble != nil && !isSignedOut }
     var usesNotch: Bool { atNotch && hasNotch }
     /// Rows in the order the arrow keys walk them.
-    var walk: [Row] { isSignedOut ? [] : walk(tab) }
+    var walk: [Row] { isSignedOut || isFirstCheck ? [] : walk(tab) }
     private func walk(_ tab: Tab) -> [Row] {
         switch tab {
         case .reviews: board.waiting + (showsReviewed ? board.reviewed : [])
@@ -144,6 +176,8 @@ final class AppModel {
                 }
             } catch {}
             isChecking = false
+            // A snooze also ends while GitHub cannot be reached.
+            if login != nil, saved.memory.wake(now: .now) { show() }
             if !isAsleep { wait(until: .now.addingTimeInterval(delay)) }
         }
     }
@@ -233,6 +267,8 @@ final class AppModel {
         tab = fresh == [.mine] || (fresh.isEmpty && board.waiting.isEmpty && !board.news.isEmpty) ? .mine : .reviews
         fresh = []
         selected = walk.first?.id
+        pull = nil
+        findOpenChats()
         other = nil
         isTabbing = false
         readLoginItem()
@@ -244,6 +280,8 @@ final class AppModel {
 
     func close() {
         if recording != .off { stopRecording() }
+        pull = nil
+        chatTrouble = nil
         isOpen = false
     }
 
@@ -255,6 +293,152 @@ final class AppModel {
         saved.memory.open(row, in: saved.snapshot)
         show()
         write()
+    }
+
+    // MARK: Swipes, chats and snoozes
+
+    func action(_ side: Swipe.Side, on row: Row) -> RowAction? {
+        switch side {
+        case .left: canResume(row.id) ? .resume : .chat
+        case .right where tab == .mine: row.isClearable ? .clear : nil
+        case .right: row.snooze == nil ? .snooze : .wake
+        }
+    }
+
+    /// Rows in Reviewed have one line, so their buttons do too.
+    func isSlim(_ row: Row) -> Bool { tab == .reviews && board.reviewed.contains { $0.id == row.id } }
+
+    /// Moves a row further aside.
+    func pull(_ row: Row, by distance: Double) {
+        if pull?.key != row.id || pull?.isHeld != true {
+            let start = pull?.key == row.id ? pull?.x ?? 0 : 0, isSlim = isSlim(row)
+            func width(_ side: Swipe.Side) -> Double? { action(side, on: row)?.width(isSlim: isSlim) }
+            let swipe = Swipe(width: Double(frames[row.id]?.width ?? PanelView.width), left: width(.left), right: width(.right))
+            selected = row.id
+            pull = Pull(key: row.id, swipe: swipe, reach: start, isHeld: true)
+        }
+        guard var now = pull else { return }
+        // Turning around at the end moves the row right away.
+        now.reach = min(max(now.reach + distance, -now.swipe.width), now.swipe.width)
+        pull = now
+    }
+
+    func letGo() {
+        guard var now = pull, now.isHeld, let row = walk.first(where: { $0.id == now.key }) else { return pull = nil }
+        switch now.swipe.end(at: now.x) {
+        case .close: pull = nil
+        case .open(let side):
+            now.reach = now.swipe.rest(side)
+            now.isHeld = false
+            pull = now
+        case .act(let side):
+            pull = nil
+            if let action = action(side, on: row) { run(action, on: row) }
+        }
+    }
+
+    /// A click puts a row that is aside back, and opens any other.
+    func click(_ row: Row) { if pull?.key == row.id { pull = nil } else { open(row) } }
+
+    func run(_ action: RowAction, on row: Row) {
+        pull = nil
+        let rows = walk, at = rows.firstIndex { $0.id == row.id }
+        let next = at.flatMap { i in i + 1 < rows.count ? rows[i + 1] : i > 0 ? rows[i - 1] : nil }
+        switch action {
+        case .chat, .resume: return chat(about: row)
+        case .snooze: saved.memory.snooze(row.id, for: nap, now: .now)
+        case .wake:
+            saved.memory.unsnooze(row.id)
+            // It is back because you said so, so nothing glows for it.
+            _ = saved.memory.announce(Board(saved.snapshot, memory: saved.memory, me: login ?? ""))
+        case .clear: saved.memory.open(row, in: saved.snapshot)
+        }
+        show()
+        // A review request only loses its dot. Anything else has moved, so go on with the next row.
+        if let next, action != .clear || board.row(row.id)?.reason != row.reason, walk.contains(where: { $0.id == next.id }) { selected = next.id }
+        reveal = selected
+        write()
+    }
+
+    private func canResume(_ key: Key) -> Bool {
+        openChats.contains(key) || ChatCommand(chatCommand).resumes && saved.memory.chats[key]?.session != nil
+    }
+
+    private func findOpenChats() { openChats = Set(saved.memory.chats.keys.filter(Terminal.isOpen)) }
+
+    /// Brings the PR's chat to the front, goes on with it, or starts one.
+    private func chat(about row: Row) {
+        let key = row.id, command = ChatCommand(chatCommand), tab = tab
+        let old = command.resumes ? saved.memory.chats[key]?.session : nil
+        let chat = Chat(startedAt: .now, session: command.resumes ? old ?? UUID() : nil)
+        let lines = command.lines(chatPrompt(row.subject.url, stack: saved.snapshot.stack(of: key)), chat: chat, isAgain: old != nil)
+        close()
+        Task {
+            if await Terminal.show(key, else: terminal) { return }
+            do {
+                try await Terminal.start(key, lines, in: terminal, own: ownTerminal)
+                saved.memory.chats[key] = chat
+                write()
+            } catch {
+                open()
+                show(tab)
+                if walk.contains(where: { $0.id == key }) { selected = key }
+                chatTrouble = (error as? Terminal.Failure)?.text ?? "The chat did not open."
+            }
+        }
+    }
+
+    func use(_ terminal: TerminalChoice) { self.terminal = terminal }
+
+    /// Any app, for a terminal that does not say it runs scripts. The list makes room for the dialog and comes back after it.
+    func chooseTerminal() {
+        close()
+        let dialog = NSOpenPanel()
+        dialog.directoryURL = .applicationDirectory
+        dialog.allowedContentTypes = [.application]
+        dialog.prompt = "Choose"
+        NSApp.activate()
+        dialog.begin { [weak self] answer in
+            MainActor.assumeIsolated {
+                if answer == .OK, let app = dialog.url { self?.terminal = .app(app) }
+                self?.open()
+                self?.page = .settings
+            }
+        }
+    }
+
+    /// A scroll that began on a row: sideways it moves the row, otherwise the list.
+    private struct Scrolled {
+        var row: Row?
+        var x = 0.0, y = 0.0
+        var isSideways: Bool?
+    }
+
+    /// True when the scroll moved a row, so the list stays where it is. `point` is from the top left of the window.
+    func scroll(_ event: NSEvent, at point: CGPoint) -> Bool {
+        // What the fingers did goes on for a while after they left.
+        if event.momentumPhase != [] { return scrolled?.isSideways == true }
+        if event.phase.contains(.began) {
+            let row = page == .list && listFrame.contains(point) ? walk.first { frames[$0.id]?.contains(point) == true } : nil
+            scrolled = Scrolled(row: row)
+        }
+        guard var now = scrolled, let row = now.row else { return false }
+        let x = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
+        now.x += x
+        now.y += event.scrollingDeltaY
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            if now.isSideways == true { if event.phase.contains(.ended) { letGo() } else { pull = nil } }
+            // The list gets the end of what it saw begin.
+            return false
+        }
+        if now.isSideways == nil, max(abs(now.x), abs(now.y)) >= 2 {
+            now.isSideways = abs(now.x) > abs(now.y)
+            if now.isSideways == true { pull(row, by: now.x) }
+        } else if now.isSideways == true {
+            pull(row, by: x)
+        }
+        scrolled = now
+        return now.isSideways == true
     }
 
     /// Goes to a tab, where what you had selected still is.
@@ -290,7 +474,24 @@ final class AppModel {
         if recording != .off { return record(event) }
         let flags = event.modifierFlags.intersection(Shortcut.modifiers)
         let letter = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        let row = page == .list ? walk.first { $0.id == selected } : nil
         if flags == .command {
+            switch event.keyCode {
+            case 36 where page == .list, 76 where page == .list:
+                if let row, let action = action(.left, on: row) { run(action, on: row) }
+                return true
+            case 51 where page == .list:
+                if tab == .reviews, let row, let action = action(.right, on: row) { run(action, on: row) }
+                return true
+            default: break
+            }
+            // The text fields in Settings. Without a menu bar, nothing else handles these.
+            if page == .settings, let edit = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)), "a": #selector(NSText.selectAll(_:))][letter],
+                let text = event.window?.firstResponder as? NSText
+            {
+                text.perform(edit, with: nil)
+                return true
+            }
             switch letter {
             case ",": page = page == .list ? .settings : .list
             case "r" where page == .list: refresh()
@@ -303,7 +504,7 @@ final class AppModel {
         }
         guard flags.isEmpty || flags == .shift else { return false }
         if event.keyCode == 53 {
-            if page == .settings { page = .list } else { close() }
+            if page == .settings { page = .list } else if pull != nil { pull = nil } else { close() }
             return true
         }
         if event.keyCode == 48 {
@@ -315,7 +516,8 @@ final class AppModel {
         case (125, _), (_, "j"): isTabbing = false; move(1)
         case (126, _), (_, "k"): isTabbing = false; move(-1)
         case (36, _) where !isTabbing, (76, _) where !isTabbing:
-            if let row = walk.first(where: { $0.id == selected }) { open(row) }
+            if let row { open(row) }
+        case (51, _) where !isTabbing: if let row, row.isClearable { run(.clear, on: row) }
         case (49, _) where !isTabbing: if tab == .reviews, !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
         default: return false
         }
@@ -374,7 +576,8 @@ final class AppModel {
 
     // MARK: For the pictures of every state
 
-    func pretend(trouble: Trouble? = nil, isChecking: Bool = false, recording: Recording = .off, opensAtLogin: Bool = true, checkedAt: Date? = .now) {
+    func pretend(trouble: Trouble? = nil, isChecking: Bool = false, recording: Recording = .off, opensAtLogin: Bool = true, checkedAt: Date? = .now, chatTrouble: String? = nil) {
+        self.chatTrouble = chatTrouble
         self.trouble = trouble
         self.isChecking = isChecking
         self.recording = recording

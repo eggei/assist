@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The panel under the notch or the menu bar icon.
 struct PanelView: View {
-    static let width: CGFloat = 384
+    static let width: CGFloat = 460
     var model: AppModel
     /// The panel never grows past this.
     var maxHeight: CGFloat
@@ -16,7 +16,7 @@ struct PanelView: View {
         VStack(spacing: 0) {
             switch model.page {
             case .list: ListPage(model: model, maxHeight: maxHeight)
-            case .settings: SettingsPage(model: model)
+            case .settings: SettingsPage(model: model, maxHeight: maxHeight)
             }
         }
         .environment(\.theme, theme)
@@ -35,17 +35,29 @@ private struct ListPage: View {
     var maxHeight: CGFloat
     @Environment(\.theme) private var theme
     @State private var contentHeight: CGFloat = 0
+    @State private var bannerHeight: CGFloat = 0
+    private var hasRows: Bool { !model.walk.isEmpty }
 
     var body: some View {
         header
-        if let text = bannerText { banner(text) }
+        SwiftUI.Group {
+            if let text = model.chatTrouble {
+                banner(text) { Button("Settings") { model.page = .settings }.buttonStyle(PushStyle()) }
+            } else if let text = bannerText {
+                banner(text) { if case .limited = model.trouble {} else { Button("Try again") { model.refresh() }.buttonStyle(PushStyle()) } }
+            } else {
+                Color.clear.frame(height: 0)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bannerHeight = $0 }
         ScrollViewReader { scroll in
             ScrollView {
                 content.padding(.init(top: 4, leading: 6, bottom: 6, trailing: 6))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, maxHeight - 87 - (bannerText == nil ? 0 : 49)))
+            .frame(height: min(contentHeight, maxHeight - 50 - (hasRows ? 70 : 37) - bannerHeight))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.listFrame = $0 }
             .onChange(of: model.reveal) { _, key in if let key { scroll.scrollTo(key) } }
             .id(model.tab)
         }
@@ -103,10 +115,10 @@ private struct ListPage: View {
         }
     }
 
-    private func banner(_ text: String) -> some View {
+    private func banner(_ text: String, @ViewBuilder button: () -> some View) -> some View {
         HStack(spacing: 12) {
             Text(text).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            if case .limited = model.trouble {} else { Button("Try again") { model.refresh() }.buttonStyle(PushStyle()) }
+            button()
         }
         .padding(.init(top: 10, leading: 16, bottom: 10, trailing: 12)).frame(minHeight: 48)
         .background(theme.note).overlay(alignment: .bottom) { theme.line.frame(height: 1) }
@@ -149,7 +161,7 @@ private struct ListPage: View {
 
     private func empty(_ text: String) -> some View {
         VStack(spacing: 12) {
-            HoopView(size: 64, ink: theme.ink, net: .full).opacity(0.3)
+            HoopView(size: 64, ink: theme.ink).opacity(0.3)
             Text(text).lineSpacing(2).foregroundStyle(theme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.init(top: 32, leading: 40, bottom: 26, trailing: 40)).frame(maxWidth: .infinity)
@@ -184,18 +196,39 @@ private struct ListPage: View {
     }
 
     private var footer: some View {
+        VStack(spacing: 0) {
+            if hasRows { actions.frame(height: 36) }
+            general.frame(height: hasRows ? 34 : 37)
+        }
+        .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.horizontal, 16)
+        .overlay(alignment: .top) { theme.line.frame(height: 1) }
+    }
+
+    /// What the selected row can do.
+    private var actions: some View {
+        let row = model.walk.first { $0.id == model.selected }
+        return HStack(spacing: 9) {
+            hint(["↵"], "open", spacing: 5)
+            if let chat = row.flatMap({ model.action(.left, on: $0) }) { hint([chat.key], chat.word(nap: model.nap).lowercased(), spacing: 5) }
+            if model.tab == .reviews, let snooze = row.flatMap({ model.action(.right, on: $0) }) { hint([snooze.key], snooze.word(nap: model.nap).lowercased(), spacing: 5) }
+            hint(["⌫"], "clear", spacing: 5).opacity(row?.isClearable == true ? 1 : 0.38)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 5).accessibilityHidden(true)
+    }
+
+    private var general: some View {
         HStack(spacing: 12) {
             HStack(spacing: 12) {
                 if model.isSignedOut {
                     hint(["⌘ R"], "check again")
-                } else if !model.walk.isEmpty {
+                } else if hasRows {
                     HStack(spacing: 4) {
                         Keys("↑", "↓")
                         Text("or")
                         Keys("J", "K")
                         Text("move").fixedSize().padding(.leading, 2)
                     }
-                    hint(["↵"], "open")
                 } else {
                     hint(model.shortcut.keys, "open anywhere")
                 }
@@ -205,12 +238,10 @@ private struct ListPage: View {
             .accessibilityHidden(true)
             QuitButton()
         }
-        .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.horizontal, 16).frame(height: 37)
-        .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
 
-    private func hint(_ keys: [String], _ word: String) -> some View {
-        HStack(spacing: 6) { Keys(keys); Text(word).fixedSize() }
+    private func hint(_ keys: [String], _ word: String, spacing: CGFloat = 6) -> some View {
+        HStack(spacing: spacing) { Keys(keys); Text(word).fixedSize() }
     }
 }
 
@@ -293,25 +324,6 @@ private struct GroupView: View {
     }
 }
 
-/// Selecting with the pointer, but not when the list scrolls under a pointer at rest.
-private struct Selects: ViewModifier {
-    var model: AppModel
-    var key: Key
-    @Environment(\.theme) private var theme
-    @MainActor private static var last = NSPoint.zero
-
-    func body(content: Content) -> some View {
-        content.contentShape(.rect)
-            .background(model.selected == key ? theme.selected : .clear, in: .rect(cornerRadius: 8))
-            .onContinuousHover { phase in
-                guard case .active = phase else { return }
-                let now = NSEvent.mouseLocation
-                if now != Selects.last, model.selected != key { model.selected = key }
-                Selects.last = now
-            }
-    }
-}
-
 private struct RowView: View {
     var model: AppModel
     var row: Row
@@ -320,7 +332,7 @@ private struct RowView: View {
     private var isMine: Bool { model.tab == .mine }
 
     var body: some View {
-        Button { model.open(row) } label: {
+        SwipeRow(model: model, row: row) {
             HStack(spacing: 10) {
                 SwiftUI.Group {
                     if isMine { StandingMark(row: row) } else { Avatar(login: row.subject.author.login, url: row.subject.author.avatar) }
@@ -355,10 +367,7 @@ private struct RowView: View {
                 if model.selected == row.id { Keys("↵") }
             }
             .padding(.horizontal, 10).padding(.vertical, 8).fixedSize(horizontal: false, vertical: true)
-            .modifier(Selects(model: model, key: row.id))
         }
-        .buttonStyle(.plain).help(row.subject.key.description)
-        .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
     }
 }
 
@@ -422,21 +431,25 @@ private struct ReviewedRow: View {
     }
 
     var body: some View {
-        Button { model.open(row) } label: {
+        SwipeRow(model: model, row: row) {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     Text(row.subject.title)
                     Text(verbatim: "#\(row.id.number)").foregroundStyle(theme.muted).layoutPriority(1)
                 }
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                Text(state.text).fontWeight(.medium).foregroundStyle(state.color).fixedSize()
+                if let snooze = row.snooze {
+                    TimelineView(.periodic(from: .now, by: 30)) { time in
+                        HStack(spacing: 4) { Icon(kind: .moon, size: 12); Text("Snoozed, \(snooze.left(at: time.date))") }
+                    }
+                    .fontWeight(.medium).foregroundStyle(theme.muted).fixedSize()
+                } else {
+                    Text(state.text).fontWeight(.medium).foregroundStyle(state.color).fixedSize()
+                }
                 if model.selected == row.id { Keys("↵") }
             }
             .font(.system(size: 12)).padding(.leading, 26).padding(.trailing, 10).frame(height: 28)
-            .modifier(Selects(model: model, key: row.id))
         }
-        .buttonStyle(.plain).help(row.subject.key.description)
-        .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
     }
 }
 
@@ -479,6 +492,8 @@ private struct Placeholder: View {
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var isStill
     @State private var isDim = false
+    /// What a row has left for its text, next to the face.
+    private let room = PanelView.width - 66
 
     var body: some View {
         VStack(spacing: 8) {
@@ -486,8 +501,8 @@ private struct Placeholder: View {
                 HStack(alignment: .top, spacing: 10) {
                     Circle().frame(width: 24, height: 24)
                     VStack(alignment: .leading, spacing: 8) {
-                        Capsule().frame(width: 318 * wide, height: 10)
-                        Capsule().frame(width: 318 * short, height: 8)
+                        Capsule().frame(width: room * wide, height: 10)
+                        Capsule().frame(width: room * short, height: 8)
                     }
                     .padding(.top, 4)
                     Spacer(minLength: 0)

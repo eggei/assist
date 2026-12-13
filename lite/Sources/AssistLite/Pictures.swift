@@ -5,7 +5,7 @@ import SwiftUI
 /// Draws every state with made-up PRs into PNG files: `assist-lite --pictures folder`.
 @MainActor
 enum Pictures {
-    private static let me = "octocat", now = Date.now
+    private static let me = "octocat", now = Date.now, width = PanelView.width + 48
 
     static func write(to folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -13,12 +13,20 @@ enum Pictures {
         let home = FileManager.default.temporaryDirectory.appending(path: "assist-lite-pictures-\(ProcessInfo.processInfo.processIdentifier)")
         setenv("ASSIST_LITE_HOME", home.path, 1)
         defer { try? FileManager.default.removeItem(at: home) }
-        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, _ change: (AppModel) -> Void = { _ in }) throws {
+        // Settings changed for a picture are not for the next one.
+        defer { UserDefaults().removePersistentDomain(forName: "pictures") }
+        /// `aside` moves the row of a PR, or lets go of it, once it has its place.
+        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, aside: (number: Int, by: Double, isHeld: Bool)? = nil, _ change: (AppModel) -> Void = { _ in }) throws {
+            UserDefaults().removePersistentDomain(forName: "pictures")
             let model = sample()
             model.open()
             model.pretend()
             change(model)
-            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: 432, dark: dark, to: folder.appending(path: name + ".png"))
+            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: width, dark: dark, to: folder.appending(path: name + ".png")) {
+                guard let aside, let row = model.walk.first(where: { $0.id.number == aside.number }) else { return }
+                model.pull(row, by: aside.by)
+                if !aside.isHeld { model.letGo() }
+            }
         }
         try panel("list")
         try panel("list-dark", dark: true)
@@ -33,6 +41,21 @@ enum Pictures {
             model.open()
             model.show(.mine)
         }
+        func snooze(_ model: AppModel) {
+            for number in [490, 482] { if let row = model.walk.first(where: { $0.id.number == number }) { model.run(.snooze, on: row) } }
+            model.toggleReviewed()
+        }
+        try panel("list-snoozed", snooze)
+        try panel("list-snoozed-dark", dark: true, snooze)
+        try panel("swipe-chat", aside: (471, 100, false))
+        try panel("swipe-resume", aside: (496, 100, false))
+        try panel("swipe-snooze", aside: (471, -100, false))
+        try panel("swipe-snooze-acts", aside: (471, -300, true))
+        try panel("swipe-chat-acts-dark", dark: true, aside: (471, 300, true))
+        try panel("swipe-wake", aside: (482, -100, false), snooze)
+        try panel("swipe-clear-dark", dark: true, aside: (514, -100, false)) { $0.show(.mine) }
+        try panel("swipe-nothing", aside: (503, -200, true)) { $0.show(.mine) }
+        try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty did not open.") }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }
         try panel("limited") { $0.pretend(trouble: .limited(until: now + 900), checkedAt: now - 130) }
@@ -43,40 +66,49 @@ enum Pictures {
         try panel("settings-dark", dark: true) { $0.page = .settings }
         try panel("settings-recording") { $0.page = .settings; $0.pretend(recording: .waiting) }
         try panel("settings-refused") { $0.page = .settings; $0.pretend(recording: .refused("Apps use **⌘K** themselves. Add ⌃ or ⌥.")) }
+        try panel("settings-scrolls", maxHeight: 600) { $0.page = .settings }
+        try panel("settings-own-terminal") { $0.page = .settings; $0.use(.own) }
         try panel("settings-no-notch") { $0.page = .settings; $0.hasNotch = false }
         let empty = AppModel(saved: Saved(login: me, checkedAt: now), defaults: UserDefaults(suiteName: "pictures")!)
-        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: 432, to: folder.appending(path: "empty.png"))
+        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "empty.png"))
         empty.show(.mine)
-        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: 432, to: folder.appending(path: "mine-empty.png"))
+        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "mine-empty.png"))
         try draw(indicators, width: 420, to: folder.appending(path: "indicator.png"))
     }
 
     private static var indicators: some View {
-        VStack(alignment: .leading, spacing: 36) {
-            let states = [(9, false, false, false), (10, false, false, true), (0, false, false, false), (9, true, false, false), (0, false, true, false)]
+        // All end at the right edge of the notch.
+        VStack(alignment: .trailing, spacing: 36) {
+            let states: [(Dot, String?, Bool)] = [(.waiting, "9", false), (.waiting, "10", true), (.clear, nil, false), (.stale, "9", false), (.stale, nil, false), (.none, "!", false), (.none, nil, false)]
             ForEach(states.indices, id: \.self) { i in
-                let (count, stale, out, glows) = states[i]
-                let size = CGSize(width: 186 + (count == 0 && !out ? PillView.bareWing : PillView.wing), height: 32)
-                PillView(count: count, isStale: stale, isSignedOut: out, height: 32).padding(.leading, 186)
-                    .frame(width: size.width).background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
+                let (dot, mark, glows) = states[i]
+                let size = CGSize(width: 186 + PillView.wing(mark), height: 32)
+                PillView(dot: dot, mark: mark, height: 32).padding(.trailing, 186)
+                    .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
                     .background(alignment: .top) { if glows, let light = Light(size).image(at: 5) { Image(decorative: light, scale: 1).interpolation(.high) } }
             }
         }
         .padding(60)
     }
 
-    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL) throws {
+    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL, then change: () -> Void = {}) throws {
         let wall = dark ? Color(hex: 0x22303b) : Color(hex: 0xb7ccd9)
         let host = NSHostingView(rootView: view.frame(width: width).background(wall))
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         // The list measures itself, so give it a few rounds.
-        for _ in 0..<4 {
-            host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: .now + 0.05)
-            window.setContentSize(host.fittingSize)
+        func settle(_ rounds: Int) {
+            for _ in 0..<rounds {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: .now + 0.05)
+                window.setContentSize(host.fittingSize)
+            }
         }
+        settle(4)
+        change()
+        // As long as a row takes to move.
+        settle(8)
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: file)
@@ -133,6 +165,7 @@ enum Pictures {
         own("web", 498, "Try the new date picker", at: 320, PullState(isDraft: true, head: "a"))
         snapshot.pulls["acme/web"]! += chain(525...527)
         memory.take(snapshot, now: now - 50)
+        memory.chats[Key("acme/web", 496)] = Chat(startedAt: now - 3600, session: UUID())
         let defaults = UserDefaults(suiteName: "pictures")!
         return AppModel(saved: Saved(login: me, snapshot: snapshot, memory: memory, checkedAt: now), defaults: defaults)
     }

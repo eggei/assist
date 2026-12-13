@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct Theme {
-    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note, news, goodNews, badNews, goodTint, badTint, calmTint, calm, badge, onBadge, track, thumb: Color
+    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note, news, goodNews, badNews, goodTint, badTint, calmTint, calm, badge, onBadge, track, thumb, action, acting: Color
 
     static let light = Theme(
         ink: Color(hex: 0x1d1d1f), muted: Color(hex: 0x5e5e66), line: Color(hex: 0xe2e2e6), background: Color(hex: 0xf7f7f8), selected: Color(hex: 0xe3e3e8),
@@ -9,14 +9,16 @@ struct Theme {
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x8e8e94), bone: Color(hex: 0xe4e4e8), ring: .black.opacity(0.12), button: .white, note: Color(hex: 0xececf0),
         news: Color(hex: 0x8f3806), goodNews: Color(hex: 0x155c2d), badNews: Color(hex: 0xa11b14),
         goodTint: Color(hex: 0xd9eedf), badTint: Color(hex: 0xf6dedb), calmTint: Color(hex: 0xd8d8de), calm: Color(hex: 0x5a5a62),
-        badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white)
+        badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white,
+        action: Color(hex: 0xd6d6dd), acting: Color(hex: 0xb9b9c3))
     static let dark = Theme(
         ink: Color(hex: 0xededef), muted: Color(hex: 0xa3a3ab), line: Color(hex: 0x333338), background: Color(hex: 0x1f1f22), selected: Color(hex: 0x38383f),
         key: Color(hex: 0x2c2c31), keyLine: Color(hex: 0x4a4a52), good: Color(hex: 0x5fb87a), bad: Color(hex: 0xec7c74), rail: Color(hex: 0x4a4a52), dash: Color(hex: 0x6a6a73),
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e),
         news: Color(hex: 0xffb48a), goodNews: Color(hex: 0x8fdfa5), badNews: Color(hex: 0xffaaa3),
         goodTint: Color(hex: 0x1f3a29), badTint: Color(hex: 0x472624), calmTint: Color(hex: 0x46464e), calm: Color(hex: 0xc4c4cb),
-        badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45))
+        badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45),
+        action: Color(hex: 0x4a4a52), acting: Color(hex: 0x64646e))
 
     static let orange = Color(nsColor: Hoop.ball)
     static let red = Color(hex: 0xc4302b)
@@ -108,7 +110,7 @@ struct SwitchStyle: ToggleStyle {
 
 /// The line icons of the design, on a 24-unit grid.
 struct Mark: Shape {
-    enum Kind { case settings, refresh, stack, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning }
+    enum Kind { case settings, refresh, stack, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose }
     var kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -147,6 +149,20 @@ struct Mark: Shape {
             p.closeSubpath()
         case .cross: line((7, 7), (17, 17)); line((17, 7), (7, 17))
         case .warning: line((12, 5.5), (12, 13.5)); line((12, 18.3), (12, 18.5))
+        case .moon:
+            // The outer circle, and the one that cuts into it.
+            p.addArc(center: CGPoint(x: 11.82, y: 12.18), radius: 8.5, startAngle: .degrees(254.1), endAngle: .degrees(15.9), clockwise: true)
+            p.addArc(center: CGPoint(x: 17.68, y: 6.32), radius: 8.5, startAngle: .degrees(74.1), endAngle: .degrees(195.9), clockwise: false)
+            p.closeSubpath()
+        case .sun:
+            p.addEllipse(in: CGRect(x: 8, y: 8, width: 8, height: 8))
+            for (x, y) in [(0.0, 1.0), (1, 0), (0, -1), (-1, 0), (0.71, 0.71), (0.71, -0.71), (-0.71, 0.71), (-0.71, -0.71)] { line((12 + 7.5 * x, 12 + 7.5 * y), (12 + 9 * x, 12 + 9 * y)) }
+        case .quiet:
+            // A bell, crossed out.
+            line((6, 17), (6, 11))
+            p.addArc(center: CGPoint(x: 12, y: 11), radius: 6, startAngle: .degrees(180), endAngle: .degrees(-54.5), clockwise: false)
+            line((18, 11.5), (18, 17), (9, 17)); line((10.5, 20.5), (13.5, 20.5)); line((4, 4), (20, 20))
+        case .choose: line((7, 9), (12, 4), (17, 9)); line((7, 15), (12, 20), (17, 15))
         }
         return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
     }
