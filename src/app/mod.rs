@@ -273,16 +273,6 @@ pub enum ListMode {
     Other,
 }
 
-/// The two numbers the notch shows.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NotchCounts {
-    /// Other people's PRs that wait for your review, or have news since you reviewed them.
-    pub to_review: usize,
-    /// Your own open PRs.
-    pub mine: usize,
-}
-
 impl ListMode {
     /// What a poll lists in this mode. Each also covers the PRs that ask for your review and
     /// your own PRs, so a change on one of yours reaches you whichever list is shown.
@@ -785,28 +775,6 @@ impl Workspace {
         rec.info.review_requested || rec.info.reviewed.is_some()
     }
 
-    /// What the notch shows, across every project: PRs waiting for your review (counted the
-    /// way "Asks you" counts them) and your own open PRs. Hidden PRs don't count.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn notch_counts(&self) -> NotchCounts {
-        let mut counts = NotchCounts::default();
-        for r in self.prs.values().filter(|r| !r.closed && !self.is_hidden(r)) {
-            if Self::is_mine(r) {
-                counts.mine += 1;
-            } else if Self::is_asking(r) && !r.is_quiet_reviewed() {
-                counts.to_review += 1;
-            }
-        }
-        counts
-    }
-
-    /// Turns the notch indicator on or off.
-    pub fn set_show_notch(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.cfg.show_notch = on;
-        self.save_config();
-        cx.notify();
-    }
-
     /// Whether the current mode's list holds this PR. Each PR is in one list only.
     fn listed(&self, r: &PrRecord) -> bool {
         match self.list_mode {
@@ -850,7 +818,7 @@ impl Workspace {
         self.cfg.hidden_prs.contains(&rec.info.key())
     }
 
-    /// Hides a PR from the list, or brings it back. Saved right away; the notch follows.
+    /// Hides a PR from the list, or brings it back. Saved right away.
     pub fn set_hidden(&mut self, key: &str, hidden: bool, cx: &mut Context<Self>) {
         let changed =
             if hidden { self.cfg.hidden_prs.insert(key.to_string()) } else { self.cfg.hidden_prs.remove(key) };
@@ -1472,9 +1440,6 @@ mod list_tests {
         assert_eq!(shown(&ws, cx, ListMode::Asks), vec![90, 93]);
         assert_eq!(shown(&ws, cx, ListMode::Mine), vec![91]);
         assert_eq!(shown(&ws, cx, ListMode::Other), vec![92]);
-        // The notch counts the request, not the PR you reviewed with nothing new, nor Other.
-        let counts = ws.read_with(cx, |ws, _| ws.notch_counts());
-        assert_eq!(counts, super::NotchCounts { to_review: 1, mine: 1 });
 
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.select(other_key.clone(), cx)));
         assert!(!ws.read_with(cx, |ws, _| ws.rec(&other_key).unwrap().kept), "opening it keeps nothing");
@@ -1505,10 +1470,10 @@ mod list_tests {
         assert_eq!((selected, shown), (None, vec![92]));
     }
 
-    /// Hiding a PR moves it out of its list into the Hidden section, and out of the notch's
-    /// counts; unhiding brings it back.
+    /// Hiding a PR moves it out of its list into the Hidden section; unhiding brings it
+    /// back.
     #[gpui::test]
-    fn hidden_prs_leave_the_list_and_the_notch(cx: &mut TestAppContext) {
+    fn hidden_prs_leave_the_list(cx: &mut TestAppContext) {
         let home = std::env::temp_dir().join(format!("assist-composer-test-{}", std::process::id()));
         // SAFETY: every test that sets ASSIST_HOME sets it to this same folder.
         unsafe { std::env::set_var("ASSIST_HOME", &home) };
@@ -1539,11 +1504,11 @@ mod list_tests {
         let lists = |ws: &Entity<Workspace>, cx: &mut VisualTestContext| {
             ws.read_with(cx, |ws, _| {
                 let nums = |it: &mut dyn Iterator<Item = &PrRecord>| it.map(|r| r.info.number.unwrap()).collect();
-                let (shown, hidden): (Vec<u64>, Vec<u64>) = (nums(&mut ws.visible()), nums(&mut ws.hidden_visible()));
-                (shown, hidden, ws.notch_counts().to_review)
+                let lists: (Vec<u64>, Vec<u64>) = (nums(&mut ws.visible()), nums(&mut ws.hidden_visible()));
+                lists
             })
         };
-        assert_eq!(lists(&ws, cx), (vec![80, 81], vec![], 2));
+        assert_eq!(lists(&ws, cx), (vec![80, 81], vec![]));
 
         // Hide is in the row's right-click menu, which opens past the pointer and closes on Esc.
         cx.update(|window, cx| {
@@ -1560,16 +1525,16 @@ mod list_tests {
         cx.simulate_keystrokes("escape");
         assert!(ws.read_with(cx, |ws, _| ws.row_menu.is_none()), "Esc closes the menu");
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&ka, true, cx)));
-        assert_eq!(lists(&ws, cx), (vec![81], vec![80], 1), "hidden, and the notch follows");
+        assert_eq!(lists(&ws, cx), (vec![81], vec![80]));
         // Other tests write the same config.toml at the same time, so this checks the
         // setting, not the file (`config::tests` covers that it's written and read back).
         assert!(ws.read_with(cx, |ws, _| ws.cfg.hidden_prs.contains(&ka)));
         assert!(ws.read_with(cx, |ws, _| ws.selected.is_none()), "hiding doesn't open the PR");
 
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&kb, true, cx)));
-        assert_eq!(lists(&ws, cx), (vec![], vec![80, 81], 0));
+        assert_eq!(lists(&ws, cx), (vec![], vec![80, 81]));
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&ka, false, cx)));
-        assert_eq!(lists(&ws, cx), (vec![80], vec![81], 1));
+        assert_eq!(lists(&ws, cx), (vec![80], vec![81]));
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_hidden(&kb, false, cx)));
         assert!(ws.read_with(cx, |ws, _| ws.cfg.hidden_prs.is_empty()));
     }

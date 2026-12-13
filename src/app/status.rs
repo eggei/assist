@@ -75,7 +75,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Checks one PR now, after you acted on it, so the list and the notch catch up without
+    /// Checks one PR now, after you acted on it, so the list catches up without
     /// waiting for the next round.
     pub fn refresh_status(&mut self, key: &str, cx: &mut Context<Self>) {
         self.check_statuses(Some(key.to_string()), cx);
@@ -140,7 +140,7 @@ impl Workspace {
     }
 
     /// What you said on a PR (a review, or a plain comment when `review` is None) shows in
-    /// the list and the notch at once (see [`actions::spoke`]); then GitHub is asked.
+    /// the list at once (see [`actions::spoke`]); then GitHub is asked.
     pub(super) fn after_speaking(&mut self, key: &str, review: Option<MyReview>, cx: &mut Context<Self>) {
         if let Some(rec) = self.rec_mut(key) {
             crate::actions::spoke(rec, review, Utc::now());
@@ -338,7 +338,11 @@ mod tests {
         });
         let shown = ws.read_with(cx, |ws, _| (comments(ws, &key), ws.conversation_loading(&key)));
         assert_eq!(shown, (Some(vec!["Cached words".to_string()]), true), "the cached comments, while they're fetched");
-        draw(cx);
+        // Not `draw`, which runs what is waiting first: once GitHub has answered and the earlier
+        // diff isn't read yet, nothing is updating for a moment.
+        cx.update(|w, cx| {
+            let _ = w.draw(cx);
+        });
         assert!(cx.debug_bounds("pr-updating").is_some(), "the header says it's updating");
 
         // The head's diff has to be made; the earlier head's shows meanwhile.

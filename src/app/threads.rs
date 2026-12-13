@@ -163,7 +163,7 @@ impl Workspace {
                             c.comments.sort_by_key(|c| c.at);
                         }
                         this.ensure_conversation(&key, true, cx);
-                        // A reply is a plain comment: the list and the notch catch up at once.
+                        // A reply is a plain comment: the list catches up at once.
                         this.after_speaking(&key, None, cx);
                     }
                     Err(e) => {

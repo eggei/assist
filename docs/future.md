@@ -10,7 +10,7 @@ Ideas that were decided on but not built yet.
 - Conflicts with the base branch. A PR that conflicts often has no CI to fix; babysit waits instead of rebasing.
 - PRs from forks. Babysit only pushes to a branch on `origin`, so it stops on a PR from a fork.
 - A head with no checks at all counts as "waiting for CI" until you stop it.
-- Telling you it's done when you aren't looking at assist, for example in the notch.
+- Telling you it's done when you aren't looking at assist, for example with a notification.
 
 ## New-commit checker for approved PRs
 

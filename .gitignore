@@ -1,5 +1,6 @@
 # Build output
 target/
+.build/
 
 # Claude Code local state: worktrees, local settings, session files
 .claude/

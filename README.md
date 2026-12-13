@@ -72,8 +72,7 @@ Everything lives in `~/.assist`. Set `ASSIST_HOME` to use another folder.
 | `max_parallel_reviews` | 2 | reviews that run at once; the rest wait in a queue |
 | `limit_parallel_reviews` | `true` | false starts every queued review at once |
 | `max_inline_diff_kb` | 350 | larger diffs are read from the worktree instead of the prompt |
-| `show_notch` | `true` | show around the notch how many PRs wait for your review (left) and how many of yours are open (right) |
-| `hidden_prs` | `[]` | PRs you hid from the list (**Hide** on a row, or right-click it); they wait under **Hidden** at the bottom and don't count in the notch |
+| `hidden_prs` | `[]` | PRs you hid from the list (**Hide** on a row, or right-click it); they wait under **Hidden** at the bottom |
 | `[prompts]` | | edited prompts only |
 | `[shortcuts]` | | keyboard shortcuts with other keys than their defaults (below) |
 
@@ -157,12 +156,32 @@ PR numbers in the review session's answers (`#123`, `owner/repo#123`, or a link 
 
 assist also saves the active project, the panel widths and the window frame here. The theme follows the macOS light or dark appearance. Records and settings carry a format number: a file written by a newer assist is read but never overwritten, and settings this build doesn't know are kept.
 
+## assist lite
+
+A small companion in Swift that shows how many PRs wait on you, at the notch of a MacBook or as an icon in the menu bar. It works without assist, and assist works without it.
+
+```sh
+script/bundle-lite.sh --install  # build "assist lite.app" and copy it to /Applications
+```
+
+It needs macOS 14, Xcode 16 to build it, and `gh`, logged in.
+
+- **Waiting for your review**: PRs that ask for you by name, with stacks kept together.
+- **Needs your attention**: re-review requests, comments on PRs you reviewed, and mentions. Commits never notify.
+- Opening a comment or a mention goes right to it on GitHub and takes it off the list.
+- **Mine**, the second tab, lists your own open PRs and where each stands. New reviews, comments, failed checks and conflicts are on top.
+- `⌃⌥⌘P` opens the list from any app. `⌘1` and `⌘2` switch tabs, the arrow keys or `J` and `K` move, `↵` opens, `esc` closes. The list shows the other keys.
+- It opens at login. Its settings turn that off, move the count from the notch to the menu bar, and change the shortcut. The red **Quit** button closes the app.
+
+It asks GitHub every 30 seconds through REST, so it doesn't use the GraphQL points `gh pr` and assist need. The last list is kept in `~/Library/Application Support/assist lite`. [docs/assist-lite.md](docs/assist-lite.md) has every rule.
+
 ## Development
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+swift test --package-path lite  # assist lite
 ```
 
 CI (`.github/workflows/ci.yml`) runs these and the bundle script on macOS. The logic that decides what to keep, queue and forget (`src/sync.rs`) and how actions apply (`src/actions.rs`) is pure and tested; the views live in `src/ui/` and the window's state and work in `src/app/`.

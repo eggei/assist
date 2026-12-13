@@ -63,11 +63,8 @@ pub struct Config {
     /// A PR diff up to this size (in KB) goes into the review prompt. A bigger one is left
     /// for Review Assist to read with git in the worktree.
     pub max_inline_diff_kb: usize,
-    /// Show around the MacBook notch (or at the top of the menu bar) how many PRs wait for
-    /// your review and how many of yours are open.
-    pub show_notch: bool,
     /// PRs hidden from the PR list, by key (see `PrInfo::key`). They wait in a folded
-    /// "Hidden" section and don't count anywhere, the notch included.
+    /// "Hidden" section and don't count anywhere.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub hidden_prs: BTreeSet<String>,
     /// Widths of the PR list, the review session panel and the Files tab's file list,
@@ -126,7 +123,6 @@ impl Default for Config {
             max_parallel_reviews: 2,
             limit_parallel_reviews: true,
             max_inline_diff_kb: 350,
-            show_notch: true,
             hidden_prs: BTreeSet::new(),
             sidebar_width: 300.,
             session_width: 400.,
