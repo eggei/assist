@@ -49,3 +49,53 @@ public struct Swipe: Equatable, Sendable {
         }
     }
 }
+
+/// Two fingers on the trackpad. Sideways they move the row under the pointer, any other way they move the list.
+public struct Fingers: Sendable {
+    public enum Phase: Sendable {
+        case began, moved, ended, cancelled
+        /// What goes on for a while after the fingers left.
+        case glides
+    }
+    public enum Step: Equatable, Sendable {
+        /// Not a swipe: the list gets it.
+        case list
+        /// It just turned out to be a swipe, of the row that is under the pointer now.
+        case start(Double)
+        case move(Double)
+        case letGo, cancel, glide
+    }
+
+    private var x = 0.0, y = 0.0
+    private var isSideways: Bool?
+    private var place = (x: 0.0, y: 0.0)
+    private var isOver = true
+
+    public init() {}
+
+    /// A list that is scrolling can keep the beginning or the end of a movement to itself. So a movement after the last one
+    /// ended is a new one, and so is one in another place: the pointer stands still while two fingers move.
+    public mutating func feel(_ phase: Phase, x dx: Double = 0, y dy: Double = 0, at point: (x: Double, y: Double)) -> Step {
+        let jumped = max(abs(point.x - place.x), abs(point.y - place.y)) > 3
+        if phase == .began || phase == .moved && (isOver || jumped) {
+            self = Fingers()
+            isOver = false
+        }
+        place = point
+        switch phase {
+        case .glides:
+            isOver = true
+            return isSideways == true ? .glide : .list
+        case .ended, .cancelled:
+            defer { isOver = true }
+            return isOver || isSideways != true ? .list : phase == .ended ? .letGo : .cancel
+        case .began, .moved:
+            if let isSideways { return isSideways ? .move(dx) : .list }
+            x += dx
+            y += dy
+            guard max(abs(x), abs(y)) >= 2 else { return .list }
+            isSideways = abs(x) > abs(y)
+            return isSideways == true ? .start(x) : .list
+        }
+    }
+}

@@ -77,7 +77,9 @@ final class AppModel {
     /// Where the rows are in the window, and the part of it that shows them.
     @ObservationIgnored var frames: [Key: CGRect] = [:]
     @ObservationIgnored var listFrame = CGRect.zero
-    @ObservationIgnored private var scrolled: Scrolled?
+    @ObservationIgnored private var fingers = Fingers()
+    /// The row the fingers move.
+    @ObservationIgnored private var swiped: Row?
     @ObservationIgnored private let network = NWPathMonitor()
     /// Registers the shortcut, or nothing while new keys are recorded.
     @ObservationIgnored var useShortcut: (Shortcut?) -> Bool = { _ in true }
@@ -362,7 +364,12 @@ final class AppModel {
     }
 
     private func canResume(_ key: Key) -> Bool {
-        openChats.contains(key) || ChatCommand(chatCommand).resumes && saved.memory.chats[key]?.session != nil
+        openChats.contains(key) || ChatCommand(chatCommand).resumes && known(key) != nil
+    }
+
+    /// The chat Claude Code can go on with.
+    private func known(_ key: Key) -> Chat? {
+        saved.memory.chats[key].flatMap { $0.session != nil && $0.folder.map(FileManager.default.fileExists(atPath:)) == true ? $0 : nil }
     }
 
     private func findOpenChats() { openChats = Set(saved.memory.chats.keys.filter(Terminal.isOpen)) }
@@ -370,23 +377,33 @@ final class AppModel {
     /// Brings the PR's chat to the front, goes on with it, or starts one.
     private func chat(about row: Row) {
         let key = row.id, command = ChatCommand(chatCommand), tab = tab
-        let old = command.resumes ? saved.memory.chats[key]?.session : nil
-        let chat = Chat(startedAt: .now, session: command.resumes ? old ?? UUID() : nil)
-        let lines = command.lines(chatPrompt(row.subject.url, stack: saved.snapshot.stack(of: key)), chat: chat, isAgain: old != nil)
+        let old = command.resumes ? known(key) : nil, prompt = chatPrompt(row.subject.url, stack: saved.snapshot.stack(of: key))
         close()
         Task {
             if await Terminal.show(key, else: terminal) { return }
+            var folder = old?.folder
+            if folder == nil { folder = await Checkout.find(key.repo, chosen: saved.memory.folders[key.repo]) }
+            if folder == nil {
+                folder = await Checkout.ask(key.repo)
+                saved.memory.folders[key.repo] = folder
+            }
+            guard let folder else { return comeBack(to: key, on: tab) }
+            let chat = Chat(startedAt: .now, session: command.resumes ? old?.session ?? UUID() : nil, folder: folder)
             do {
-                try await Terminal.start(key, lines, in: terminal, own: ownTerminal)
+                try await Terminal.start(key, command.lines(prompt, chat: chat, isAgain: old != nil), folder: folder, in: terminal, own: ownTerminal)
                 saved.memory.chats[key] = chat
                 write()
             } catch {
-                open()
-                show(tab)
-                if walk.contains(where: { $0.id == key }) { selected = key }
+                comeBack(to: key, on: tab)
                 chatTrouble = (error as? Terminal.Failure)?.text ?? "The chat did not open."
             }
         }
+    }
+
+    private func comeBack(to key: Key, on tab: Tab) {
+        open()
+        show(tab)
+        if walk.contains(where: { $0.id == key }) { selected = key }
     }
 
     func use(_ terminal: TerminalChoice) { self.terminal = terminal }
@@ -408,38 +425,30 @@ final class AppModel {
         }
     }
 
-    /// A scroll that began on a row: sideways it moves the row, otherwise the list.
-    private struct Scrolled {
-        var row: Row?
-        var x = 0.0, y = 0.0
-        var isSideways: Bool?
-    }
-
     /// True when the scroll moved a row, so the list stays where it is. `point` is from the top left of the window.
     func scroll(_ event: NSEvent, at point: CGPoint) -> Bool {
-        // What the fingers did goes on for a while after they left.
-        if event.momentumPhase != [] { return scrolled?.isSideways == true }
-        if event.phase.contains(.began) {
-            let row = page == .list && listFrame.contains(point) ? walk.first { frames[$0.id]?.contains(point) == true } : nil
-            scrolled = Scrolled(row: row)
-        }
-        guard var now = scrolled, let row = now.row else { return false }
+        let phase: Fingers.Phase =
+            event.momentumPhase != [] ? .glides : event.phase.contains(.began) ? .began : event.phase.contains(.ended) ? .ended : event.phase.contains(.cancelled) ? .cancelled : .moved
+        // A mouse wheel has no phases, and only moves the list.
+        guard phase != .moved || event.phase.contains(.changed) else { return false }
         let x = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
-        now.x += x
-        now.y += event.scrollingDeltaY
-        if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-            if now.isSideways == true { if event.phase.contains(.ended) { letGo() } else { pull = nil } }
+        switch fingers.feel(phase, x: x, y: event.scrollingDeltaY, at: (point.x, point.y)) {
+        case .list:
+            // Left over from a swipe whose end never came.
+            if swiped != nil, pull?.isHeld == true { pull = nil }
+            swiped = nil
+            return false
+        case .start(let x):
+            swiped = page == .list && listFrame.contains(point) ? walk.first { frames[$0.id]?.contains(point) == true } : nil
+            if let swiped { pull(swiped, by: x) }
+        case .move(let x): if let swiped { pull(swiped, by: x) }
+        case .glide: break
+        case .letGo, .cancel:
+            if swiped != nil { if phase == .ended { letGo() } else { pull = nil } }
             // The list gets the end of what it saw begin.
             return false
         }
-        if now.isSideways == nil, max(abs(now.x), abs(now.y)) >= 2 {
-            now.isSideways = abs(now.x) > abs(now.y)
-            if now.isSideways == true { pull(row, by: now.x) }
-        } else if now.isSideways == true {
-            pull(row, by: x)
-        }
-        scrolled = now
-        return now.isSideways == true
+        return swiped != nil
     }
 
     /// Goes to a tab, where what you had selected still is.

@@ -5,7 +5,7 @@ import Testing
 
 private let link = URL(string: "https://github.com/acme/web/pull/2")!
 private let id = UUID(uuidString: "0B5C1F6E-8E0A-4E7E-9B57-1D8D6E0C7A11")!
-private let chat = Chat(startedAt: Date(timeIntervalSince1970: 0), session: id)
+private let chat = Chat(startedAt: Date(timeIntervalSince1970: 0), session: id, folder: "/tmp")
 
 /// What the shell makes of it.
 private func run(_ program: String, _ arguments: [String]) throws -> String {
@@ -68,12 +68,36 @@ private func run(_ program: String, _ arguments: [String]) throws -> String {
 
     @Test func theScriptRunsTheNextLineOnlyAfterAFailure() throws {
         let note = FileManager.default.temporaryDirectory.appending(path: "assist lite's note \(UUID())").path
-        func said(_ lines: [String]) throws -> String { try run("/bin/sh", ["-c", chatScript(lines, shell: "/bin/bash", note: note)]) }
+        func said(_ lines: [String]) throws -> String { try run("/bin/sh", ["-c", chatScript(lines, in: folder, shell: "/bin/bash", note: note)]) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "it's a repo \(UUID())").path
+        #expect(try said(["echo one"]).contains("ended with error 1"), "the folder is gone")
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        #expect(try said(["pwd"]).contains(folder))
         #expect(try said(["echo one", "echo two"]).contains("one\n") == true)
         #expect(try said(["echo one", "echo two"]).contains("two") == false)
         #expect(try said(["false", "echo two"]).contains("two\n") == true)
         #expect(try said(["exit 7"]).contains("ended with error 7"))
         #expect(!FileManager.default.fileExists(atPath: note), "gone when the window closes")
+    }
+
+    @Test(arguments: [
+        ("git@github.com:Acme/web.git", true), ("https://github.com/acme/web", true), ("https://github.com/acme/web.git/", true), ("ssh://git@github.com/acme/web.git", true),
+        ("git@github-work:acme/web.git", true), ("git@github.com:acme/web-app.git", false), ("git@github.com:dana/web.git", false), ("web", false), ("", false),
+    ])
+    func whichRepository(_ remote: String, _ isIt: Bool) { #expect(isRepo("acme/web", [remote]) == isIt) }
+
+    @Test func assistKnowsItsFolders() {
+        #expect(watchedFolders("repos = [\n    \"/a/b\",\n    # old\n    '/c d',\n]\npoll = [\"x\"]\n") == ["/a/b", "/c d"])
+        #expect(watchedFolders(#"repos = ["/a \"b\"]"]"#) == [#"/a "b"]"#])
+        #expect(watchedFolders("repos = []\nother = [\"/a\"]").isEmpty)
+        #expect(watchedFolders("active_repo = \"/a\"").isEmpty)
+    }
+
+    @Test func aChatFromBeforeFoldersStillLoads() throws {
+        let old = try JSONDecoder().decode(Chat.self, from: Data(#"{"startedAt": 0, "session": "0B5C1F6E-8E0A-4E7E-9B57-1D8D6E0C7A11"}"#.utf8))
+        #expect(old.session == id)
+        #expect(old.folder == nil)
     }
 
     @Test func yourOwnTerminalCommand() {

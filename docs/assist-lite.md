@@ -113,13 +113,15 @@ Swipe a row with two fingers, or drag it with the mouse. The row slides off its 
 - A swipe under 36 pt springs back. A longer one leaves the button open. Past half of the row the button lights up, and letting go does it.
 - Only one row is open at a time. A click on it, a click elsewhere, moving with the keys or `esc` closes it.
 - A row with nothing to clear has no Clear button: it gives a little and springs back.
+- The row that moves is the one under the pointer when the movement turns sideways, even if macOS kept the start of it to itself.
 - Momentum after a swipe does nothing, and a vertical scroll never moves a row.
 - The footer lists what the selected row can do, with the keys. What it cannot do now is dimmed.
 
 ### Chat
 
-- Opens a terminal in your home folder and starts `claude` with the link of the PR and, if it is in a stack, the links of the whole stack from the bottom.
-- Once a PR has a chat, the button says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session.
+- Opens a terminal in your local checkout of the PR's repository and starts `claude` with the link of the PR and, if it is in a stack, the links of the whole stack from the bottom.
+- The checkout is one of the repositories assist watches, found by its git remotes. If assist does not have it, assist lite asks where it is and remembers the folder. If it is gone later, it asks again.
+- Once a PR has a chat, the button says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session, in the folder it started in.
 - Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the button says Resume Chat only while the window is open.
 - The list closes, because the terminal takes over. If the terminal does not open, the list comes back and says why, with a button to Settings.
 - **Terminal**: "Automatic" is the app that opens scripts on your Mac. You can pick another app, or write your own command: the chat goes where it says `{chat}`, or at the end.
@@ -244,4 +246,4 @@ The open list casts a large, soft shadow, strongest below it. It is a window of 
 - Enter closes the list, because the browser takes over.
 - A snooze is silent for a new mention or comment too.
 - A row acts past half of its width, and a button stays open from 36 pt.
-- Chats start in your home folder, not in a checkout of the repository.
+- Chats start in the checkout as it is. The PR's branch is not checked out first.

@@ -53,11 +53,11 @@ enum Terminal {
 
     // MARK: Starting
 
-    static func start(_ key: Key, _ lines: [String], in choice: TerminalChoice, own: String) async throws {
+    static func start(_ key: Key, _ lines: [String], folder: String, in choice: TerminalChoice, own: String) async throws {
         let script = file(key)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try chatScript(lines, shell: CLI.shell, note: note(key).path).write(to: script, atomically: true, encoding: .utf8)
+            try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try chatScript(lines, in: folder, shell: CLI.shell, note: note(key).path).write(to: script, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         } catch { throw Failure(text: "The chat’s script could not be saved.") }
 

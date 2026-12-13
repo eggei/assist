@@ -166,7 +166,7 @@ enum Pictures {
         own("web", 498, "Try the new date picker", at: 320, PullState(isDraft: true, head: "a"))
         snapshot.pulls["acme/web"]! += chain(525...527)
         memory.take(snapshot, now: now - 50)
-        memory.chats[Key("acme/web", 496)] = Chat(startedAt: now - 3600, session: UUID())
+        memory.chats[Key("acme/web", 496)] = Chat(startedAt: now - 3600, session: UUID(), folder: NSHomeDirectory())
         let defaults = UserDefaults(suiteName: "pictures")!
         return AppModel(saved: Saved(login: me, snapshot: snapshot, memory: memory, checkedAt: now), defaults: defaults)
     }

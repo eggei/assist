@@ -30,6 +30,8 @@ public struct Memory: Codable, Sendable {
     /// PRs that came back from a snooze, and when. They have a dot until you open them.
     public var woken: [Key: Date] = [:]
     public var chats: [Key: Chat] = [:]
+    /// Where you said a repository is, by "owner/repo".
+    public var folders: [String: String] = [:]
 
     public init() {}
 
@@ -46,6 +48,7 @@ public struct Memory: Codable, Sendable {
         snoozed = try saved.decodeIfPresent([Key: Snooze].self, forKey: .snoozed) ?? [:]
         woken = try saved.decodeIfPresent([Key: Date].self, forKey: .woken) ?? [:]
         chats = try saved.decodeIfPresent([Key: Chat].self, forKey: .chats) ?? [:]
+        folders = try saved.decodeIfPresent([String: String].self, forKey: .folders) ?? [:]
     }
 
     /// Comments older than this at the first launch are left alone: an old thread is not news.

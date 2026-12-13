@@ -5,10 +5,13 @@ public struct Chat: Codable, Hashable, Sendable {
     public var startedAt: Date
     /// Only Claude Code can be asked to go on with a chat.
     public var session: UUID?
+    /// Claude Code finds a chat only from the folder it started in.
+    public var folder: String?
 
-    public init(startedAt: Date, session: UUID?) {
+    public init(startedAt: Date, session: UUID?, folder: String?) {
         self.startedAt = startedAt
         self.session = session
+        self.folder = folder
     }
 
     /// Claude Code deletes chats after 30 days.
@@ -50,16 +53,15 @@ public func chatPrompt(_ url: URL, stack: [URL]) -> String {
     stack.count > 1 ? ([url.absoluteString, "", "Its stack, from the bottom:"] + stack.map(\.absoluteString)).joined(separator: "\n") : url.absoluteString
 }
 
-/// The script a terminal runs. `note` holds its process and terminal while the window is open.
-public func chatScript(_ lines: [String], shell: String, note: String) -> String {
+/// The script a terminal runs, in `folder`. `note` holds its process and terminal while the window is open.
+public func chatScript(_ lines: [String], in folder: String, shell: String, note: String) -> String {
     """
     #!/bin/sh
     # Written by assist lite for one chat, and again for the next one.
-    cd ~
     printf '%s %s\\n' "$$" "$(tty)" > \(shellQuoted(note))
     trap 'rm -f \(shellQuoted(note).replacingOccurrences(of: "'", with: "'\\''"))' EXIT
     trap : INT
-    \(lines.map { "\(shellQuoted(shell)) -lic \(shellQuoted($0))" }.joined(separator: " || ")) || {
+    cd \(shellQuoted(folder)) && { \(lines.map { "\(shellQuoted(shell)) -lic \(shellQuoted($0))" }.joined(separator: " || ")); } || {
       printf '\\nThe chat ended with error %s. Press Return to close.' "$?"
       read -r _
     }
