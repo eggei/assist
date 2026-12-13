@@ -297,11 +297,12 @@ final class AppModel {
 
     // MARK: Swipes, chats and snoozes
 
+    /// The button on that side of the row. A swipe left shows the one on the right.
     func action(_ side: Swipe.Side, on row: Row) -> RowAction? {
         switch side {
-        case .left: canResume(row.id) ? .resume : .chat
-        case .right where tab == .mine: row.isClearable ? .clear : nil
-        case .right: row.snooze == nil ? .snooze : .wake
+        case .right: canResume(row.id) ? .resume : .chat
+        case .left where tab == .mine: row.isClearable ? .clear : nil
+        case .left: row.snooze == nil ? .snooze : .wake
         }
     }
 
@@ -337,8 +338,8 @@ final class AppModel {
         }
     }
 
-    /// A click puts a row that is aside back, and opens any other.
-    func click(_ row: Row) { if pull?.key == row.id { pull = nil } else { open(row) } }
+    /// While a row is aside, a click on any row only puts it back.
+    func click(_ row: Row) { if pull != nil { pull = nil } else { open(row) } }
 
     func run(_ action: RowAction, on row: Row) {
         pull = nil
@@ -478,10 +479,10 @@ final class AppModel {
         if flags == .command {
             switch event.keyCode {
             case 36 where page == .list, 76 where page == .list:
-                if let row, let action = action(.left, on: row) { run(action, on: row) }
+                if let row, let action = action(.right, on: row) { run(action, on: row) }
                 return true
             case 51 where page == .list:
-                if tab == .reviews, let row, let action = action(.right, on: row) { run(action, on: row) }
+                if tab == .reviews, let row, let action = action(.left, on: row) { run(action, on: row) }
                 return true
             default: break
             }

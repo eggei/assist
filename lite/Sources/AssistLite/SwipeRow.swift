@@ -58,7 +58,7 @@ struct SwipeRow<Content: View>: View {
         .buttonStyle(.plain).help(row.subject.key.description)
         .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
         .accessibilityActions {
-            ForEach([Swipe.Side.left, .right], id: \.self) { side in
+            ForEach([Swipe.Side.right, .left], id: \.self) { side in
                 if let action = model.action(side, on: row) { Button(action.word(nap: model.nap)) { model.run(action, on: row) } }
             }
             if model.tab == .reviews, row.isClearable { Button("Clear") { model.run(.clear, on: row) } }

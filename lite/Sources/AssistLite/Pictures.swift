@@ -47,14 +47,15 @@ enum Pictures {
         }
         try panel("list-snoozed", snooze)
         try panel("list-snoozed-dark", dark: true, snooze)
-        try panel("swipe-chat", aside: (471, 100, false))
-        try panel("swipe-resume", aside: (496, 100, false))
-        try panel("swipe-snooze", aside: (471, -100, false))
-        try panel("swipe-snooze-acts", aside: (471, -300, true))
-        try panel("swipe-chat-acts-dark", dark: true, aside: (471, 300, true))
-        try panel("swipe-wake", aside: (482, -100, false), snooze)
-        try panel("swipe-clear-dark", dark: true, aside: (514, -100, false)) { $0.show(.mine) }
-        try panel("swipe-nothing", aside: (503, -200, true)) { $0.show(.mine) }
+        try panel("swipe-chat", aside: (471, -100, false))
+        try panel("swipe-resume", aside: (496, -100, false))
+        try panel("swipe-snooze", aside: (471, 100, false))
+        try panel("swipe-snooze-acts", aside: (471, 300, true))
+        try panel("swipe-chat-acts-dark", dark: true, aside: (471, -300, true))
+        try panel("swipe-wake", aside: (482, 100, false), snooze)
+        try panel("swipe-clear-dark", dark: true, aside: (514, 100, false)) { $0.show(.mine) }
+        try panel("swipe-mine-chat", aside: (521, -100, false)) { $0.show(.mine) }
+        try panel("swipe-nothing", aside: (503, 200, true)) { $0.show(.mine) }
         try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty did not open.") }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }

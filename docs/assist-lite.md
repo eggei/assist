@@ -105,7 +105,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 Swipe a row with two fingers, or drag it with the mouse. The row slides off its button, and the button stays beside it.
 
-| Tab | Swipe right | Swipe left | Delete key |
+| Tab | Swipe left, button on the right | Swipe right, button on the left | Delete key |
 |---|---|---|---|
 | Reviews | **Chat** | **Snooze**, or **Wake now** on a snoozed row | **Clear** |
 | Mine | **Chat** | **Clear** | **Clear** |

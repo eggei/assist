@@ -209,8 +209,8 @@ private struct ListPage: View {
         let row = model.walk.first { $0.id == model.selected }
         return HStack(spacing: 9) {
             hint(["↵"], "open", spacing: 5)
-            if let chat = row.flatMap({ model.action(.left, on: $0) }) { hint([chat.key], chat.word(nap: model.nap).lowercased(), spacing: 5) }
-            if model.tab == .reviews, let snooze = row.flatMap({ model.action(.right, on: $0) }) { hint([snooze.key], snooze.word(nap: model.nap).lowercased(), spacing: 5) }
+            if let chat = row.flatMap({ model.action(.right, on: $0) }) { hint([chat.key], chat.word(nap: model.nap).lowercased(), spacing: 5) }
+            if model.tab == .reviews, let snooze = row.flatMap({ model.action(.left, on: $0) }) { hint([snooze.key], snooze.word(nap: model.nap).lowercased(), spacing: 5) }
             hint(["⌫"], "clear", spacing: 5).opacity(row?.isClearable == true ? 1 : 0.38)
             Spacer(minLength: 0)
         }
