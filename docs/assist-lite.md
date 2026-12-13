@@ -131,7 +131,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ## Settings
 
-Show the count at the notch; glow when something new arrives; the shortcut; the list of keys; open at login; GitHub account.
+Show the count at the notch; glow when something new arrives; a button that shows the glow for 7 seconds, to see it without waiting for news; the shortcut; the list of keys; open at login; GitHub account.
 
 ## Refresh: every 30 seconds
 

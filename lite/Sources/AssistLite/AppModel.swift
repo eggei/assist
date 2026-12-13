@@ -41,6 +41,7 @@ final class AppModel {
     @ObservationIgnored private var checker: Checker
     @ObservationIgnored private var next: Task<Void, Never>?
     @ObservationIgnored private var glowEnd: Task<Void, Never>?
+    @ObservationIgnored private var isTryingGlow = false
     @ObservationIgnored private var isAsleep = false
     @ObservationIgnored private var wroteAt = Date.distantPast
     /// After Tab, Space and Enter belong to the focused button.
@@ -185,7 +186,7 @@ final class AppModel {
             if !isOpen { fresh.formUnion(new.map { saved.snapshot.mine.contains($0.id) ? .mine : .reviews }) }
             glow()
         }
-        if board.news.isEmpty, !board.waiting.contains(where: \.isNew) { isGlowing = false }
+        if !isTryingGlow, board.news.isEmpty, !board.waiting.contains(where: \.isNew) { isGlowing = false }
         if old.waiting.map(\.signature) != board.waiting.map(\.signature) || old.news.map(\.signature) != board.news.map(\.signature) || old.reviewed.map(\.id) != board.reviewed.map(\.id) { write() }
     }
 
@@ -197,12 +198,27 @@ final class AppModel {
     private func glow() {
         guard glows, usesNotch else { return }
         isGlowing = true
+        isTryingGlow = false
         glowEnd?.cancel()
-        guard isOpen else { return }
         // You are looking at the list already, so a moment is enough.
+        if isOpen { endGlowSoon() }
+    }
+
+    /// The button in Settings: the same light for a moment, with nothing new and also when the glow is off.
+    func tryGlow() {
+        guard usesNotch else { return }
+        isGlowing = true
+        isTryingGlow = true
+        endGlowSoon()
+    }
+
+    private func endGlowSoon() {
+        glowEnd?.cancel()
         glowEnd = Task { [weak self] in
             try? await Task.sleep(for: .seconds(7))
-            if !Task.isCancelled { self?.isGlowing = false }
+            guard !Task.isCancelled, let self else { return }
+            isGlowing = false
+            isTryingGlow = false
         }
     }
 
@@ -222,6 +238,7 @@ final class AppModel {
         readLoginItem()
         isOpen = true
         isGlowing = false
+        isTryingGlow = false
         glowEnd?.cancel()
     }
 
