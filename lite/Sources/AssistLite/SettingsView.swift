@@ -27,6 +27,13 @@ struct SettingsPage: View {
                 name("Glow when something new arrives", model.usesNotch ? "For reviews, comments and mentions. Never for commits." : "Needs the count at the notch.")
             }
             .disabled(!model.usesNotch).padding(.horizontal, 16).padding(.vertical, 9)
+            if model.usesNotch {
+                HStack(spacing: 16) {
+                    name("See the glow", "Lights up the notch for 7 seconds.").frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Show the glow") { model.tryGlow() }.buttonStyle(PushStyle())
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+            }
         }
         group("Shortcut") { shortcut.padding(.horizontal, 16).padding(.vertical, 9) }
         group("Keys in the list") {
