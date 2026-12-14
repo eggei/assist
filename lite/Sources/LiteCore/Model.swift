@@ -115,11 +115,14 @@ public struct PullRef: Hashable, Codable, Sendable {
     public var base: String
     /// Nil for a PR from a fork: nothing in this repo can build on its branch.
     public var head: String?
+    /// The number GitHub gives the stack it is in. Nil for PRs that only build on each other's branches.
+    public var stack: Int?
 
-    public init(_ number: Int, base: String, head: String?) {
+    public init(_ number: Int, base: String, head: String?, stack: Int? = nil) {
         self.number = number
         self.base = base
         self.head = head
+        self.stack = stack
     }
 }
 

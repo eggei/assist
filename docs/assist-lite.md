@@ -119,7 +119,7 @@ Swipe a row with two fingers, or drag it with the mouse. The row slides off its 
 
 ### Chat
 
-- Opens a terminal in your local checkout of the PR's repository and starts `claude` with the link of the PR and, if it is in a stack, the links of the whole stack from the bottom.
+- Opens a terminal in your local checkout of the PR's repository and starts `claude` and tells it to wait, so nothing happens before you ask: `Context only. Reply "OK" and wait for my instructions.`, then the link of the PR and, if GitHub has it in a stack, `It is part of the stack #12.`
 - The checkout is one of the repositories assist watches, found by its git remotes. If assist does not have it, assist lite asks where it is and remembers the folder. If it is gone later, it asks again.
 - Once a PR has a chat, the button says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session, in the folder it started in.
 - Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the button says Resume Chat only while the window is open.

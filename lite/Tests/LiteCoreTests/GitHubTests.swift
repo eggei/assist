@@ -58,6 +58,11 @@ import Testing
         let json = #"[{"number":1,"base":{"ref":"main","repo":{"full_name":"a/b"}},"head":{"ref":"x","repo":{"full_name":"a/b"}}},{"number":2,"base":{"ref":"main","repo":{"full_name":"a/b"}},"head":{"ref":"y","repo":null}}]"#
         #expect(try GitHubJSON.pulls(Data(json.utf8)) == [PullRef(1, base: "main", head: "x"), PullRef(2, base: "main", head: nil)])
     }
+
+    @Test func gitHubNumbersItsStacks() throws {
+        let json = #"[{"number":1,"stack":{"id":9,"number":7,"position":1,"size":2},"base":{"ref":"main","repo":null},"head":{"ref":"x","repo":null}},{"number":2,"stack":null,"base":{"ref":"x","repo":null},"head":{"ref":"y","repo":null}}]"#
+        #expect(try GitHubJSON.pulls(Data(json.utf8)).map(\.stack) == [7, nil])
+    }
 }
 
 @Suite struct LimitRules {

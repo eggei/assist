@@ -21,26 +21,26 @@ private func run(_ program: String, _ arguments: [String]) throws -> String {
 }
 
 @Suite struct Chats {
-    @Test func aPullAloneIsOneLink() {
-        #expect(chatPrompt(link, stack: []) == "https://github.com/acme/web/pull/2")
-        #expect(chatPrompt(link, stack: [link]) == "https://github.com/acme/web/pull/2")
+    @Test func claudeWaitsForYou() {
+        #expect(chatPrompt(link, stack: nil) == """
+            Context only. Reply "OK" and wait for my instructions.
+
+            https://github.com/acme/web/pull/2
+            """)
     }
 
-    @Test func aStackIsListedFromTheBottom() {
-        let key = Key("acme/web", 2)
+    @Test func aStackIsOnlyItsNumber() {
         var snapshot = Snapshot()
-        snapshot.subjects[key] = Subject(key: key, title: "PR", author: Person("dana"), url: link, createdAt: .distantPast, updatedAt: .distantPast)
-        #expect(snapshot.stack(of: key).isEmpty)
-        snapshot.pulls["acme/web"] = [PullRef(3, base: "b2", head: "b3"), PullRef(2, base: "b1", head: "b2"), PullRef(1, base: "main", head: "b1"), PullRef(9, base: "main", head: "x")]
-        #expect(
-            chatPrompt(link, stack: snapshot.stack(of: key)) == """
-                https://github.com/acme/web/pull/2
+        snapshot.pulls["acme/web"] = [PullRef(1, base: "main", head: "b1", stack: 7), PullRef(2, base: "b1", head: "b2", stack: 7), PullRef(3, base: "b2", head: "b3")]
+        #expect(snapshot.stack(of: Key("acme/web", 3)) == nil)
+        #expect(snapshot.stack(of: Key("acme/api", 2)) == nil)
+        #expect(chatPrompt(link, stack: snapshot.stack(of: Key("acme/web", 2))) == """
+            Context only. Reply "OK" and wait for my instructions.
 
-                Its stack, from the bottom:
-                https://github.com/acme/web/pull/1
-                https://github.com/acme/web/pull/2
-                https://github.com/acme/web/pull/3
-                """)
+            https://github.com/acme/web/pull/2
+
+            It is part of the stack #7.
+            """)
     }
 
     @Test func claudeGoesOnWithItsChat() {

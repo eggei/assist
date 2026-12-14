@@ -48,9 +48,10 @@ public struct ChatCommand: Sendable {
     }
 }
 
-/// The link of the PR and, when it is in a stack, the links of the whole stack.
-public func chatPrompt(_ url: URL, stack: [URL]) -> String {
-    stack.count > 1 ? ([url.absoluteString, "", "Its stack, from the bottom:"] + stack.map(\.absoluteString)).joined(separator: "\n") : url.absoluteString
+/// The link of the PR and the number of its stack. Claude only takes it in: a bare link would start a review right away.
+public func chatPrompt(_ url: URL, stack: Int?) -> String {
+    let about = ["Context only. Reply \"OK\" and wait for my instructions.", url.absoluteString, stack.map { "It is part of the stack #\($0)." }]
+    return about.compactMap { $0 }.joined(separator: "\n\n")
 }
 
 /// The script a terminal runs, in `folder`. `note` holds its process and terminal while the window is open.
@@ -83,11 +84,6 @@ public func terminalCommand(_ own: String, script: String) -> String {
 }
 
 extension Snapshot {
-    /// The links of the open PRs in the same stack, bottom first. Empty for a PR that stands alone.
-    public func stack(of key: Key) -> [URL] {
-        let places = stackPlaces(pulls[key.repo] ?? [])
-        guard let id = places[key.number]?.id, let url = subjects[key]?.url else { return [] }
-        return places.filter { $0.value.id == id }.sorted { ($0.value.position, $0.key) < ($1.value.position, $1.key) }
-            .map { url.deletingLastPathComponent().appending(path: String($0.key)) }
-    }
+    /// The number of the stack a PR is in, if GitHub has one for it.
+    public func stack(of key: Key) -> Int? { pulls[key.repo]?.first { $0.number == key.number }?.stack }
 }
