@@ -11,13 +11,21 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 
 - One number at the notch or in the menu bar: both together. One glow, for news on either tab.
 - Each number sits on the top left corner of its tab. At zero there is none.
-- The list opens on the tab with news since you last looked. With news on both, or on neither, it opens on Reviews. If only Mine has anything to show, it opens there.
+- The list opens on the tab you were last on, also after a restart. The numbers say when there is news on the other one.
 - Each tab remembers its selected row while the list is open.
 - Your own PRs are only on Mine, also when someone mentions you there.
 
+### Repositories
+
+- On both tabs the PRs stand under their repository, with how many there are. The repositories are in the order of their names, so news never moves them around.
+- Inside one: first the rows with something that happened, newest first, then the rest with stacks together.
+- A click on the heading folds it. Each tab has its own folds, and they stay until you open them again, also after a restart.
+- Folding hides rows, nothing else: the count, the glow and the dots stay as they are. A folded heading shows an orange dot and "2 new" while there are rows with a dot in it.
+- The list opens with the first row selected, or the first heading if everything is folded.
+
 ## Reviews
 
-| Section | What puts something there | What takes it out |
+| Group | What puts something there | What takes it out |
 |---|---|---|
 | Waiting for your review | Someone asks you, by name, for a first review | You review it |
 | Needs your attention | Someone asks you to review again | You review it |
@@ -26,8 +34,9 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 | Reviewed (collapsed) | You reviewed it and it is still open | It is merged or closed, or it needs you again |
 | Reviewed, on top | You snoozed it | The time is over, or you wake it |
 
-- Two sections and Reviewed. The tab's number is both sections together. A PR counts once.
-- A row in "Needs your attention" says why in its first line, above the title, in orange with a small icon: "Dana mentioned you in a comment", "Re-review request", "New comment".
+- The first two groups have no heading of their own: in each repository, what needs your attention is on top, and what waits for your review follows. The tab's number is both together. A PR counts once.
+- Reviewed is one section at the bottom, for all repositories.
+- A row that needs your attention says why in its first line, above the title, in orange with a small icon: "Dana mentioned you in a comment", "Re-review request", "New comment".
 - Under the title: author, PR number, and a stack mark if it is in a stack. No repository, no time, no "2 of 3".
 - **A commit never notifies.** It does not change the count, glow, or bring a PR back.
 - Your own comments and comments from bots do not count.
@@ -58,8 +67,8 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ## Mine
 
-- **New on your PRs**: those with news, newest first. Each says what happened above its title.
-- **Nothing new**: the rest, with stacks together as on Reviews. It is called "Your open PRs" when there is no news at all.
+- In each repository, those with news come first, newest on top. Each says what happened above its title.
+- The rest follows, with stacks together as on Reviews.
 - A mark in front, instead of a face, shows the news or where the PR stands. The same in words follows the number, unless the line above the title says it already.
 
 | News | Says | Color | Opens |
@@ -71,7 +80,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 | Mention | "Dana mentioned you in a comment" | Orange | The comment |
 | Comment, or a review without a verdict | "New comment from Priya" | Orange | The oldest new comment |
 
-- With several, the row shows the first of this table. Opening the PR once takes all of them in: the dot and the count go, and the PR moves to "Nothing new".
+- With several, the row shows the first of this table. Opening the PR once takes all of them in: the dot and the count go, and the PR moves to the rest.
 - Your own comment or reply answers every review and comment before it. Reading the PR in GitHub's inbox does too.
 - A commit is never news. Comments and reviews by bots are not either.
 - Failed checks are news only when all CI runs of the commit are finished: one failed job says nothing while others still run. They are news once per result, and leave by themselves when a new run starts. Conflicts are news until they are solved, then again if they come back.
@@ -95,11 +104,13 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ### Stacks
 
-- All PRs of the stack are in the section: "Stack of 3", solid rail, every PR listed.
+- All PRs of the stack are in the group: "Stack of 3", solid rail, every PR listed.
 - The bottom PR of the stack is at the bottom, and the others sit on it in order.
 - Some of them: "Part of a stack of 5 · 2 for you", dashed rail, only those PRs, in the same order.
 - One of them: a normal row with the stack icon and "in a stack".
-- Each section groups only its own PRs, so a full stack becomes a partial one as you review it.
+- Only PRs of the same group stand together, so a full stack becomes a partial one as you review it.
+- Next to "Stack of 3" is the number GitHub gives the stack. A click on it, or `⇧↵` on one of its rows, opens the stack on GitHub. That takes in no news and removes no dot.
+- PRs that only build on each other's branches, without a stack on GitHub, are shown the same way but have no number.
 
 ## Row actions
 
@@ -115,7 +126,6 @@ Swipe a row with two fingers, or drag it with the mouse. The row slides off its 
 - A row with nothing to clear has no Clear button: it gives a little and springs back.
 - The row that moves is the one under the pointer when the movement turns sideways, even if macOS kept the start of it to itself. AppKit is asked where the rows are at that moment: positions that SwiftUI reported earlier can be wrong after the list grows.
 - Momentum after a swipe does nothing, and a vertical scroll never moves a row.
-- The footer lists what the selected row can do, with the keys. What it cannot do now is dimmed.
 
 ### Chat
 
@@ -125,18 +135,19 @@ Swipe a row with two fingers, or drag it with the mouse. The row slides off its 
 - Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the button says Resume Chat only while the window is open.
 - The list closes, because the terminal takes over. If the terminal does not open, the list comes back and says why, with a button to Settings.
 - **Terminal**: "Automatic" is the app that opens scripts on your Mac. You can pick another app, or write your own command: the chat goes where it says `{chat}`, or at the end.
-- Ghostty, Terminal and iTerm are told to open the window through AppleScript, so macOS asks once if assist lite may control them. Other apps open the script as a file.
+- In Ghostty a chat is a new tab of the front window, or a window if there is none. In other terminals it is whatever they do with a script, mostly a window: opening a tab would take separate code for each app.
+- Ghostty is told to open the chat through AppleScript, and Terminal and iTerm to bring its window back, so macOS asks once if assist lite may control them. Other apps open the script as a file.
 
 ### Snooze
 
 - The PR moves to the top of Reviewed for 24 hours, with "Snoozed, 23h left". Settings offers 4, 8, 24 and 48 hours, 3 days and a week; the choice counts for the next snooze.
 - A snoozed PR does not count, glow or show a dot, whatever happens on it.
-- When the time is over it goes back to its section with a dot, and glows, unless you reviewed it meanwhile. "Wake now" puts it back at once, as it was and without a glow.
+- When the time is over it goes back to where it was, with a dot, and glows, unless you reviewed it meanwhile. "Wake now" puts it back at once, as it was and without a glow.
 - It covers one PR, not its stack. When that PR is merged or closed, it leaves the list. Opening the PR does not end it.
 
 ### Clear
 
-- Takes in the news of a row as if you had opened it: a comment or a mention leaves "Needs your attention", your own PR moves to "Nothing new", and a review request only loses its dot.
+- Takes in the news of a row as if you had opened it: a comment or a mention leaves "Needs your attention", your own PR moves to the rest, and a review request only loses its dot.
 - Something new brings the row back.
 
 ## Indicator
@@ -165,11 +176,16 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `↑` `↓` or `K` `J` | Move |
 | List | `↵` | Open the PR or the comment on GitHub, close the list |
 | List | `⌘↵` | Chat about the PR, or resume its chat |
+| List | `⇧↵` | Open the stack of the PR on GitHub, close the list |
+| List | `⌘C` | Copy the link of the PR |
 | Reviews | `⌘⌫` | Snooze the PR, or wake it |
 | List | `⌫` | Clear the news of the row |
+| List | `←` `→` | Fold the repository, or open it again |
+| List, on a repository | `↵` | The same |
 | List | `⌘1` `⌘2` | Go to Reviews or Mine |
 | Reviews | `Space` | Open or close Reviewed |
 | List | `⌘R` | Refresh now |
+| List | `?` | Show or hide the keys in the footer |
 | List, Settings | `⌘,` | Switch between list and Settings |
 | List, Settings | `esc` | Close the open row, then the list; in Settings, back to the list |
 
@@ -178,7 +194,10 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 - macOS does not use `⌃⌥⌘P` itself.
 - A new shortcut needs at least two modifiers, one of them `⌃` or `⌘`. Compare it with `CopySymbolicHotKeys` and refuse the ones macOS uses. `RegisterEventHotKey` does not report a clash: it accepted `⌘Space` in the test.
 - The list is a non-activating `NSPanel` that takes the keys while open and gives them back on close.
-- Hints sit next to what they do: footer, tabs, Reviewed row, selected row. The icons of Refresh and Settings turn into their keys while `⌘` is held.
+- The footer only says "`?` to see shortcuts". `?` or a click on it lists all keys there, until you press it again or close the list. Each key keeps its place. What the selected row cannot do is dimmed.
+- `⌘C` says "Link copied" in the footer for two seconds. On a heading it does nothing, and the clipboard stays as it was.
+- The arrow keys stop at the headings too.
+- Other hints sit next to what they do: tabs, Reviewed row, selected row. The icons of Refresh and Settings turn into their keys while `⌘` is held.
 - Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.
 
 ## Settings

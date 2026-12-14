@@ -34,11 +34,14 @@ private struct ListPage: View {
     var model: AppModel
     var maxHeight: CGFloat
     @Environment(\.theme) private var theme
-    @State private var contentHeight: CGFloat = 0
+    /// For each tab: the one that goes away is measured once more, with the folds of the one that comes.
+    @State private var contentHeights: [AppModel.Tab: CGFloat] = [:]
     @State private var bannerHeight: CGFloat = 0
-    private var hasRows: Bool { !model.walk.isEmpty }
+    /// The keys stand in rows of three, above the line that is always there.
+    private var footerHeight: CGFloat { 37 + (model.showsKeys ? CGFloat((keys.count + 2) / 3) * 26 + 11 : 0) }
 
     var body: some View {
+        let tab = model.tab, contentHeight = contentHeights[tab] ?? contentHeights.values.first ?? 0
         header
         SwiftUI.Group {
             if let text = model.chatTrouble {
@@ -53,12 +56,12 @@ private struct ListPage: View {
         ScrollViewReader { scroll in
             ScrollView {
                 content.padding(.init(top: 4, leading: 6, bottom: 6, trailing: 6))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeights[tab] = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, maxHeight - 50 - (hasRows ? 70 : 37) - bannerHeight))
+            .frame(height: min(contentHeight, maxHeight - 50 - footerHeight - bannerHeight))
             .onChange(of: model.reveal) { _, key in if let key { scroll.scrollTo(key) } }
-            .id(model.tab)
+            .id(tab)
         }
         footer
     }
@@ -133,27 +136,20 @@ private struct ListPage: View {
                     commands: ["brew install gh", "gh auth login"], check: model.refresh)
             } else if model.isFirstCheck {
                 Placeholder()
-            } else if model.tab == .mine {
-                if !model.board.news.isEmpty {
-                    section("New on your PRs", model.board.news.count)
-                    ForEach(model.board.news) { RowView(model: model, row: $0, isGrouped: false).id($0.id) }
-                }
-                if !model.board.mine.isEmpty {
-                    section(model.board.news.isEmpty ? "Your open PRs" : "Nothing new", model.board.mine.reduce(0) { $0 + $1.rows.count })
-                    ForEach(model.board.mine) { GroupView(model: model, group: $0) }
-                }
-                if model.walk.isEmpty { empty("Your open PRs show up here, with new reviews and comments on top.") }
             } else {
-                if !model.board.attention.isEmpty {
-                    section("Needs your attention", model.board.attention.count)
-                    ForEach(model.board.attention) { RowView(model: model, row: $0, isGrouped: false).id($0.id) }
+                let repositories = model.board.repositories(model.tab)
+                ForEach(repositories) { repository in
+                    RepositoryHeading(model: model, repository: repository).padding(.top, repository.id == repositories.first?.id ? 0 : 4)
+                        .id(Stop.repository(repository.id))
+                    if !model.isFolded(repository.id) {
+                        ForEach(repository.news) { RowView(model: model, row: $0, isGrouped: false).id(Stop.row($0.id)) }
+                        ForEach(repository.groups) { GroupView(model: model, group: $0) }
+                    }
                 }
-                if !model.board.review.isEmpty {
-                    section("Waiting for your review", model.board.review.reduce(0) { $0 + $1.rows.count })
-                    ForEach(model.board.review) { GroupView(model: model, group: $0) }
+                if repositories.isEmpty {
+                    empty(model.tab == .mine ? "Your open PRs show up here, with new reviews and comments on top." : "New review requests, comments and mentions show up here.")
                 }
-                if model.board.waiting.isEmpty { empty("New review requests, comments and mentions show up here.") }
-                if !model.board.reviewed.isEmpty { reviewed }
+                if model.tab == .reviews, !model.board.reviewed.isEmpty { reviewed }
             }
         }
     }
@@ -164,16 +160,6 @@ private struct ListPage: View {
             Text(text).lineSpacing(2).foregroundStyle(theme.muted).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.init(top: 32, leading: 40, bottom: 26, trailing: 40)).frame(maxWidth: .infinity)
-    }
-
-    private func section(_ title: String, _ count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).fontWeight(.semibold)
-            Text("\(count)").monospacedDigit().foregroundStyle(theme.muted)
-            Spacer()
-        }
-        .padding(.init(top: 10, leading: 10, bottom: 4, trailing: 10))
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var reviewed: some View {
@@ -190,57 +176,82 @@ private struct ListPage: View {
         }
         .buttonStyle(QuietStyle(radius: 8)).accessibilityValue(model.showsReviewed ? "Open" : "Closed")
         if model.showsReviewed {
-            ForEach(model.board.reviewed) { ReviewedRow(model: model, row: $0).id($0.id) }
+            ForEach(model.board.reviewed) { ReviewedRow(model: model, row: $0).id(Stop.row($0.id)) }
         }
     }
 
     private var footer: some View {
         VStack(spacing: 0) {
-            if hasRows { actions.frame(height: 36) }
-            general.frame(height: hasRows ? 34 : 37)
+            if model.showsKeys { allKeys.padding(.top, 11) }
+            HStack(spacing: 12) {
+                Button { model.toggleKeys() } label: { hint(Hint(["?"], model.showsKeys ? "to hide shortcuts" : "to see shortcuts")).padding(.horizontal, 6).frame(height: 26) }
+                    .buttonStyle(QuietStyle()).padding(.leading, -6)
+                    .accessibilityLabel(model.showsKeys ? "Hide shortcuts" : "Show shortcuts")
+                Spacer(minLength: 0)
+                if model.hasCopied {
+                    HStack(spacing: 5) { Icon(kind: .check, size: 13, weight: 2.4); Text("Link copied") }.accessibilityHidden(true)
+                } else if model.showsKeys {
+                    hint(Hint(["esc"], "close")).accessibilityHidden(true)
+                }
+                QuitButton()
+            }
+            .frame(height: 37)
         }
         .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.horizontal, 16)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
 
-    /// What the selected row can do.
-    private var actions: some View {
-        let row = model.walk.first { $0.id == model.selected }
-        return HStack(spacing: 9) {
-            hint(["↵"], "open", spacing: 5)
-            if let chat = row.flatMap({ model.action(.right, on: $0) }) { hint([chat.key], chat.word(nap: model.nap).lowercased(), spacing: 5) }
-            if model.tab == .reviews, let snooze = row.flatMap({ model.action(.left, on: $0) }) { hint([snooze.key], snooze.word(nap: model.nap).lowercased(), spacing: 5) }
-            hint(["⌫"], "clear", spacing: 5).opacity(row?.isClearable == true ? 1 : 0.38)
-            Spacer(minLength: 0)
+    private struct Hint {
+        var keys: [String]
+        var word: String
+        /// What a key cannot do now is dimmed.
+        var works: Bool
+
+        init(_ keys: [String], _ word: String, works: Bool = true) {
+            self.keys = keys
+            self.word = word
+            self.works = works
         }
-        .padding(.top, 5).accessibilityHidden(true)
     }
 
-    private var general: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 12) {
-                if model.isSignedOut {
-                    hint(["⌘ R"], "check again")
-                } else if hasRows {
-                    HStack(spacing: 4) {
-                        Keys("↑", "↓")
-                        Text("or")
-                        Keys("J", "K")
-                        Text("move").fixedSize().padding(.leading, 2)
+    /// Every key of the list, with what it does to the selected row. They keep their places, so the eye finds them again.
+    private var keys: [Hint] {
+        let isReady = !model.isSignedOut && !model.isFirstCheck
+        let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings")]
+        guard !model.stops.isEmpty else { return general + [Hint(model.shortcut.keys, "open anywhere")] }
+        let row = model.selectedRow, isMine = model.tab == .mine
+        let chat = row.flatMap { model.action(.right, on: $0) } ?? .chat
+        let snooze = isMine ? nil : row.flatMap { model.action(.left, on: $0) }
+        let heading: String? = if case .repository(let name) = model.selected { name } else { nil }
+        return [
+            Hint(["↵"], heading.map { model.isFolded($0) ? "unfold" : "fold" } ?? "open"),
+            Hint([chat.key], chat.word(nap: model.nap).lowercased(), works: row != nil),
+            Hint(["⇧ ↵"], "open stack", works: row?.stack?.number != nil),
+            Hint(["⌘ C"], "copy link", works: row != nil),
+            Hint([AppModel.RowAction.snooze.key], (snooze ?? .snooze).word(nap: model.nap).lowercased(), works: snooze != nil),
+            Hint(["⌫"], "clear", works: row?.isClearable == true),
+            Hint(["↑", "↓", "J", "K"], "move"),
+            Hint(["←", "→"], "fold, unfold", works: model.selectedRepository != nil),
+            Hint(["Space"], "reviewed", works: !isMine && !model.board.reviewed.isEmpty),
+        ] + general
+    }
+
+    private var allKeys: some View {
+        let keys = keys
+        return Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            ForEach(Array(stride(from: 0, to: keys.count, by: 3)), id: \.self) { start in
+                GridRow {
+                    ForEach(start..<min(start + 3, keys.count), id: \.self) { i in
+                        hint(keys[i]).opacity(keys[i].works ? 1 : 0.38).frame(maxWidth: .infinity, alignment: .leading).frame(height: 26)
                     }
-                } else {
-                    hint(model.shortcut.keys, "open anywhere")
                 }
-                Spacer(minLength: 0)
-                hint(["esc"], "close")
             }
-            .accessibilityHidden(true)
-            QuitButton()
         }
+        .accessibilityHidden(true)
     }
 
-    private func hint(_ keys: [String], _ word: String, spacing: CGFloat = 6) -> some View {
-        HStack(spacing: spacing) { Keys(keys); Text(word).fixedSize() }
+    private func hint(_ hint: Hint) -> some View {
+        HStack(spacing: 6) { Keys(hint.keys); Text(hint.word).fixedSize() }
     }
 }
 
@@ -289,6 +300,63 @@ private struct TabSwitch: View {
     }
 }
 
+/// The name of a repository, above its PRs. It folds them away.
+private struct RepositoryHeading: View {
+    var model: AppModel
+    var repository: Repository
+    @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var isStill
+
+    var body: some View {
+        let isFolded = model.isFolded(repository.id), isSelected = model.selected == .repository(repository.id)
+        let count = repository.rows.count, fresh = isFolded ? repository.fresh : 0
+        let name = repository.id.split(separator: "/", maxSplits: 1).map(String.init)
+        Button { model.toggle(repository.id) } label: {
+            HStack(spacing: 6) {
+                Mark(kind: .caret).fill().foregroundStyle(theme.muted).frame(width: 10, height: 10).rotationEffect(.degrees(isFolded ? 0 : 90))
+                    .animation(isStill ? nil : .easeOut(duration: 0.15), value: isFolded)
+                Icon(kind: .repository, size: 14).foregroundStyle(theme.muted)
+                Text("\(Text(verbatim: name[0] + "/").foregroundStyle(theme.muted))\(Text(verbatim: name.last ?? "").fontWeight(.semibold))").lineLimit(1)
+                Text("\(count)").monospacedDigit().foregroundStyle(theme.muted).fixedSize()
+                Spacer(minLength: 8)
+                if fresh > 0 {
+                    HStack(spacing: 5) {
+                        Circle().fill(Theme.orange).frame(width: 8, height: 8)
+                        Text("\(fresh) new").font(.system(size: 12, weight: .semibold)).monospacedDigit().foregroundStyle(theme.news)
+                    }
+                    .fixedSize()
+                }
+                if isSelected { Keys(isFolded ? "→" : "←") }
+            }
+            .padding(.horizontal, 10).frame(height: 32).contentShape(.rect)
+            .background(isSelected ? theme.selected : .clear, in: .rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain).modifier(Selects(model: model, stop: .repository(repository.id)))
+        .accessibilityLabel("\(repository.id), \(count)\(fresh > 0 ? ", \(fresh) new" : "")")
+        .accessibilityValue(isFolded ? "Folded" : "Open")
+        .accessibilityAddTraits(isSelected ? [.isHeader, .isSelected] : .isHeader)
+    }
+}
+
+/// The number of a stack. It opens the stack on GitHub.
+private struct StackLink: View {
+    var number: Int
+    var open: () -> Void
+    @Environment(\.theme) private var theme
+    @State private var isOver = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 2) {
+                Text(verbatim: "#\(number)").monospacedDigit().underline(color: isOver ? theme.ink : theme.dash)
+                Icon(kind: .link, size: 10, weight: 2.6)
+            }
+            .fontWeight(.semibold).foregroundStyle(theme.ink).fixedSize().contentShape(.rect)
+        }
+        .buttonStyle(.plain).onHover { isOver = $0 }.help("Open stack #\(number) on GitHub").accessibilityLabel("Open stack \(number) on GitHub")
+    }
+}
+
 /// A stack, or one row.
 private struct GroupView: View {
     var model: AppModel
@@ -303,9 +371,10 @@ private struct GroupView: View {
                     Icon(kind: .stack, size: 13).foregroundStyle(theme.muted)
                     Text("\(Text(group.isWhole ? "Stack of \(stack.size)" : "Part of a stack of \(stack.size)").fontWeight(.semibold).foregroundStyle(theme.ink))\(group.isWhole ? " · on \(stack.base)" : isMine ? "" : " · \(group.rows.count) for you")")
                         .lineLimit(1)
+                    if let number = group.number { StackLink(number: number) { model.openStack(number, of: group.id) }.padding(.leading, 4) }
                 }
                 .font(.system(size: 12)).foregroundStyle(theme.muted).padding(.vertical, 4)
-                VStack(spacing: 0) { ForEach(group.rows) { RowView(model: model, row: $0, isGrouped: true).id($0.id) } }
+                VStack(spacing: 0) { ForEach(group.rows) { RowView(model: model, row: $0, isGrouped: true).id(Stop.row($0.id)) } }
                     .padding(.leading, 6)
                     .overlay(alignment: .leading) {
                         Line().stroke(group.isWhole ? theme.rail : theme.dash, style: StrokeStyle(lineWidth: 2, dash: group.isWhole ? [] : [4, 4])).frame(width: 2)
@@ -314,7 +383,7 @@ private struct GroupView: View {
             }
             .padding(.init(top: 4, leading: 10, bottom: 4, trailing: 0))
         } else {
-            ForEach(group.rows) { RowView(model: model, row: $0, isGrouped: false).id($0.id) }
+            ForEach(group.rows) { RowView(model: model, row: $0, isGrouped: false).id(Stop.row($0.id)) }
         }
     }
 
@@ -363,7 +432,7 @@ private struct RowView: View {
                 }
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 if row.isNew { Circle().fill(Theme.orange).frame(width: 8, height: 8).accessibilityLabel("New, not opened yet") }
-                if model.selected == row.id { Keys("↵") }
+                if model.selected == .row(row.id) { Keys("↵") }
             }
             .padding(.horizontal, 10).padding(.vertical, 8).fixedSize(horizontal: false, vertical: true)
         }
@@ -445,7 +514,7 @@ private struct ReviewedRow: View {
                 } else {
                     Text(state.text).fontWeight(.medium).foregroundStyle(state.color).fixedSize()
                 }
-                if model.selected == row.id { Keys("↵") }
+                if model.selected == .row(row.id) { Keys("↵") }
             }
             .font(.system(size: 12)).padding(.leading, 26).padding(.trailing, 10).frame(height: 28)
         }

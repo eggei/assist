@@ -110,7 +110,7 @@ struct SwitchStyle: ToggleStyle {
 
 /// The line icons of the design, on a 24-unit grid.
 struct Mark: Shape {
-    enum Kind { case settings, refresh, stack, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose }
+    enum Kind { case settings, refresh, stack, repository, link, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose }
     var kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -126,6 +126,16 @@ struct Mark: Shape {
             line((20, 4), (20, 11), (13, 11))
         case .stack:
             line((12, 3), (3, 8), (12, 13), (21, 8), (12, 3)); line((3, 13), (12, 18), (21, 13))
+        case .repository:
+            // A book, as on GitHub.
+            func to(_ x: Double, _ y: Double) { p.addLine(to: CGPoint(x: x, y: y)) }
+            func corner(_ x: Double, _ y: Double, to end: CGPoint, _ radius: Double) { p.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: end, radius: radius) }
+            p.move(to: CGPoint(x: 5, y: 19.5))
+            corner(5, 3, to: CGPoint(x: 19, y: 3), 2); to(19, 3); to(19, 17)
+            corner(5, 17, to: CGPoint(x: 5, y: 19.5), 2); to(5, 19.5)
+            corner(5, 21, to: CGPoint(x: 19, y: 21), 1.5); to(19, 21); to(19, 17)
+            line((9, 7), (15, 7))
+        case .link: line((8, 16), (17, 7)); line((9, 7), (17, 7), (17, 15))
         case .back: line((15, 5), (8, 12), (15, 19))
         case .caret: line((8, 4), (18, 12), (8, 20))
         case .again:

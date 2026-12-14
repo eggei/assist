@@ -74,9 +74,11 @@ struct SettingsPage: View {
             Grid(horizontalSpacing: 28, verticalSpacing: 4) {
                 GridRow { pair("Move", "↑", "↓", "J", "K"); pair("Refresh", "⌘ R") }
                 GridRow { pair("Open on GitHub", "↵"); pair("Settings", "⌘ ,") }
+                GridRow { pair("Open the stack", "⇧ ↵"); pair("Copy the link", "⌘ C") }
                 GridRow { pair("Chat", "⌘ ↵"); pair("Snooze", "⌘ ⌫") }
                 GridRow { pair("Clear the news", "⌫"); pair("Show reviewed", "Space") }
                 GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
+                GridRow { pair("Fold, unfold", "←", "→"); pair("Show shortcuts", "?") }
                 GridRow { pair("Close", "esc") }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
