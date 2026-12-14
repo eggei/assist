@@ -88,7 +88,7 @@ enum Terminal {
             "/usr/bin/osascript",
             lines([
                 "tell application id \"\(ghostty)\"", "set c to new surface configuration", "set command of c to \(quoted(shellQuoted(script.path)))",
-                "new window with configuration c", "activate", "end tell", "return \"yes\"",
+                "if (count windows) > 0 then", "new tab in front window with configuration c", "else", "new window with configuration c", "end if", "activate", "end tell", "return \"yes\"",
             ]), seconds: 60) != nil
     }
 
