@@ -32,6 +32,10 @@ public struct Memory: Codable, Sendable {
     public var chats: [Key: Chat] = [:]
     /// Where you said a repository is, by "owner/repo".
     public var folders: [String: String] = [:]
+    /// The tab the list was last on. It opens there again.
+    public var tab = Tab.reviews
+    /// The repositories you folded, on each tab.
+    public var folded: [Tab: Set<String>] = [:]
 
     public init() {}
 
@@ -49,6 +53,9 @@ public struct Memory: Codable, Sendable {
         woken = try saved.decodeIfPresent([Key: Date].self, forKey: .woken) ?? [:]
         chats = try saved.decodeIfPresent([Key: Chat].self, forKey: .chats) ?? [:]
         folders = try saved.decodeIfPresent([String: String].self, forKey: .folders) ?? [:]
+        // Missing in a list saved before it was sorted by repository.
+        tab = try saved.decodeIfPresent(Tab.self, forKey: .tab) ?? .reviews
+        folded = try saved.decodeIfPresent([Tab: Set<String>].self, forKey: .folded) ?? [:]
     }
 
     /// Comments older than this at the first launch are left alone: an old thread is not news.
