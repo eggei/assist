@@ -28,6 +28,8 @@ enum Checkout {
         dialog.canChooseFiles = false
         dialog.canChooseDirectories = true
         dialog.prompt = "Choose"
+        // Over a pinned list.
+        dialog.level = .modalPanel
         dialog.message = "Where is \(repo) on this Mac? Chats about its PRs start in that folder."
         while true {
             NSApp.activate()

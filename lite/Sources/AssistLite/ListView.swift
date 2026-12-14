@@ -25,8 +25,54 @@ struct PanelView: View {
         .background(theme.background)
         .clipShape(.rect(cornerRadius: 14))
         .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(theme.ring) }
+        .gesture(drag(model, after: 4))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { resized($0) }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Moves the list. What you can click or scroll comes first.
+@MainActor private func drag(_ model: AppModel, after distance: CGFloat) -> some Gesture {
+    DragGesture(minimumDistance: distance).onChanged { _ in model.window?.drag() }.onEnded { _ in model.window?.drop() }
+}
+
+/// The header moves the list from anywhere, also from its buttons once the mouse is on its way: little else may be left on the screen.
+struct Handle: ViewModifier {
+    var model: AppModel
+    func body(content: Content) -> some View { content.contentShape(.rect).highPriorityGesture(drag(model, after: 6)) }
+}
+
+/// Keeps the list open, whatever you click.
+private struct PinButton: View {
+    var model: AppModel
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let isPinned = model.isPinned
+        Button { model.togglePin() } label: {
+            ZStack {
+                if model.holdsCommand {
+                    Keys("P")
+                } else {
+                    Icon(kind: .pin, size: 16).background { if isPinned { Mark(kind: .pin).fill() } }
+                }
+            }
+            .frame(width: 28, height: 28).background(isPinned ? theme.selected : .clear, in: .rect(cornerRadius: 7))
+        }
+        .buttonStyle(QuietStyle()).foregroundStyle(isPinned ? theme.ink : theme.muted)
+        .help(isPinned ? "Unpin, ⌘P" : "Pin: the list stays open, ⌘P")
+        .accessibilityLabel("Keep the list open").accessibilityValue(isPinned ? "On" : "Off").accessibilityAddTraits(.isToggle)
+    }
+}
+
+/// Only a pinned list has one.
+struct CloseButton: View {
+    var model: AppModel
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Button { model.unpinAndClose() } label: { Icon(kind: .cross, size: 18).frame(width: 28, height: 28) }
+            .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Unpin and close").accessibilityLabel("Unpin and close the list")
     }
 }
 
@@ -37,11 +83,15 @@ private struct ListPage: View {
     /// For each tab: the one that goes away is measured once more, with the folds of the one that comes.
     @State private var contentHeights: [AppModel.Tab: CGFloat] = [:]
     @State private var bannerHeight: CGFloat = 0
-    /// The keys stand in rows of three, above the line that is always there.
-    private var footerHeight: CGFloat { 37 + (model.showsKeys ? CGFloat((keys.count + 2) / 3) * 26 + 11 : 0) }
+    /// The keys stand in rows of three, above the line that is always there. In a short list they scroll, and leave room for a row.
+    private var keysHeight: CGFloat {
+        guard model.showsKeys else { return 0 }
+        return min(CGFloat((keys.count + 2) / 3) * 26 + 11, max(37, maxHeight - 157 - bannerHeight))
+    }
 
     var body: some View {
         let tab = model.tab, contentHeight = contentHeights[tab] ?? contentHeights.values.first ?? 0
+        let height = min(contentHeight, maxHeight - 87 - keysHeight - bannerHeight)
         header
         SwiftUI.Group {
             if let text = model.chatTrouble {
@@ -59,8 +109,9 @@ private struct ListPage: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeights[tab] = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(contentHeight, maxHeight - 50 - footerHeight - bannerHeight))
+            .frame(height: height)
             .onChange(of: model.reveal) { _, key in if let key { scroll.scrollTo(key) } }
+            .onChange(of: height) { old, new in if new < old, let selected = model.selected { scroll.scrollTo(selected) } }
             .id(tab)
         }
         footer
@@ -80,6 +131,8 @@ private struct ListPage: View {
                 }
                 .padding(.trailing, 2)
             }
+            // Not at the end: the x comes in there, and must not be under the second click of two.
+            PinButton(model: model)
             Button { model.refresh() } label: {
                 ZStack {
                     Spinner(isOn: model.isChecking).opacity(model.holdsCommand ? 0 : 1)
@@ -92,9 +145,11 @@ private struct ListPage: View {
                 ZStack { if model.holdsCommand { Keys(",") } else { Icon(kind: .settings, size: 16) } }.frame(width: 28, height: 28)
             }
             .buttonStyle(QuietStyle()).foregroundStyle(theme.muted).help("Settings, ⌘,").accessibilityLabel("Settings")
+            if model.isPinned { CloseButton(model: model) }
         }
         .padding(.leading, 16).padding(.trailing, 8).frame(height: 50)
         .overlay(alignment: .bottom) { theme.line.frame(height: 1) }
+        .modifier(Handle(model: model))
     }
 
     private func age(of date: Date, now: Date) -> String {
@@ -182,7 +237,7 @@ private struct ListPage: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
-            if model.showsKeys { allKeys.padding(.top, 11) }
+            if model.showsKeys { ScrollView { allKeys.padding(.top, 11) }.scrollBounceBehavior(.basedOnSize).frame(height: keysHeight) }
             HStack(spacing: 12) {
                 Button { model.toggleKeys() } label: { hint(Hint(["?"], model.showsKeys ? "to hide shortcuts" : "to see shortcuts")).padding(.horizontal, 6).frame(height: 26) }
                     .buttonStyle(QuietStyle()).padding(.leading, -6)
@@ -190,7 +245,7 @@ private struct ListPage: View {
                 Spacer(minLength: 0)
                 if model.hasCopied {
                     HStack(spacing: 5) { Icon(kind: .check, size: 13, weight: 2.4); Text("Link copied") }.accessibilityHidden(true)
-                } else if model.showsKeys {
+                } else if model.showsKeys, !model.isPinned {
                     hint(Hint(["esc"], "close")).accessibilityHidden(true)
                 }
                 QuitButton()
@@ -217,7 +272,7 @@ private struct ListPage: View {
     /// Every key of the list, with what it does to the selected row. They keep their places, so the eye finds them again.
     private var keys: [Hint] {
         let isReady = !model.isSignedOut && !model.isFirstCheck
-        let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings")]
+        let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings"), Hint(["⌘ P"], model.isPinned ? "unpin" : "pin")]
         guard !model.stops.isEmpty else { return general + [Hint(model.shortcut.keys, "open anywhere")] }
         let row = model.selectedRow, isMine = model.tab == .mine
         let actions = row.map(model.actions) ?? []

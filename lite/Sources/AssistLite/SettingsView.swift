@@ -17,8 +17,10 @@ struct SettingsPage: View {
             Spacer()
             Keys("esc")
             Text("back").font(.system(size: 12)).foregroundStyle(theme.muted)
+            if model.isPinned { CloseButton(model: model) }
         }
-        .padding(.leading, 8).padding(.trailing, 16).frame(height: 44)
+        .padding(.leading, 8).padding(.trailing, model.isPinned ? 8 : 16).frame(height: 44)
+        .modifier(Handle(model: model))
 
         // As tall as it is, until the screen ends.
         ScrollView {
@@ -79,7 +81,7 @@ struct SettingsPage: View {
                 GridRow { pair("Clear the news", "⌫"); pair("Show reviewed", "Space") }
                 GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
                 GridRow { pair("Fold, unfold", "←", "→"); pair("Show shortcuts", "?") }
-                GridRow { pair("Close", "esc") }
+                GridRow { pair("Pin, unpin", "⌘ P"); if !model.isPinned { pair("Close", "esc") } }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
         }

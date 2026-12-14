@@ -108,7 +108,7 @@ struct SwitchStyle: ToggleStyle {
 
 /// The line icons of the design, on a 24-unit grid.
 struct Mark: Shape {
-    enum Kind { case settings, refresh, stack, repository, link, open, chain, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose }
+    enum Kind { case settings, refresh, stack, repository, link, open, chain, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose, pin }
     var kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -181,6 +181,9 @@ struct Mark: Shape {
             p.addArc(center: CGPoint(x: 12, y: 11), radius: 6, startAngle: .degrees(180), endAngle: .degrees(-54.5), clockwise: false)
             line((18, 11.5), (18, 17), (9, 17)); line((10.5, 20.5), (13.5, 20.5)); line((4, 4), (20, 20))
         case .choose: line((7, 9), (12, 4), (17, 9)); line((7, 15), (12, 20), (17, 15))
+        case .pin:
+            line((8, 3.5), (9.5, 3.5), (9.5, 10), (6, 15), (18, 15), (14.5, 10), (14.5, 3.5), (16, 3.5), (8, 3.5))
+            line((12, 15), (12, 21))
         }
         return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
     }

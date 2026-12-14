@@ -6,6 +6,17 @@ import Observation
 import ServiceManagement
 import UniformTypeIdentifiers
 
+/// What the list asks of its window.
+@MainActor
+protocol ListWindow: AnyObject {
+    /// Top left.
+    var corner: CGPoint { get }
+    func focus()
+    /// The mouse moved, with its button down.
+    func drag()
+    func drop()
+}
+
 /// Everything the windows show, and everything you can do.
 @MainActor @Observable
 final class AppModel {
@@ -21,6 +32,8 @@ final class AppModel {
     /// Light at the notch: something new arrived and you have not looked yet.
     private(set) var isGlowing = false
     private(set) var isOpen = false
+    /// The list stays open until you click its x.
+    private(set) var isPinned: Bool
     var page = Page.list
     private(set) var tab: Tab { didSet { saved.memory.tab = tab } }
     /// The repositories that are folded, on each tab.
@@ -65,6 +78,11 @@ final class AppModel {
     @ObservationIgnored private var isTabbing = false
     /// What was selected on the other tab.
     @ObservationIgnored private var other: Stop?
+    /// The list has the keys, so you are looking at it.
+    @ObservationIgnored private var isFocused = false
+    /// Where the list was put, as the top left corner. Nil under the notch.
+    @ObservationIgnored var corner: CGPoint?
+    @ObservationIgnored weak var window: (any ListWindow)?
     @ObservationIgnored private let network = NWPathMonitor()
     /// Registers the shortcut, or nothing while new keys are recorded.
     @ObservationIgnored var useShortcut: (Shortcut?) -> Bool = { _ in true }
@@ -84,6 +102,7 @@ final class AppModel {
         login = saved.login
         checkedAt = saved.checkedAt
         (tab, folded) = (saved.memory.tab, saved.memory.folded)
+        (isPinned, corner) = (saved.memory.pinnedAt != nil, saved.memory.pinnedAt)
         if let login { board = Board(saved.snapshot, memory: saved.memory, me: login) }
     }
 
@@ -215,6 +234,7 @@ final class AppModel {
 
     func write() {
         wroteAt = .now
+        saved.memory.pinnedAt = isPinned ? corner : nil
         saved.write()
     }
 
@@ -223,8 +243,8 @@ final class AppModel {
         isGlowing = true
         isTryingGlow = false
         glowEnd?.cancel()
-        // You are looking at the list already, so a moment is enough.
-        if isOpen { endGlowSoon() }
+        // You are looking at the list already, so a moment is enough. A pinned one can be open without you.
+        if isFocused { endGlowSoon() }
     }
 
     /// The button in Settings: the same light for a moment, with nothing new and also when the glow is off.
@@ -248,30 +268,63 @@ final class AppModel {
     // MARK: The list
 
     func open() {
-        guard !isOpen else { return }
+        guard !isOpen else { window?.focus(); return }
         page = .list
         showsReviewed = false
         showsKeys = false
         hasCopied = false
-        holdsCommand = false
         selected = stops.start
-        findOpenChats()
         other = nil
-        isTabbing = false
-        readLoginItem()
         isOpen = true
+        catchUp()
+    }
+
+    /// Closes the list, or only leaves it if it is pinned.
+    func close() {
+        if recording != .off { stopRecording() }
+        chatTrouble = nil
+        holdsCommand = false
+        guard !isPinned else { return }
+        isOpen = false
+        corner = nil
+    }
+
+    /// A pinned list only comes to the front.
+    func toggle() { isOpen && !isPinned ? close() : open() }
+
+    func togglePin() {
+        if !isPinned, corner == nil { corner = window?.corner }
+        isPinned.toggle()
+        write()
+    }
+
+    /// The x of a pinned list, the only thing that closes it.
+    func unpinAndClose() {
+        togglePin()
+        close()
+    }
+
+    func look() {
+        isFocused = true
+        // A pinned list was open before.
+        catchUp()
+    }
+
+    /// The keys went to another window.
+    func lookAway() {
+        isFocused = false
+        close()
+    }
+
+    /// What can have changed while you did not look, and the glow, which has done its work.
+    private func catchUp() {
+        isTabbing = false
+        findOpenChats()
+        readLoginItem()
         isGlowing = false
         isTryingGlow = false
         glowEnd?.cancel()
     }
-
-    func close() {
-        if recording != .off { stopRecording() }
-        chatTrouble = nil
-        isOpen = false
-    }
-
-    func toggle() { isOpen ? close() : open() }
 
     private func open(_ row: Row) {
         visit(row.url)
@@ -337,6 +390,7 @@ final class AppModel {
             do {
                 try await Terminal.start(key, command.lines(prompt, chat: chat, isAgain: old != nil), folder: folder, in: terminal, own: ownTerminal)
                 saved.memory.chats[key] = chat
+                findOpenChats()
                 write()
             } catch {
                 comeBack(to: key, on: tab)
@@ -360,6 +414,8 @@ final class AppModel {
         dialog.directoryURL = .applicationDirectory
         dialog.allowedContentTypes = [.application]
         dialog.prompt = "Choose"
+        // Over a pinned list.
+        dialog.level = .modalPanel
         NSApp.activate()
         dialog.begin { [weak self] answer in
             MainActor.assumeIsolated {
@@ -476,6 +532,7 @@ final class AppModel {
             case "c" where page == .list && !isSignedOut: if let row { run(.copyLink, on: row) }
             case "1" where !isSignedOut && !isFirstCheck: show(.reviews)
             case "2" where !isSignedOut && !isFirstCheck: show(.mine)
+            case "p": togglePin()
             case "w": close()
             default: return false
             }
