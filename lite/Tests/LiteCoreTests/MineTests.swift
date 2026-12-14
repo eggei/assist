@@ -152,6 +152,19 @@ private struct World {
         #expect(world.reasons.isEmpty, "a new run takes it back")
     }
 
+    @Test func aFailureIsNoNewsBeforeCIIsDone() {
+        var world = World()
+        let key = world.pull(1, PullState(head: "a", merge: .blocked))
+        world.refresh()
+        world.snapshot.states[key]!.checks = .verdict([.passed, .failed, .running])
+        world.refresh(1)
+        #expect(world.reasons.isEmpty)
+        #expect(world.standing(key) == "Checks running")
+        world.snapshot.states[key]!.checks = .verdict([.passed, .failed, .passed])
+        world.refresh(2)
+        #expect(world.reasons == ["Checks failed"])
+    }
+
     @Test func conflictsNameTheBranch() {
         var world = World()
         let key = world.pull(1, PullState(head: "a", base: "develop"))
@@ -254,10 +267,24 @@ private struct World {
     }
 
     @Test func checks() throws {
-        let runs = #"{"total_count":4,"check_runs":[{"status":"completed","conclusion":"success"},{"status":"in_progress","conclusion":null},{"status":"completed","conclusion":"timed_out"},{"status":"completed","conclusion":"skipped"}]}"#
-        #expect(try GitHubJSON.checkRuns(Data(runs.utf8)) == [.passed, .running, .failed, .passed])
+        func suite(_ app: String, _ status: String, _ conclusion: String?, runs: Int) -> String {
+            #"{"app":{"slug":"\#(app)"},"status":"\#(status)","conclusion":\#(conclusion.map { "\"\($0)\"" } ?? "null"),"latest_check_runs_count":\#(runs)}"#
+        }
+        let suites = [
+            suite("github-actions", "completed", "success", runs: 3), suite("github-actions", "in_progress", nil, runs: 4),
+            suite("github-actions", "completed", "failure", runs: 11), suite("github-actions", "completed", "cancelled", runs: 11),
+            suite("vercel", "queued", nil, runs: 0), suite("github-actions", "queued", nil, runs: 0),
+        ]
+        let answer = #"{"total_count":6,"check_suites":[\#(suites.joined(separator: ","))]}"#
+        #expect(try GitHubJSON.checkSuites(Data(answer.utf8)) == [.passed, .running, .failed, .passed, .running], "an app that never reports is left out")
         let old = #"{"state":"pending","statuses":[{"state":"success"},{"state":"pending"},{"state":"error"}]}"#
         #expect(try GitHubJSON.statuses(Data(old.utf8)) == [.passed, .running, .failed])
-        #expect(max(PullState.Checks.passed, .failed, .running) == PullState.Checks.failed)
+    }
+
+    @Test func oneResultForAllRuns() {
+        #expect(PullState.Checks.verdict([.passed, .failed, .running]) == .running)
+        #expect(PullState.Checks.verdict([.passed, .failed]) == .failed)
+        #expect(PullState.Checks.verdict([.passed, .passed]) == .passed)
+        #expect(PullState.Checks.verdict([]) == PullState.Checks.none)
     }
 }
