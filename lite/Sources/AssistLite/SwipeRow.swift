@@ -71,7 +71,8 @@ struct SwipeRow<Content: View>: View {
         .contentShape(.rect)
         .highPriorityGesture(drag)
         .modifier(Selects(model: model, key: row.id))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.frames[row.id] = $0 }
+        .background { RowPlace(key: row.id) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.widths[row.id] = $0 }
     }
 
     private var drag: some Gesture {

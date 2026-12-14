@@ -57,7 +57,6 @@ private struct ListPage: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(height: min(contentHeight, maxHeight - 50 - (hasRows ? 70 : 37) - bannerHeight))
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { model.listFrame = $0 }
             .onChange(of: model.reveal) { _, key in if let key { scroll.scrollTo(key) } }
             .id(model.tab)
         }

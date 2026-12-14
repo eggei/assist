@@ -113,7 +113,7 @@ Swipe a row with two fingers, or drag it with the mouse. The row slides off its 
 - A swipe under 36 pt springs back. A longer one leaves the button open. Past half of the row the button lights up, and letting go does it.
 - Only one row is open at a time. A click on it, a click elsewhere, moving with the keys or `esc` closes it.
 - A row with nothing to clear has no Clear button: it gives a little and springs back.
-- The row that moves is the one under the pointer when the movement turns sideways, even if macOS kept the start of it to itself.
+- The row that moves is the one under the pointer when the movement turns sideways, even if macOS kept the start of it to itself. AppKit is asked where the rows are at that moment: positions that SwiftUI reported earlier can be wrong after the list grows.
 - Momentum after a swipe does nothing, and a vertical scroll never moves a row.
 - The footer lists what the selected row can do, with the keys. What it cannot do now is dimmed.
 

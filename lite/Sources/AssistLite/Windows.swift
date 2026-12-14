@@ -117,7 +117,7 @@ final class Windows: NSObject, NSWindowDelegate {
             // A swipe moves a row, and the list gets every other scroll.
             NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self, event.window === panel else { return event }
-                return model.scroll(event, at: CGPoint(x: event.locationInWindow.x, y: panel.frame.height - event.locationInWindow.y)) ? nil : event
+                return model.scroll(event) ? nil : event
             },
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 guard let self, event.window === panel else { return event }

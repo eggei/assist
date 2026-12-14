@@ -74,9 +74,8 @@ final class AppModel {
     @ObservationIgnored private var other: Key?
     /// The tabs with something new since the list was last open.
     @ObservationIgnored private var fresh: Set<Tab> = []
-    /// Where the rows are in the window, and the part of it that shows them.
-    @ObservationIgnored var frames: [Key: CGRect] = [:]
-    @ObservationIgnored var listFrame = CGRect.zero
+    /// How wide the rows are. Not where: SwiftUI does not always say when they move, so `RowPlace` finds the one under the pointer.
+    @ObservationIgnored var widths: [Key: CGFloat] = [:]
     @ObservationIgnored private var fingers = Fingers()
     /// The row the fingers move.
     @ObservationIgnored private var swiped: Row?
@@ -316,7 +315,7 @@ final class AppModel {
         if pull?.key != row.id || pull?.isHeld != true {
             let start = pull?.key == row.id ? pull?.x ?? 0 : 0, isSlim = isSlim(row)
             func width(_ side: Swipe.Side) -> Double? { action(side, on: row)?.width(isSlim: isSlim) }
-            let swipe = Swipe(width: Double(frames[row.id]?.width ?? PanelView.width), left: width(.left), right: width(.right))
+            let swipe = Swipe(width: Double(widths[row.id] ?? PanelView.width), left: width(.left), right: width(.right))
             selected = row.id
             pull = Pull(key: row.id, swipe: swipe, reach: start, isHeld: true)
         }
@@ -425,8 +424,9 @@ final class AppModel {
         }
     }
 
-    /// True when the scroll moved a row, so the list stays where it is. `point` is from the top left of the window.
-    func scroll(_ event: NSEvent, at point: CGPoint) -> Bool {
+    /// True when the scroll moved a row, so the list stays where it is.
+    func scroll(_ event: NSEvent) -> Bool {
+        let point = event.locationInWindow
         let phase: Fingers.Phase =
             event.momentumPhase != [] ? .glides : event.phase.contains(.began) ? .began : event.phase.contains(.ended) ? .ended : event.phase.contains(.cancelled) ? .cancelled : .moved
         // A mouse wheel has no phases, and only moves the list.
@@ -439,7 +439,8 @@ final class AppModel {
             swiped = nil
             return false
         case .start(let x):
-            swiped = page == .list && listFrame.contains(point) ? walk.first { frames[$0.id]?.contains(point) == true } : nil
+            let key = event.window.flatMap { RowPlace.key(at: point, in: $0) }
+            swiped = walk.first { $0.id == key }
             if let swiped { pull(swiped, by: x) }
         case .move(let x): if let swiped { pull(swiped, by: x) }
         case .glide: break
