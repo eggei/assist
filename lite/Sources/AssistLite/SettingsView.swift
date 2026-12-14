@@ -1,11 +1,13 @@
+import LiteCore
 import SwiftUI
 
 struct SettingsPage: View {
     var model: AppModel
+    var maxHeight: CGFloat
     @Environment(\.theme) private var theme
+    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
-        @Bindable var model = model
         HStack {
             Button { model.page = .list } label: {
                 HStack(spacing: 5) { Icon(kind: .back, size: 15); Text("Settings") }
@@ -18,6 +20,23 @@ struct SettingsPage: View {
         }
         .padding(.leading, 8).padding(.trailing, 16).frame(height: 44)
 
+        // As tall as it is, until the screen ends.
+        ScrollView {
+            VStack(spacing: 0) { groups }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize).frame(height: min(contentHeight, maxHeight - 85))
+
+        HStack {
+            Text("assist lite \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")").foregroundStyle(theme.muted)
+            Spacer()
+            QuitButton()
+        }
+        .font(.system(size: 12)).padding(.horizontal, 16).frame(height: 41)
+        .overlay(alignment: .top) { theme.line.frame(height: 1) }
+    }
+
+    @ViewBuilder private var groups: some View {
+        @Bindable var model = model
         group("Indicator") {
             Toggle(isOn: $model.atNotch) {
                 name("Show the count at the notch", model.hasNotch ? "When off, an icon in the menu bar shows it." : "This screen has no notch, so the menu bar shows it.")
@@ -36,12 +55,29 @@ struct SettingsPage: View {
             }
         }
         group("Shortcut") { shortcut.padding(.horizontal, 16).padding(.vertical, 9) }
+        group("Chat and snooze") {
+            HStack(spacing: 16) {
+                name("Chat command", "Gets the links of the PR and its stack.").frame(maxWidth: .infinity, alignment: .leading)
+                field("Chat command", text: $model.chatCommand, hint: ChatCommand.standard).frame(width: 132)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 9)
+            terminal
+            HStack(spacing: 16) {
+                name("Snooze for", "Then the PR comes back, with a dot.").frame(maxWidth: .infinity, alignment: .leading)
+                choice("Snooze for", model.nap.name) {
+                    Picker("Snooze for", selection: $model.nap) { ForEach(Nap.allCases, id: \.self) { Text($0.name) } }.pickerStyle(.inline).labelsHidden()
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 9)
+        }
         group("Keys in the list") {
             Grid(horizontalSpacing: 28, verticalSpacing: 4) {
                 GridRow { pair("Move", "↑", "↓", "J", "K"); pair("Refresh", "⌘ R") }
                 GridRow { pair("Open on GitHub", "↵"); pair("Settings", "⌘ ,") }
-                GridRow { pair("Show reviewed", "Space"); pair("Close", "esc") }
+                GridRow { pair("Chat", "⌘ ↵"); pair("Snooze", "⌘ ⌫") }
+                GridRow { pair("Clear the news", "⌫"); pair("Show reviewed", "Space") }
                 GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
+                GridRow { pair("Close", "esc") }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
         }
@@ -56,13 +92,53 @@ struct SettingsPage: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 9)
         }
-        HStack {
-            Text("assist lite \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")").foregroundStyle(theme.muted)
-            Spacer()
-            QuitButton()
+    }
+
+    @ViewBuilder private var terminal: some View {
+        @Bindable var model = model
+        let standard = Terminal.standard.map(Terminal.name)
+        let (button, text) =
+            switch model.terminal {
+            case .automatic: ("Automatic", standard.map { "Your Mac opens scripts with \($0)." } ?? "No terminal was found on this Mac.")
+            case .app(let app): (Terminal.name(app), "Every chat opens here.")
+            case .own: ("My command", "Write {chat} where the chat goes.")
+            }
+        VStack(spacing: 8) {
+            HStack(spacing: 16) {
+                name("Terminal", text).frame(maxWidth: .infinity, alignment: .leading)
+                choice("Terminal", button) {
+                    let use = Binding { model.terminal } set: { model.use($0) }
+                    Toggle(isOn: checks(.automatic, use)) { Text(standard.map { "Automatic (\($0))" } ?? "Automatic") }
+                    Section {
+                        var apps = Terminal.installed
+                        let _ = { if case .app(let app) = model.terminal, !apps.contains(app) { apps.append(app) } }()
+                        ForEach(apps, id: \.self) { app in Toggle(Terminal.name(app), isOn: checks(.app(app), use)) }
+                    }
+                    Section {
+                        Button("Choose an app…") { model.chooseTerminal() }
+                        Toggle("Use my own command", isOn: checks(.own, use))
+                    }
+                }
+            }
+            if model.terminal == .own { field("Terminal command", text: $model.ownTerminal, hint: "wezterm start -- {chat}") }
         }
-        .font(.system(size: 12)).padding(.horizontal, 16).frame(height: 41)
-        .overlay(alignment: .top) { theme.line.frame(height: 1) }
+        .padding(.horizontal, 16).padding(.vertical, 9)
+    }
+
+    /// A check mark in a menu.
+    private func checks(_ choice: TerminalChoice, _ chosen: Binding<TerminalChoice>) -> Binding<Bool> {
+        Binding { chosen.wrappedValue == choice } set: { if $0 { chosen.wrappedValue = choice } }
+    }
+
+    private func choice(_ title: String, _ value: String, @ViewBuilder _ items: () -> some View) -> some View {
+        Menu(content: items) { HStack(spacing: 6) { Text(value); Icon(kind: .choose, size: 11, weight: 2.6) } }
+            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(PushStyle()).fixedSize().accessibilityLabel("\(title), \(value)")
+    }
+
+    private func field(_ title: String, text: Binding<String>, hint: String) -> some View {
+        TextField(title, text: text, prompt: Text(hint)).textFieldStyle(.plain).labelsHidden().autocorrectionDisabled()
+            .font(.system(size: 12, design: .monospaced)).padding(.horizontal, 9).frame(height: 28)
+            .background(theme.button, in: .rect(cornerRadius: 7)).overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(theme.keyLine) }
     }
 
     private var account: String {

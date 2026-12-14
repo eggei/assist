@@ -2,41 +2,14 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// The black tab that makes the notch wider on the right, with the hoop and the number.
-struct PillView: View {
-    static let wing: CGFloat = 66, bareWing: CGFloat = 40
-    var count: Int
-    var isStale: Bool
-    var isSignedOut: Bool
-    var height: CGFloat
-
-    static func wing(_ model: AppModel) -> CGFloat {
-        if model.isSignedOut { return wing }
-        let digits = String(model.board.count).count
-        return model.board.count == 0 ? bareWing : wing + CGFloat(max(0, digits - 2)) * 9
-    }
-
-    var body: some View {
-        let isEmpty = count == 0 || isSignedOut
-        HStack(spacing: 6) {
-            HoopView(size: 20, ink: .white, ball: isEmpty ? nil : isStale ? Color(hex: 0x8e8e94) : Theme.orange)
-            if isSignedOut { Text("!") } else if count > 0 { Text("\(count)").monospacedDigit() }
-        }
-        .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white).opacity(isStale ? 0.55 : 1)
-        .padding(.trailing, 4).frame(maxWidth: .infinity).frame(height: height)
-    }
-}
-
 private struct Pill: View {
     var model: AppModel
     var notch: CGSize
 
     var body: some View {
-        let wing = PillView.wing(model)
-        PillView(count: model.board.count, isStale: model.isStale, isSignedOut: model.isSignedOut, height: notch.height)
-            .frame(width: wing).padding(.leading, notch.width)
+        PillView(dot: model.dot, mark: model.mark, height: notch.height).padding(.trailing, notch.width)
             .background(.black, in: UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(model.summary)
             .accessibilityAction { model.toggle() }
     }
@@ -107,6 +80,12 @@ final class Windows: NSObject, NSWindowDelegate {
         var screen: CGRect
     }
     private var notch: Notch?
+    /// The notch and the indicator on its left.
+    private var shape: CGRect? {
+        guard model.usesNotch, let notch else { return nil }
+        let wing = PillView.wing(model.mark)
+        return CGRect(x: notch.frame.minX - wing, y: notch.frame.minY, width: notch.frame.width + wing, height: notch.frame.height)
+    }
 
     init(model: AppModel) {
         self.model = model
@@ -134,6 +113,11 @@ final class Windows: NSObject, NSWindowDelegate {
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, event.window === panel else { return event }
                 return model.press(event) ? nil : event
+            },
+            // A swipe moves a row, and the list gets every other scroll.
+            NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self, event.window === panel else { return event }
+                return model.scroll(event) ? nil : event
             },
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 guard let self, event.window === panel else { return event }
@@ -192,32 +176,31 @@ final class Windows: NSObject, NSWindowDelegate {
     }
 
     private func update() {
-        if model.usesNotch, let notch {
+        if let shape {
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
-            let size = CGSize(width: notch.frame.width + PillView.wing(model), height: notch.frame.height)
-            pill.setFrame(CGRect(origin: notch.frame.origin, size: size), display: true)
+            pill.setFrame(shape, display: true)
             pill.orderFrontRegardless()
-            updateGlow(shape: size, at: notch.frame.origin)
+            updateGlow(shape)
         } else {
             pill.orderOut(nil)
-            updateGlow(shape: nil, at: .zero)
+            updateGlow(nil)
             updateItem()
         }
         updatePanel()
     }
 
-    private func updateGlow(shape: CGSize?, at origin: CGPoint) {
+    private func updateGlow(_ shape: CGRect?) {
         guard let shape, model.isGlowing else {
             glow.orderOut(nil)
             // Without a view nothing is drawn, so it costs nothing.
             glow.contentView = nil
             return
         }
-        guard (glow.contentView as? GlowView)?.shape != shape else { return }
-        let m = GlowView.margin
-        glow.setFrame(CGRect(x: origin.x - m, y: origin.y - m, width: shape.width + 2 * m, height: shape.height + m), display: false)
-        glow.contentView = GlowView(shape: shape)
+        let m = GlowView.margin, frame = CGRect(x: shape.minX - m, y: shape.minY - m, width: shape.width + 2 * m, height: shape.height + m)
+        guard glow.contentView == nil || glow.frame != frame else { return }
+        glow.setFrame(frame, display: false)
+        glow.contentView = GlowView(shape: shape.size)
         glow.orderFrontRegardless()
         pill.orderFrontRegardless()
     }
@@ -229,11 +212,11 @@ final class Windows: NSObject, NSWindowDelegate {
         button.target = self
         button.action = #selector(clickItem)
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        let count = model.board.count, isEmpty = count == 0 || model.isSignedOut
-        button.image = Hoop.image(size: 18, ball: isEmpty ? nil : model.isStale ? .secondaryLabelColor : Hoop.ball)
+        button.image = model.dot.image(size: 20)
         button.imagePosition = .imageLeading
+        // A hair space: with the 2 pt of the button itself, the number is 3 pt from the icon.
         button.attributedTitle = NSAttributedString(
-            string: model.isSignedOut ? " !" : count > 0 ? " \(count)" : "", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)])
+            string: model.mark.map { "\u{200A}\($0)" } ?? "", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)])
         button.alphaValue = model.isStale ? 0.6 : 1
         button.setAccessibilityLabel(model.summary)
         button.toolTip = model.summary
@@ -261,7 +244,13 @@ final class Windows: NSObject, NSWindowDelegate {
             }
             return
         }
-        guard !panel.isVisible, let place = place() else { return }
+        if panel.isVisible {
+            // The indicator got wider or narrower, or went to the menu bar.
+            let frame = frame(height: panelHeight)
+            if frame != panel.frame { panel.setFrame(frame, display: true); placeShade() }
+            return
+        }
+        guard let place = place() else { return }
         let view = PanelHost(rootView: PanelView(model: model, maxHeight: place.space) { [weak self] height in self?.resize(height) })
         view.sizingOptions = []
         panel.contentView = view
@@ -287,8 +276,8 @@ final class Windows: NSObject, NSWindowDelegate {
     /// Where the list hangs: its middle, its top edge, the space below and the screen it is on.
     private func place() -> (middle: CGFloat, top: CGFloat, space: CGFloat, screen: CGRect)? {
         let anchor: CGRect, screen: CGRect
-        if model.usesNotch, let notch {
-            (anchor, screen) = (notch.frame, notch.screen)
+        if let shape, let notch {
+            (anchor, screen) = (shape, notch.screen)
         } else if let window = item?.button?.window, let on = window.screen ?? NSScreen.main {
             (anchor, screen) = (window.frame, on.frame)
         } else {

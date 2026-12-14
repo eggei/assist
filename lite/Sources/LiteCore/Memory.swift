@@ -26,6 +26,12 @@ public struct Memory: Codable, Sendable {
     public var mineSince: Date?
     /// What is wrong with your own PRs now, by `PullState.problems`.
     public var problems: [Key: [String: Problem]] = [:]
+    public var snoozed: [Key: Snooze] = [:]
+    /// PRs that came back from a snooze, and when. They have a dot until you open them.
+    public var woken: [Key: Date] = [:]
+    public var chats: [Key: Chat] = [:]
+    /// Where you said a repository is, by "owner/repo".
+    public var folders: [String: String] = [:]
 
     public init() {}
 
@@ -38,6 +44,11 @@ public struct Memory: Codable, Sendable {
         // Missing in a list saved before your own PRs were on it.
         mineSince = try saved.decodeIfPresent(Date.self, forKey: .mineSince)
         problems = try saved.decodeIfPresent([Key: [String: Problem]].self, forKey: .problems) ?? [:]
+        // Missing in a list saved before you could swipe a row.
+        snoozed = try saved.decodeIfPresent([Key: Snooze].self, forKey: .snoozed) ?? [:]
+        woken = try saved.decodeIfPresent([Key: Date].self, forKey: .woken) ?? [:]
+        chats = try saved.decodeIfPresent([Key: Chat].self, forKey: .chats) ?? [:]
+        folders = try saved.decodeIfPresent([String: String].self, forKey: .folders) ?? [:]
     }
 
     /// Comments older than this at the first launch are left alone: an old thread is not news.
@@ -65,6 +76,11 @@ public struct Memory: Codable, Sendable {
         }
         let keys = snapshot.keys
         acknowledged = acknowledged.filter { keys.contains($0.key) }
+        // A PR that was merged, closed or no longer needs you takes its snooze with it.
+        snoozed = snoozed.filter { keys.contains($0.key) }
+        woken = woken.filter { keys.contains($0.key) }
+        chats = chats.filter { keys.contains($0.key) || now.timeIntervalSince($0.value.startedAt) < Chat.keep }
+        wake(now: now)
     }
 
     /// You opened the item, or read it on GitHub at `time`.
@@ -72,8 +88,11 @@ public struct Memory: Codable, Sendable {
         acknowledged[key] = max(acknowledged[key] ?? .distantPast, time)
     }
 
-    /// You opened a row. That answers every comment so far, and a review request loses its dot.
+    /// You opened a row, or cleared it. That answers every comment so far, and a review request loses its dot.
+    /// Opening a snoozed row changes nothing: it still comes back.
     public mutating func open(_ row: Row, in snapshot: Snapshot) {
+        guard row.snooze == nil else { return }
+        woken[row.id] = nil
         if snapshot.mine.contains(row.id) {
             let details = snapshot.details[row.id]
             acknowledge(row.id, upTo: ((details?.notes.map(\.at) ?? []) + (details?.reviews.map(\.at) ?? [])).max() ?? .distantPast)

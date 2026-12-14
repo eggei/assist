@@ -164,13 +164,15 @@ public enum GitHubJSON {
             var ref: String
             var repo: Repo?
         }
+        struct Stack: Decodable { var number: Int }
         struct Item: Decodable {
             var number: Int
             var base: Branch
             var head: Branch
+            var stack: Stack?
         }
         return try decode([Item].self, data).map {
-            PullRef($0.number, base: $0.base.ref, head: $0.head.repo?.fullName == $0.base.repo?.fullName ? $0.head.ref : nil)
+            PullRef($0.number, base: $0.base.ref, head: $0.head.repo?.fullName == $0.base.repo?.fullName ? $0.head.ref : nil, stack: $0.stack?.number)
         }
     }
 

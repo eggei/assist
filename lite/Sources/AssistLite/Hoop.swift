@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The icon: a basketball in a hoop, seen from above, on a 100-unit grid. Without the ball,
-/// nothing is waiting.
+/// The app's icon: a basketball in a hoop, seen from above, on a 100-unit grid.
 enum Hoop {
     static let ball = NSColor(hex: 0xe06a2c)
     private static let hook = 41.0
@@ -12,14 +11,12 @@ enum Hoop {
     enum Net {
         /// Only the first row shows around the ball.
         case behindBall
-        case small
-        /// For the empty list, drawn large.
+        /// For the empty list, without a ball.
         case full
 
         var shape: (hooks: Int, rows: Int, width: Double) {
             switch self {
             case .behindBall: (8, 2, 2.9)
-            case .small: (8, 4, 2.4)
             case .full: (12, 6, 1.7)
             }
         }
@@ -48,8 +45,8 @@ enum Hoop {
         return path
     }
 
-    static func draw(in context: CGContext, rect: CGRect, ink: NSColor, ball: NSColor?, net: Net = .small) {
-        let net = ball == nil ? net : .behindBall
+    static func draw(in context: CGContext, rect: CGRect, ink: NSColor, ball: NSColor?) {
+        let net = ball == nil ? Net.full : .behindBall
         context.saveGState()
         context.translateBy(x: rect.minX, y: rect.minY)
         context.scaleBy(x: rect.width / 100, y: rect.height / 100)
@@ -66,17 +63,6 @@ enum Hoop {
         context.setLineWidth(8)
         context.strokeEllipse(in: CGRect(x: 6, y: 6, width: 88, height: 88))
         context.restoreGState()
-    }
-
-    /// For the menu bar. The ring follows the color of the bar.
-    static func image(size: CGFloat, ball: NSColor?) -> NSImage {
-        let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            draw(in: context, rect: rect, ink: .labelColor, ball: ball)
-            return true
-        }
-        image.cacheMode = .never
-        return image
     }
 
     /// The app's icon: the hoop on a dark tile, in Apple's icon grid.
@@ -96,15 +82,14 @@ enum Hoop {
     }
 }
 
+/// The empty hoop of the empty list.
 struct HoopView: View {
     var size: CGFloat
     var ink: Color
-    var ball: Color?
-    var net = Hoop.Net.small
 
     var body: some View {
         Canvas { context, size in
-            context.withCGContext { Hoop.draw(in: $0, rect: CGRect(origin: .zero, size: size), ink: NSColor(ink), ball: ball.map { NSColor($0) }, net: net) }
+            context.withCGContext { Hoop.draw(in: $0, rect: CGRect(origin: .zero, size: size), ink: NSColor(ink), ball: nil) }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

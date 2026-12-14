@@ -48,10 +48,20 @@ public struct Row: Identifiable, Hashable, Sendable {
     public var verdict: Verdict?
     /// Where your own PR stands.
     public var standing: Standing?
+    /// Set while it is snoozed, in Reviewed.
+    public var snooze: Snooze?
     /// The same until something newer happens on the item.
     public var signature: String
 
     public var id: Key { subject.key }
+
+    /// Clear has something to do: opening the row would remove its dot or take it off the list.
+    public var isClearable: Bool {
+        switch reason {
+        case .comment, .mention: true
+        default: isNew
+        }
+    }
 
     /// Where your own PR stands, unless the reason says it already.
     public var status: Standing? {
@@ -87,14 +97,15 @@ public struct Board: Sendable {
     public var waiting: [Row] { attention + review.flatMap(\.rows) }
     /// The number at the notch: what waits on you, and your own PRs with news.
     public var count: Int { waiting.count + news.count }
-    public func row(_ key: Key) -> Row? { waiting.first { $0.id == key } ?? reviewed.first { $0.id == key } }
+    public var rows: [Row] { waiting + reviewed + news + mine.flatMap(\.rows) }
+    public func row(_ key: Key) -> Row? { rows.first { $0.id == key } }
 
     /// Sorts everything into its sections. Each item shows up once.
     public init(_ snapshot: Snapshot, memory: Memory, me: String) {
         var stacks: [String: [Int: StackPlace]] = [:]
         for (repo, pulls) in snapshot.pulls { stacks[repo] = stackPlaces(pulls) }
         let floor = memory.floor(now: .distantPast)
-        var review: [Row] = []
+        var review: [Row] = [], snoozed: [Row] = []
 
         for key in snapshot.keys where !snapshot.mine.contains(key) {
             guard let subject = snapshot.subjects[key] else { continue }
@@ -114,13 +125,26 @@ public struct Board: Sendable {
             var row = Row(
                 subject: subject, url: subject.url, isNew: false, at: subject.updatedAt,
                 stack: stacks[key.repo]?[key.number], signature: "")
+            /// Nil is Waiting for your review, which is grouped later.
+            func put(_ section: WritableKeyPath<Board, [Row]>?) {
+                if let snooze = memory.snoozed[key] {
+                    // It opens the PR itself, whatever happened on it.
+                    snoozed.append(Row(subject: subject, url: subject.url, isNew: false, at: snooze.since, stack: row.stack, snooze: snooze, signature: "\(key) snoozed"))
+                    return
+                }
+                if section != \.reviewed, let time = memory.woken[key] {
+                    row.isNew = true
+                    row.signature += " woken \(time.timeIntervalSince1970)"
+                }
+                if let section { self[keyPath: section].append(row) } else { review.append(row) }
+            }
             func attention(_ reason: Reason, url: URL, at: Date, latest: Date, id: String) {
                 row.reason = reason
                 row.url = url
                 row.at = latest
                 row.isNew = latest > memory.startedAt ?? .distantPast
                 row.signature = "\(key) \(id)"
-                self.attention.append(row)
+                put(\.attention)
             }
 
             if described {
@@ -134,21 +158,21 @@ public struct Board: Sendable {
                 row.signature = "\(key) request \(request?.after?.timeIntervalSince1970 ?? 0)"
                 if reviewed {
                     row.reason = .reReview
-                    self.attention.append(row)
+                    put(\.attention)
                 } else {
-                    review.append(row)
+                    put(nil)
                 }
             } else if reviewed, let oldest = unseen.first, let newest = unseen.last {
                 attention(.comment, url: oldest.url, at: oldest.at, latest: newest.at, id: newest.id)
             } else if reviewed {
                 row.verdict = last?.verdict ?? .commented
                 row.at = last?.at ?? subject.updatedAt
-                self.reviewed.append(row)
+                put(\.reviewed)
             }
         }
 
         attention.sort(by: newestFirst)
-        reviewed.sort(by: newestFirst)
+        reviewed = snoozed.sorted(by: newestFirst) + reviewed.sorted(by: newestFirst)
         self.review = grouped(review.sorted(by: newestFirst))
         addMine(snapshot, memory: memory, me: me, stacks: stacks)
     }

@@ -117,14 +117,32 @@ enum CLI {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let usual = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "\(home)/.local/bin/gh", "/opt/local/bin/gh", "/run/current-system/sw/bin/gh"]
         if let found = usual.first(where: FileManager.default.isExecutableFile(atPath:)) { return found }
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         // A login shell may print a greeting first.
         let said = await run(shell, ["-lc", "command -v gh"])?.split(separator: "\n").last.map(String.init)
         return said.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
     }
 
-    /// What the program prints, or nil when it fails or takes longer than 10 seconds.
-    private static func run(_ program: String, _ arguments: [String]) async -> String? {
+    static var shell: String { ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh" }
+
+    /// Starts a program that may stay open, such as a terminal. False when it fails right away.
+    static func launch(_ program: String, _ arguments: [String]) async -> Bool {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process(), ended = DispatchSemaphore(value: 0)
+                process.executableURL = URL(fileURLWithPath: program)
+                process.arguments = arguments
+                process.standardOutput = FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice
+                process.terminationHandler = { _ in ended.signal() }
+                guard (try? process.run()) != nil else { return done.resume(returning: false) }
+                done.resume(returning: ended.wait(timeout: .now() + 5) == .timedOut || process.terminationStatus == 0)
+            }
+        }
+    }
+
+    /// What the program prints, or nil when it fails or takes too long.
+    static func run(_ program: String, _ arguments: [String], seconds: Double = 10) async -> String? {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process(), pipe = Pipe()
@@ -134,7 +152,7 @@ enum CLI {
                 process.standardError = FileHandle.nullDevice
                 process.standardInput = FileHandle.nullDevice
                 guard (try? process.run()) != nil else { return done.resume(returning: nil) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if process.isRunning { process.terminate() } }
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { if process.isRunning { process.terminate() } }
                 let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)

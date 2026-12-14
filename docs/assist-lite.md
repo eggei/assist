@@ -24,6 +24,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 | Needs your attention | Someone comments on a PR you reviewed | You open it, reply or review. The PR goes back to Reviewed |
 | Needs your attention | Someone mentions you in an issue or PR | You open it or reply. It goes back to where it was (below) |
 | Reviewed (collapsed) | You reviewed it and it is still open | It is merged or closed, or it needs you again |
+| Reviewed, on top | You snoozed it | The time is over, or you wake it |
 
 - Two sections and Reviewed. The tab's number is both sections together. A PR counts once.
 - A row in "Needs your attention" says why in its first line, above the title, in orange with a small icon: "Dana mentioned you in a comment", "Re-review request", "New comment".
@@ -34,7 +35,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 
 ### Acknowledging
 
-Opening a comment or a mention from the list acknowledges it, at once. One click covers every unseen comment on that PR. Then it goes back to where it was:
+Opening a comment or a mention from the list acknowledges it, at once. Clearing it does the same without opening it. One click covers every unseen comment on that PR. Then it goes back to where it was:
 
 | The PR | Where it goes |
 |---|---|
@@ -51,6 +52,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 - Every new item gets an orange dot at the right end of its row: a review request, a re-review request, a comment, a mention. It means "you have not opened this yet".
 - Opening the item (click or Enter) opens GitHub and removes the dot. A review request stays in the list; a comment or mention moves, as above. Opening the list does not remove dots.
+- Clearing the item removes the dot without opening GitHub.
 - Something new on the same item brings the dot back.
 - Replying or reviewing on GitHub also removes it. On first launch, what is already waiting gets no dot.
 
@@ -99,13 +101,60 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - One of them: a normal row with the stack icon and "in a stack".
 - Each section groups only its own PRs, so a full stack becomes a partial one as you review it.
 
+## Row actions
+
+Swipe a row with two fingers, or drag it with the mouse. The row slides off its button, and the button stays beside it.
+
+| Tab | Swipe left, button on the right | Swipe right, button on the left | Delete key |
+|---|---|---|---|
+| Reviews | **Chat** | **Snooze**, or **Wake now** on a snoozed row | **Clear** |
+| Mine | **Chat** | **Clear** | **Clear** |
+
+- A swipe under 36 pt springs back. A longer one leaves the button open. Past half of the row the button lights up, and letting go does it.
+- Only one row is open at a time. A click on it, a click elsewhere, moving with the keys or `esc` closes it.
+- A row with nothing to clear has no Clear button: it gives a little and springs back.
+- The row that moves is the one under the pointer when the movement turns sideways, even if macOS kept the start of it to itself. AppKit is asked where the rows are at that moment: positions that SwiftUI reported earlier can be wrong after the list grows.
+- Momentum after a swipe does nothing, and a vertical scroll never moves a row.
+- The footer lists what the selected row can do, with the keys. What it cannot do now is dimmed.
+
+### Chat
+
+- Opens a terminal in your local checkout of the PR's repository and starts `claude` and tells it to wait, so nothing happens before you ask: `Context only. Reply "OK" and wait for my instructions.`, then the link of the PR and, if GitHub has it in a stack, `It is part of the stack #12.`
+- The checkout is one of the repositories assist watches, found by its git remotes. If assist does not have it, assist lite asks where it is and remembers the folder. If it is gone later, it asks again.
+- Once a PR has a chat, the button says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session, in the folder it started in.
+- Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the button says Resume Chat only while the window is open.
+- The list closes, because the terminal takes over. If the terminal does not open, the list comes back and says why, with a button to Settings.
+- **Terminal**: "Automatic" is the app that opens scripts on your Mac. You can pick another app, or write your own command: the chat goes where it says `{chat}`, or at the end.
+- Ghostty, Terminal and iTerm are told to open the window through AppleScript, so macOS asks once if assist lite may control them. Other apps open the script as a file.
+
+### Snooze
+
+- The PR moves to the top of Reviewed for 24 hours, with "Snoozed, 23h left". Settings offers 4, 8, 24 and 48 hours, 3 days and a week; the choice counts for the next snooze.
+- A snoozed PR does not count, glow or show a dot, whatever happens on it.
+- When the time is over it goes back to its section with a dot, and glows, unless you reviewed it meanwhile. "Wake now" puts it back at once, as it was and without a glow.
+- It covers one PR, not its stack. When that PR is merged or closed, it leaves the list. Opening the PR does not end it.
+
+### Clear
+
+- Takes in the news of a row as if you had opened it: a comment or a mention leaves "Needs your attention", your own PR moves to "Nothing new", and a review request only loses its dot.
+- Something new brings the row back.
+
 ## Indicator
 
-- **Icon**: a basketball in a hoop, seen from above. Rim and net are white or black to suit the background; only the ball is orange (`#e06a2c`). On a 100-unit grid: rim radius 44, ball radius 28.
-- **Nothing to check**: the hoop and the net, no ball and no number. The net follows a real one seen from above: each cord crosses its neighbors row by row and leaves an open ring. 8 hooks in the icon, 12 in the empty list, where it is faded to 30%.
-- Signed out: the same empty hoop with "!".
-- **At the notch** (setting, on by default): icon and number together, on the right. Nothing to check: the empty hoop alone, in a narrower tab.
-- **In the menu bar** (setting off, or a Mac without a notch): the same as an icon.
+A ring with a dot of light in it, and the number beside it. On a 100-unit grid: ring radius 44 and line 8, dot radius 19, with a halo out to 40.
+
+| State | Dot | Number |
+|---|---|---|
+| Something waits on you | Orange (`#e06a2c`), lighter in the middle | The count |
+| Nothing waits | Green (`#2fb35c`) | None |
+| GitHub cannot be reached, or asks to wait | Gray, no halo, and all of it dimmed | The last count, if there is one |
+| GitHub CLI is missing or signed out | None | "!" |
+| The first check is not done | None | None |
+
+- **At the notch** (setting, on by default): on the left, black like the notch. It makes the notch 44 pt wider without a number, and 48 pt plus 9 pt per digit with one.
+- **In the menu bar** (setting off, or a Mac without a notch): the same as an icon. The ring follows the color of the bar.
+- The list hangs from the middle of the notch and the indicator together, and moves along when the number gets wider.
+- The app icon is still the basketball in its hoop, and the empty list shows that hoop without the ball. The net follows a real one seen from above: each cord crosses its neighbors row by row and leaves an open ring.
 - **Glow**: when something new arrives, soft light shows along the whole edge of the notch, about 2 pt thick at the ends and 10 pt in the middle. The swell stays in the middle. Only its outline moves, in small, uneven ripples, and the shades slide through it. They go from deep orange (`#d64e12`) outside to nearly white (`#fff7ee`) right at the edge, and the white is only a touch. The pattern never repeats. Keep it thin: 17 pt was too much. It keeps going until you open the list, by click or by shortcut, and stops early if you deal with everything new on GitHub. If the list is already open: about 7 s, then it stops. Reduce Motion: the light stays still. No glow on first launch.
 
 ## Keys
@@ -115,11 +164,14 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 | Anywhere in macOS | `⌃⌥⌘P` (can be changed) | Open or close the list |
 | List | `↑` `↓` or `K` `J` | Move |
 | List | `↵` | Open the PR or the comment on GitHub, close the list |
+| List | `⌘↵` | Chat about the PR, or resume its chat |
+| Reviews | `⌘⌫` | Snooze the PR, or wake it |
+| List | `⌫` | Clear the news of the row |
 | List | `⌘1` `⌘2` | Go to Reviews or Mine |
 | Reviews | `Space` | Open or close Reviewed |
 | List | `⌘R` | Refresh now |
 | List, Settings | `⌘,` | Switch between list and Settings |
-| List, Settings | `esc` | Close, or back to the list |
+| List, Settings | `esc` | Close the open row, then the list; in Settings, back to the list |
 
 - Only `⌃⌥⌘P` is global. The others work only while the list is open.
 - Register it with `RegisterEventHotKey`: no Accessibility permission needed.
@@ -131,7 +183,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ## Settings
 
-Show the count at the notch; glow when something new arrives; a button that shows the glow for 7 seconds, to see it without waiting for news; the shortcut; the list of keys; open at login; GitHub account.
+Show the count at the notch; glow when something new arrives; a button that shows the glow for 7 seconds, to see it without waiting for news; the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; GitHub account. On a small screen it scrolls.
 
 ## Refresh: every 30 seconds
 
@@ -192,3 +244,6 @@ The open list casts a large, soft shadow, strongest below it. It is a window of 
 - Reading a mention or comment on GitHub acknowledges it too, as GitHub's own inbox tells.
 - Quoted text and code do not count as a mention.
 - Enter closes the list, because the browser takes over.
+- A snooze is silent for a new mention or comment too.
+- A row acts past half of its width, and a button stays open from 36 pt.
+- Chats start in the checkout as it is. The PR's branch is not checked out first.

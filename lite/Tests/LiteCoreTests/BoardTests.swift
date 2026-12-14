@@ -44,6 +44,7 @@ private struct World {
         if mentionsMe { snapshot.mentioned.insert(key) }
     }
 
+    @discardableResult
     mutating func refresh(_ minutes: Double = 0) -> Board {
         memory.take(snapshot, now: at(minutes))
         return board
@@ -307,5 +308,159 @@ private struct World {
     @Test func circlesAndForksAreNoStacks() {
         #expect(stackPlaces([PullRef(1, base: "b", head: "a"), PullRef(2, base: "a", head: "b")]).isEmpty)
         #expect(stackPlaces([PullRef(1, base: "main", head: nil), PullRef(2, base: "fork", head: "b")]).isEmpty)
+    }
+}
+
+@Suite struct Snoozing {
+    @Test func aSnoozedPullWaitsOnTopOfReviewed() {
+        var world = World()
+        world.reviewedPull(1)
+        let key = world.request(2)
+        world.request(3)
+        let board1 = world.refresh()
+        #expect(board1.count == 2)
+        world.memory.snooze(key, for: .day, now: at(1))
+        let board = world.refresh(2)
+        #expect(board.count == 1)
+        #expect(board.review.map(\.id.number) == [3])
+        #expect(board.reviewed.map(\.id.number) == [2, 1])
+        #expect(board.reviewed[0].snooze?.left(at: at(2)) == "24h left")
+        #expect(board.reviewed[0].verdict == nil)
+    }
+
+    @Test func theLatestSnoozeIsOnTop() {
+        var world = World()
+        let first = world.request(1), second = world.request(2)
+        world.refresh()
+        world.memory.snooze(first, for: .week, now: at(1))
+        world.memory.snooze(second, for: .fourHours, now: at(2))
+        let board2 = world.refresh(3)
+        #expect(board2.reviewed.map(\.id) == [second, first])
+    }
+
+    @Test func nothingOnItNotifiesUntilTheTimeIsUp() {
+        var world = World()
+        let key = world.request(1)
+        _ = world.glows()
+        world.memory.snooze(key, for: .fourHours, now: at(1))
+        world.comment(key, 10, mentionsMe: true)
+        let glowed3 = world.glows(11)
+        #expect(!glowed3)
+        #expect(world.board.count == 0)
+        let glowed4 = world.glows(242)
+        #expect(glowed4, "it comes back with the usual glow")
+        let row = world.board.attention.first
+        #expect(row?.reason?.text == "dana mentioned you in a comment")
+        #expect(row?.isNew == true)
+    }
+
+    @Test func itComesBackToItsOldPlaceWithADot() {
+        var world = World()
+        let key = world.request(1)
+        // Waiting at the first launch, so it has no dot.
+        let board5 = world.refresh()
+        #expect(board5.waiting.first?.isNew == false)
+        world.memory.snooze(key, for: .fourHours, now: at(1))
+        let glowed6 = world.glows(200)
+        #expect(!glowed6)
+        let glowed7 = world.glows(241)
+        #expect(glowed7)
+        #expect(world.board.review.first?.rows.first?.isNew == true)
+        let glowed8 = world.glows(242)
+        #expect(!glowed8, "only once")
+        world.memory.open(world.board.row(key)!, in: world.snapshot)
+        #expect(world.board.row(key)?.isNew == false)
+    }
+
+    @Test func wakingItPutsItBackAsItWas() {
+        var world = World()
+        let key = world.request(1)
+        let before = world.refresh().row(key)
+        world.memory.snooze(key, for: .day, now: at(1))
+        world.memory.unsnooze(key)
+        let board9 = world.refresh(2)
+        #expect(board9.row(key) == before)
+    }
+
+    @Test func aReviewedPullComesBackToReviewed() {
+        var world = World()
+        let key = world.reviewedPull(1)
+        world.refresh()
+        world.memory.snooze(key, for: .fourHours, now: at(1))
+        let board10 = world.refresh(2)
+        #expect(board10.reviewed.first?.snooze != nil)
+        let glowed11 = world.glows(300)
+        #expect(!glowed11)
+        #expect(world.board.reviewed.first?.snooze == nil)
+        #expect(world.board.reviewed.first?.verdict == .approved)
+    }
+
+    @Test func openingItDoesNotEndTheSnooze() {
+        var world = World()
+        let key = world.reviewedPull(1)
+        world.comment(key, -20)
+        world.refresh()
+        world.memory.snooze(key, for: .fourHours, now: at(1))
+        let row = world.refresh(2).reviewed[0]
+        #expect(row.url.fragment == nil, "opens the PR itself")
+        world.memory.open(row, in: world.snapshot)
+        let board12 = world.refresh(241)
+        #expect(board12.attention.first?.reason == .comment)
+    }
+
+    @Test func aMergedPullTakesItsSnoozeWithIt() {
+        var world = World()
+        let key = world.request(1)
+        world.refresh()
+        world.memory.snooze(key, for: .day, now: at(1))
+        world.snapshot.requested.remove(key)
+        let board13 = world.refresh(2)
+        #expect(board13.reviewed.isEmpty)
+        #expect(world.memory.snoozed.isEmpty)
+    }
+
+    @Test func itCoversOnePullOfAStack() {
+        var world = World()
+        let bottom = world.request(1)
+        world.request(2)
+        world.snapshot.pulls["acme/web"] = [PullRef(1, base: "main", head: "a"), PullRef(2, base: "a", head: "b")]
+        let board14 = world.refresh()
+        #expect(board14.review.first?.isWhole == true)
+        world.memory.snooze(bottom, for: .day, now: at(1))
+        let board = world.refresh(2)
+        #expect(board.review.first?.stack == nil)
+        #expect(board.review.first?.rows.map(\.id.number) == [2])
+    }
+
+    @Test func theTimeLeftIsRoundedUp() {
+        let week = Snooze(since: start, until: start.addingTimeInterval(Nap.week.seconds))
+        func left(_ hours: Double) -> String { week.left(at: week.until.addingTimeInterval(-hours * 3600)) }
+        #expect(left(168) == "7d left")
+        #expect(left(47) == "2d left")
+        #expect(left(24) == "24h left")
+        #expect(left(22.5) == "23h left")
+        #expect(left(0.99) == "1h left")
+        #expect(left(0.5) == "30m left")
+        #expect(left(-1) == "1m left")
+        #expect(Nap.allCases.map(\.short) == ["4h", "8h", "24h", "2d", "3d", "1w"])
+        #expect(Nap.allCases.map(\.name) == ["4 hours", "8 hours", "24 hours", "2 days", "3 days", "1 week"])
+    }
+}
+
+@Suite struct Clearing {
+    @Test func whatOpeningWouldChangeCanBeCleared() {
+        var world = World()
+        let old = world.request(1), talk = world.reviewedPull(2)
+        world.comment(talk, -20)
+        world.refresh()
+        let fresh = world.request(3)
+        let board = world.refresh(1)
+        #expect(board.row(old)?.isClearable == false)
+        #expect(board.row(fresh)?.isClearable == true)
+        #expect(board.row(talk)?.isNew == false)
+        #expect(board.row(talk)?.isClearable == true, "no dot since the first launch, but it can still leave")
+        world.memory.open(board.row(talk)!, in: world.snapshot)
+        #expect(world.board.reviewed.map(\.id) == [talk])
+        #expect(world.board.reviewed[0].isClearable == false)
     }
 }
