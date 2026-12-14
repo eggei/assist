@@ -70,7 +70,10 @@ private func run(_ program: String, _ arguments: [String]) throws -> String {
         let note = FileManager.default.temporaryDirectory.appending(path: "assist lite's note \(UUID())").path
         func said(_ lines: [String]) throws -> String { try run("/bin/sh", ["-c", chatScript(lines, in: folder, shell: "/bin/bash", note: note)]) }
         let folder = FileManager.default.temporaryDirectory.appending(path: "it's a repo \(UUID())").path
-        #expect(try said(["echo one"]).contains("ended with error 1"), "the folder is gone")
+        // Which error depends on the shell: 1 on a Mac, 2 on Linux.
+        let gone = try said(["echo one"])
+        #expect(gone.contains("ended with error "), "the folder is gone")
+        #expect(!gone.contains("one\n"), "nothing runs in another folder")
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(atPath: folder) }
         #expect(try said(["pwd"]).contains(folder))
