@@ -20,10 +20,13 @@ public struct Review: Hashable, Codable, Sendable {
 /// What GitHub says about an open PR of yours, besides its comments and reviews.
 public struct PullState: Hashable, Codable, Sendable {
     public enum Merge: String, Codable, Sendable { case unknown, ready, conflicts, blocked }
-    /// In the order they win when a PR has several.
-    public enum Checks: Int, Codable, Comparable, Sendable {
+    public enum Checks: Int, Codable, Sendable {
         case none, passed, running, failed
-        public static func < (a: Checks, b: Checks) -> Bool { a.rawValue < b.rawValue }
+
+        /// The result of all CI runs together. Nothing has failed while one of them is still going.
+        public static func verdict(_ all: [Checks]) -> Checks {
+            [.running, .failed, .passed].first(where: all.contains) ?? .none
+        }
     }
 
     public var isDraft: Bool

@@ -132,16 +132,22 @@ public enum GitHubJSON {
             asked: (pull.requestedReviewers ?? []).map(\.login) + (pull.requestedTeams ?? []).map(\.slug), merge: merge)
     }
 
-    /// The checks of a commit, such as those of GitHub Actions.
-    public static func checkRuns(_ data: Data) throws -> [PullState.Checks] {
-        struct Run: Decodable {
-            var status: String
+    /// The CI runs of a commit, such as those of GitHub Actions: one result for each whole run, not for its jobs.
+    public static func checkSuites(_ data: Data) throws -> [PullState.Checks] {
+        struct App: Decodable { var slug: String? }
+        struct Suite: Decodable {
+            var status: String?
             var conclusion: String?
+            var latestCheckRunsCount: Int
+            var app: App?
         }
-        struct Answer: Decodable { var checkRuns: [Run] }
-        return try decode(Answer.self, data).checkRuns.map { run in
-            guard run.status == "completed" else { return .running }
-            return ["failure", "timed_out", "startup_failure"].contains(run.conclusion ?? "") ? .failed : .passed
+        struct Answer: Decodable { var checkSuites: [Suite] }
+        return try decode(Answer.self, data).checkSuites.compactMap { suite in
+            guard suite.status == "completed" else {
+                // GitHub opens a suite for every installed app. Those that never report anything stay queued forever.
+                return suite.latestCheckRunsCount > 0 || suite.app?.slug == "github-actions" ? .running : nil
+            }
+            return ["failure", "timed_out", "startup_failure"].contains(suite.conclusion ?? "") ? .failed : .passed
         }
     }
 

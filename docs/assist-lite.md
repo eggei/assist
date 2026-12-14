@@ -63,7 +63,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 | News | Says | Color | Opens |
 |---|---|---|---|
 | Changes requested | "Tomas asked for changes" | Red | The review |
-| A check failed | "Checks failed" | Red | The PR's checks |
+| CI finished and failed | "Checks failed" | Red | The PR's checks |
 | The branch cannot be merged | "Conflicts with main", or the branch it merges into | Red | The PR |
 | Approval | "Lena approved" | Green | The review |
 | Mention | "Dana mentioned you in a comment" | Orange | The comment |
@@ -72,7 +72,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - With several, the row shows the first of this table. Opening the PR once takes all of them in: the dot and the count go, and the PR moves to "Nothing new".
 - Your own comment or reply answers every review and comment before it. Reading the PR in GitHub's inbox does too.
 - A commit is never news. Comments and reviews by bots are not either.
-- Failed checks are news once per commit, and leave by themselves when a new run starts. Conflicts are news until they are solved, then again if they come back.
+- Failed checks are news only when all CI runs of the commit are finished: one failed job says nothing while others still run. They are news once per result, and leave by themselves when a new run starts. Conflicts are news until they are solved, then again if they come back.
 - What happened before assist lite first looked at your PRs is no news.
 
 **Where a PR stands**, the first that fits: Draft, Changes requested, Checks failed, Conflicts with main, Ready to merge, Waiting for Priya and Omar, Approved, Checks running, No reviewer yet.
@@ -150,7 +150,7 @@ There is no daily limit in GitHub's docs; the counters start again every hour.
 
 1. Every 30 s, run the searches: `user-review-requested:@me`, `reviewed-by:@me -author:@me`, `mentions:@me`, `author:@me`.
 2. Fetch details only for items whose `updated_at` moved, always with the saved ETag, at most four items at once.
-3. For your own PRs, also read the PR, its check runs and its commit statuses. Checks and conflicts change without moving `updated_at`, so each quiet PR is asked again about every two minutes, a few per refresh. Unchanged answers cost nothing (ETag).
+3. For your own PRs, also read the PR, its check suites (one for each whole CI run) and its commit statuses. Checks and conflicts change without moving `updated_at`, so each quiet PR is asked again about every two minutes, a few per refresh. Unchanged answers cost nothing (ETag).
 4. Compare comments, review requests and mentions with what was last seen. A commit also moves `updated_at`, but it only causes a fetch, never a notification.
 5. Once a minute, read `/notifications`: a mention already read on GitHub loses its dot. GitHub asks for 60 s between calls there (`X-Poll-Interval`).
 6. Read the `X-RateLimit-*` headers. If one counter runs low, slow down by itself, and obey `Retry-After`.

@@ -127,9 +127,9 @@ actor Checker {
     private func state(of key: Key) async throws -> PullState? {
         guard var state = try await optional({ try await self.github.list("/repos/\(key.repo)/pulls/\(key.number)") { [try GitHubJSON.state($0)] } })?.first else { return nil }
         let commit = "/repos/\(key.repo)/commits/\(state.head)"
-        let runs = try await optional { try await self.github.list(commit + "/check-runs?per_page=100", pages: 3, parse: GitHubJSON.checkRuns) }
+        let suites = try await optional { try await self.github.list(commit + "/check-suites?per_page=100", pages: 3, parse: GitHubJSON.checkSuites) }
         let statuses = try await optional { try await self.github.list(commit + "/status?per_page=100", pages: 1, parse: GitHubJSON.statuses) }
-        state.checks = ((runs ?? []) + (statuses ?? [])).max() ?? .none
+        state.checks = .verdict((suites ?? []) + (statuses ?? []))
         return state
     }
 
