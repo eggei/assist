@@ -48,7 +48,7 @@ public struct Memory: Codable, Sendable {
         // Missing in a list saved before your own PRs were on it.
         mineSince = try saved.decodeIfPresent(Date.self, forKey: .mineSince)
         problems = try saved.decodeIfPresent([Key: [String: Problem]].self, forKey: .problems) ?? [:]
-        // Missing in a list saved before you could swipe a row.
+        // Missing in a list saved before chats and snoozes.
         snoozed = try saved.decodeIfPresent([Key: Snooze].self, forKey: .snoozed) ?? [:]
         woken = try saved.decodeIfPresent([Key: Date].self, forKey: .woken) ?? [:]
         chats = try saved.decodeIfPresent([Key: Chat].self, forKey: .chats) ?? [:]

@@ -14,7 +14,7 @@ public enum Nap: Int, CaseIterable, Sendable {
         }
     }
 
-    /// For the button.
+    /// For the keys in the footer.
     public var short: String {
         switch self {
         case .fourHours, .eightHours, .day: "\(rawValue)h"

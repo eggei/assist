@@ -114,25 +114,31 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ## Row actions
 
-Swipe a row with two fingers, or drag it with the mouse. The row slides off its button, and the button stays beside it.
+Right-click a row, with two fingers or with Control, to see what you can do with it. From top to bottom:
 
-| Tab | Swipe left, button on the right | Swipe right, button on the left | Delete key |
-|---|---|---|---|
-| Reviews | **Chat** | **Snooze**, or **Wake now** on a snoozed row | **Clear** |
-| Mine | **Chat** | **Clear** | **Clear** |
+| Entry | Key | When |
+|---|---|---|
+| **Open on GitHub**, or **Open the comment**, or **Open the mention** | `↵` | Always. The same as a click on the row |
+| **Chat**, or **Resume Chat** | `⌘↵` | Always |
+| **Snooze 24 hours**, or **Wake now** on a snoozed row | `⌘⌫` | Reviews only, the rows of Reviewed too |
+| **Clear** | `⌫` | Always, but dimmed if the row has nothing new |
+| **Copy link** | `⌘C` | Always, below a line |
+| **Open stack #12** | `⇧↵` | Only if GitHub has the PR in a stack |
 
-- A swipe under 36 pt springs back. A longer one leaves the button open. Past half of the row the button lights up, and letting go does it.
-- Only one row is open at a time. A click on it, a click elsewhere, moving with the keys or `esc` closes it.
-- A row with nothing to clear has no Clear button: it gives a little and springs back.
-- The row that moves is the one under the pointer when the movement turns sideways, even if macOS kept the start of it to itself. AppKit is asked where the rows are at that moment: positions that SwiftUI reported earlier can be wrong after the list grows.
-- Momentum after a swipe does nothing, and a vertical scroll never moves a row.
+- The right-click selects the row. The menu is for that row, even if the list changes behind it.
+- The list stays open behind the menu. A click elsewhere or `esc` closes the menu alone.
+- A repository has no menu.
+- The keys work without the menu. While it is open, `↑` `↓` and `↵` choose an entry, and macOS keeps `⌫` and `⌘⌫` to itself.
+- VoiceOver offers the same entries as actions of the row.
+- It is the menu of macOS, so it looks and behaves like the ones in other apps.
+- It replaced swiping, decided on 2026-12-14. Chat, Snooze and Clear were buttons behind a row that you swiped aside. A row had room for one on each side, and nothing showed that they were there. The menu lists everything, with its key. A row no longer moves, and scrolling is all macOS.
 
 ### Chat
 
 - Opens a terminal in your local checkout of the PR's repository and starts `claude` and tells it to wait, so nothing happens before you ask: `Context only. Reply "OK" and wait for my instructions.`, then the link of the PR and, if GitHub has it in a stack, `It is part of the stack #12.`
 - The checkout is one of the repositories assist watches, found by its git remotes. If assist does not have it, assist lite asks where it is and remembers the folder. If it is gone later, it asks again.
-- Once a PR has a chat, the button says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session, in the folder it started in.
-- Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the button says Resume Chat only while the window is open.
+- Once a PR has a chat, the menu says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session, in the folder it started in.
+- Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the menu says Resume Chat only while the window is open.
 - The list closes, because the terminal takes over. If the terminal does not open, the list comes back and says why, with a button to Settings.
 - **Terminal**: "Automatic" is the app that opens scripts on your Mac. You can pick another app, or write your own command: the chat goes where it says `{chat}`, or at the end.
 - In Ghostty a chat is a new tab of the front window, or a window if there is none. In other terminals it is whatever they do with a script, mostly a window: opening a tab would take separate code for each app.
@@ -187,7 +193,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `⌘R` | Refresh now |
 | List | `?` | Show or hide the keys in the footer |
 | List, Settings | `⌘,` | Switch between list and Settings |
-| List, Settings | `esc` | Close the open row, then the list; in Settings, back to the list |
+| List, Settings | `esc` | Close the list; in Settings, back to the list |
 
 - Only `⌃⌥⌘P` is global. The others work only while the list is open.
 - Register it with `RegisterEventHotKey`: no Accessibility permission needed.
@@ -264,5 +270,4 @@ The open list casts a large, soft shadow, strongest below it. It is a window of 
 - Quoted text and code do not count as a mention.
 - Enter closes the list, because the browser takes over.
 - A snooze is silent for a new mention or comment too.
-- A row acts past half of its width, and a button stays open from 36 pt.
 - Chats start in the checkout as it is. The PR's branch is not checked out first.

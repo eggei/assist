@@ -12,20 +12,6 @@ final class AppModel {
     enum Page { case list, settings }
     typealias Tab = LiteCore.Tab
     enum Recording: Equatable { case off, waiting, refused(String) }
-    /// What a swipe or a key does with a row, besides opening it.
-    enum RowAction { case chat, resume, snooze, wake, clear }
-
-    /// A row that is moved aside.
-    struct Pull: Equatable {
-        var key: Key
-        var swipe: Swipe
-        /// How far the fingers have gone. The row follows as far as it can.
-        var reach: Double
-        /// The fingers, or the mouse button, are still down.
-        var isHeld: Bool
-
-        var x: Double { isHeld ? swipe.offset(for: reach) : reach }
-    }
 
     private(set) var board = Board()
     private(set) var login: String?
@@ -39,8 +25,7 @@ final class AppModel {
     private(set) var tab: Tab { didSet { saved.memory.tab = tab } }
     /// The repositories that are folded, on each tab.
     private var folded: [Tab: Set<String>] { didSet { saved.memory.folded = folded } }
-    var selected: Stop? { didSet { if pull?.key != selected?.row { pull = nil } } }
-    private(set) var pull: Pull?
+    var selected: Stop?
     /// The keys of Refresh and Settings show while ⌘ is held.
     var holdsCommand = false
     var showsReviewed = false
@@ -80,11 +65,6 @@ final class AppModel {
     @ObservationIgnored private var isTabbing = false
     /// What was selected on the other tab.
     @ObservationIgnored private var other: Stop?
-    /// How wide the rows are. Not where: SwiftUI does not always say when they move, so `RowPlace` finds the one under the pointer.
-    @ObservationIgnored var widths: [Key: CGFloat] = [:]
-    @ObservationIgnored private var fingers = Fingers()
-    /// The row the fingers move.
-    @ObservationIgnored private var swiped: Row?
     @ObservationIgnored private let network = NWPathMonitor()
     /// Registers the shortcut, or nothing while new keys are recorded.
     @ObservationIgnored var useShortcut: (Shortcut?) -> Bool = { _ in true }
@@ -275,7 +255,6 @@ final class AppModel {
         hasCopied = false
         holdsCommand = false
         selected = stops.start
-        pull = nil
         findOpenChats()
         other = nil
         isTabbing = false
@@ -288,14 +267,13 @@ final class AppModel {
 
     func close() {
         if recording != .off { stopRecording() }
-        pull = nil
         chatTrouble = nil
         isOpen = false
     }
 
     func toggle() { isOpen ? close() : open() }
 
-    func open(_ row: Row) {
+    private func open(_ row: Row) {
         visit(row.url)
         close()
         saved.memory.open(row, in: saved.snapshot)
@@ -303,58 +281,19 @@ final class AppModel {
         write()
     }
 
-    // MARK: Swipes, chats and snoozes
+    // MARK: What you can do with a row
 
-    /// The button on that side of the row. A swipe left shows the one on the right.
-    func action(_ side: Swipe.Side, on row: Row) -> RowAction? {
-        switch side {
-        case .right: canResume(row.id) ? .resume : .chat
-        case .left where tab == .mine: row.isClearable ? .clear : nil
-        case .left: row.snooze == nil ? .snooze : .wake
-        }
-    }
+    func actions(on row: Row) -> [RowAction] { row.actions(on: tab, canResume: canResume(row.id)) }
 
-    /// Rows in Reviewed have one line, so their buttons do too.
-    func isSlim(_ row: Row) -> Bool { tab == .reviews && board.reviewed.contains { $0.id == row.id } }
-
-    /// Moves a row further aside.
-    func pull(_ row: Row, by distance: Double) {
-        if pull?.key != row.id || pull?.isHeld != true {
-            let start = pull?.key == row.id ? pull?.x ?? 0 : 0, isSlim = isSlim(row)
-            func width(_ side: Swipe.Side) -> Double? { action(side, on: row)?.width(isSlim: isSlim) }
-            let swipe = Swipe(width: Double(widths[row.id] ?? PanelView.width), left: width(.left), right: width(.right))
-            selected = .row(row.id)
-            pull = Pull(key: row.id, swipe: swipe, reach: start, isHeld: true)
-        }
-        guard var now = pull else { return }
-        // Turning around at the end moves the row right away.
-        now.reach = min(max(now.reach + distance, -now.swipe.width), now.swipe.width)
-        pull = now
-    }
-
-    func letGo() {
-        guard var now = pull, now.isHeld, let row = walk.first(where: { $0.id == now.key }) else { return pull = nil }
-        switch now.swipe.end(at: now.x) {
-        case .close: pull = nil
-        case .open(let side):
-            now.reach = now.swipe.rest(side)
-            now.isHeld = false
-            pull = now
-        case .act(let side):
-            pull = nil
-            if let action = action(side, on: row) { run(action, on: row) }
-        }
-    }
-
-    /// While a row is aside, a click on any row only puts it back.
-    func click(_ row: Row) { if pull != nil { pull = nil } else { open(row) } }
-
+    /// A menu can hold a row that has left the list meanwhile. The action is still about that PR.
     func run(_ action: RowAction, on row: Row) {
-        pull = nil
         let rows = walk, at = rows.firstIndex { $0.id == row.id }
         let next = at.flatMap { i in i + 1 < rows.count ? rows[i + 1] : i > 0 ? rows[i - 1] : nil }
         switch action {
+        case .open: return open(row)
         case .chat, .resume: return chat(about: row)
+        case .copyLink: return copyLink(of: row)
+        case .openStack(let number): return openStack(number, of: row.id)
         case .snooze: saved.memory.snooze(row.id, for: nap, now: .now)
         case .wake:
             saved.memory.unsnooze(row.id)
@@ -431,34 +370,6 @@ final class AppModel {
         }
     }
 
-    /// True when the scroll moved a row, so the list stays where it is.
-    func scroll(_ event: NSEvent) -> Bool {
-        let point = event.locationInWindow
-        let phase: Fingers.Phase =
-            event.momentumPhase != [] ? .glides : event.phase.contains(.began) ? .began : event.phase.contains(.ended) ? .ended : event.phase.contains(.cancelled) ? .cancelled : .moved
-        // A mouse wheel has no phases, and only moves the list.
-        guard phase != .moved || event.phase.contains(.changed) else { return false }
-        let x = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
-        switch fingers.feel(phase, x: x, y: event.scrollingDeltaY, at: (point.x, point.y)) {
-        case .list:
-            // Left over from a swipe whose end never came.
-            if swiped != nil, pull?.isHeld == true { pull = nil }
-            swiped = nil
-            return false
-        case .start(let x):
-            let key = event.window.flatMap { RowPlace.key(at: point, in: $0) }
-            swiped = walk.first { $0.id == key }
-            if let swiped { pull(swiped, by: x) }
-        case .move(let x): if let swiped { pull(swiped, by: x) }
-        case .glide: break
-        case .letGo, .cancel:
-            if swiped != nil { if phase == .ended { letGo() } else { pull = nil } }
-            // The list gets the end of what it saw begin.
-            return false
-        }
-        return swiped != nil
-    }
-
     /// Goes to a tab, where what you had selected still is.
     func show(_ new: Tab) {
         page = .list
@@ -495,7 +406,7 @@ final class AppModel {
     func toggleKeys() { showsKeys.toggle() }
 
     /// Puts the link of a PR on the clipboard, and says so for a moment.
-    func copyLink(of row: Row) {
+    private func copyLink(of row: Row) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(row.subject.url.absoluteString, forType: .string)
         AccessibilityNotification.Announcement("Link copied").post()
@@ -544,10 +455,10 @@ final class AppModel {
         if flags == .command {
             switch event.keyCode {
             case 36 where page == .list, 76 where page == .list:
-                if let row, let action = action(.right, on: row) { run(action, on: row) }
+                if let row { run(.chat, on: row) }
                 return true
             case 51 where page == .list:
-                if tab == .reviews, let row, let action = action(.left, on: row) { run(action, on: row) }
+                if tab == .reviews, let row { run(row.snooze == nil ? .snooze : .wake, on: row) }
                 return true
             default: break
             }
@@ -562,7 +473,7 @@ final class AppModel {
             case ",": page = page == .list ? .settings : .list
             case "r" where page == .list: refresh()
             // While signed out, the commands on the page can be copied.
-            case "c" where page == .list && !isSignedOut: if let row { copyLink(of: row) }
+            case "c" where page == .list && !isSignedOut: if let row { run(.copyLink, on: row) }
             case "1" where !isSignedOut && !isFirstCheck: show(.reviews)
             case "2" where !isSignedOut && !isFirstCheck: show(.mine)
             case "w": close()
@@ -572,7 +483,7 @@ final class AppModel {
         }
         guard flags.isEmpty || flags == .shift else { return false }
         if event.keyCode == 53 {
-            if page == .settings { page = .list } else if pull != nil { pull = nil } else { close() }
+            if page == .settings { page = .list } else { close() }
             return true
         }
         if event.keyCode == 48 {
@@ -586,7 +497,7 @@ final class AppModel {
             return true
         }
         if flags == .shift, event.keyCode == 36 || event.keyCode == 76, !isTabbing {
-            if let row, let number = row.stack?.number { openStack(number, of: row.id) }
+            if let row, let number = row.stack?.number { run(.openStack(number), on: row) }
             return true
         }
         guard flags.isEmpty else { return false }
@@ -597,7 +508,7 @@ final class AppModel {
             isTabbing = false
             if let repository = selectedRepository { fold(repository, event.keyCode == 123) }
         case (36, _) where !isTabbing, (76, _) where !isTabbing:
-            if let row { open(row) } else if case .repository(let name) = selected { toggle(name) }
+            if let row { run(.open, on: row) } else if case .repository(let name) = selected { toggle(name) }
         case (51, _) where !isTabbing: if let row, row.isClearable { run(.clear, on: row) }
         case (49, _) where !isTabbing: if tab == .reviews, !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
         default: return false

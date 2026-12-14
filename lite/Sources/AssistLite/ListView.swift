@@ -220,15 +220,14 @@ private struct ListPage: View {
         let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings")]
         guard !model.stops.isEmpty else { return general + [Hint(model.shortcut.keys, "open anywhere")] }
         let row = model.selectedRow, isMine = model.tab == .mine
-        let chat = row.flatMap { model.action(.right, on: $0) } ?? .chat
-        let snooze = isMine ? nil : row.flatMap { model.action(.left, on: $0) }
+        let actions = row.map(model.actions) ?? []
         let heading: String? = if case .repository(let name) = model.selected { name } else { nil }
         return [
             Hint(["↵"], heading.map { model.isFolded($0) ? "unfold" : "fold" } ?? "open"),
-            Hint([chat.key], chat.word(nap: model.nap).lowercased(), works: row != nil),
+            Hint(["⌘ ↵"], actions.contains(.resume) ? "resume chat" : "chat", works: row != nil),
             Hint(["⇧ ↵"], "open stack", works: row?.stack?.number != nil),
             Hint(["⌘ C"], "copy link", works: row != nil),
-            Hint([AppModel.RowAction.snooze.key], (snooze ?? .snooze).word(nap: model.nap).lowercased(), works: snooze != nil),
+            Hint(["⌘ ⌫"], actions.contains(.wake) ? "wake now" : "snooze \(model.nap.short)", works: row != nil && !isMine),
             Hint(["⌫"], "clear", works: row?.isClearable == true),
             Hint(["↑", "↓", "J", "K"], "move"),
             Hint(["←", "→"], "fold, unfold", works: model.selectedRepository != nil),
@@ -400,7 +399,7 @@ private struct RowView: View {
     private var isMine: Bool { model.tab == .mine }
 
     var body: some View {
-        SwipeRow(model: model, row: row) {
+        ActionRow(model: model, row: row) {
             HStack(spacing: 10) {
                 SwiftUI.Group {
                     if isMine { StandingMark(row: row) } else { Avatar(login: row.subject.author.login, url: row.subject.author.avatar) }
@@ -499,7 +498,7 @@ private struct ReviewedRow: View {
     }
 
     var body: some View {
-        SwipeRow(model: model, row: row) {
+        ActionRow(model: model, row: row) {
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     Text(row.subject.title)
