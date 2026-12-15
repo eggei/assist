@@ -146,7 +146,7 @@ Right-click a row, with two fingers or with Control, to see what you can do with
 
 ### Snooze
 
-- The PR moves to the top of Reviewed for 24 hours, with "Snoozed, 23h left". Settings offers 4, 8, 24 and 48 hours, 3 days and a week; the choice counts for the next snooze.
+- The PR moves to the top of Reviewed for 24 hours, with "Snoozed, 23h left". Settings offers 4, 8 and 24 hours, 2 and 3 days, and a week; the choice counts for the next snooze.
 - A snoozed PR does not count, glow or show a dot, whatever happens on it.
 - When the time is over it goes back to where it was, with a dot, and glows, unless you reviewed it meanwhile. "Wake now" puts it back at once, as it was and without a glow.
 - It covers one PR, not its stack. When that PR is merged or closed, it leaves the list. Opening the PR does not end it.
@@ -194,6 +194,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `?` | Show or hide the keys in the footer |
 | List, Settings | `⌘,` | Switch between list and Settings |
 | List, Settings | `esc` | Close the list; in Settings, back to the list |
+| List, Settings | `⌘W` | Close the list |
 
 - Only `⌃⌥⌘P` is global. The others work only while the list is open.
 - Register it with `RegisterEventHotKey`: no Accessibility permission needed.
@@ -208,7 +209,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 
 ## Settings
 
-Show the count at the notch; glow when something new arrives; a button that shows the glow for 7 seconds, to see it without waiting for news; the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; GitHub account. On a small screen it scrolls.
+On a Mac with a notch: show the count at the notch, glow when something new arrives, and a button that shows the glow for 7 seconds, to see it without waiting for news. A Mac without a notch leaves these out, and they stay as they were for a screen with one. Then the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; GitHub account. On a small screen it scrolls.
 
 ## Refresh: every 30 seconds
 
