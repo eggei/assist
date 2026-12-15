@@ -53,6 +53,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 - **A commit never notifies.** It does not change the count, glow, or bring a PR back.
 - Your own comments and comments from bots do not count.
 - Review requests to a team do not count, as in assist.
+- "Reviewed" means a submitted review. A draft review you never submitted does not count, so a request on that PR stays a first review request.
 
 ### Acknowledging
 
