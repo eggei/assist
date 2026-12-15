@@ -83,3 +83,29 @@ import Testing
         #expect(!Limits(headers: ["x-ratelimit-remaining": "2", "x-ratelimit-limit": "30"]).isLow)
     }
 }
+
+@Suite struct IntervalRules {
+    private let now = Date(timeIntervalSince1970: 1000)
+
+    @Test func thirtySecondsUnlessChosen() {
+        #expect(Interval.standard.seconds == 30)
+        #expect(Interval.allCases.map(\.name) == ["30 seconds", "1 minute", "2 minutes", "5 minutes"])
+        #expect(Interval.allCases.allSatisfy { $0.seconds >= 30 })
+    }
+
+    @Test func aLowLimitTakesTheSlowerPace() {
+        #expect(Interval.halfMinute.delay(isLow: false) == 30)
+        #expect(Interval.halfMinute.delay(isLow: true) == Pace.slow)
+        #expect(Interval.fiveMinutes.delay(isLow: false) == 300)
+        #expect(Interval.fiveMinutes.delay(isLow: true) == 300)
+    }
+
+    /// After a good check, one failure tries again soon instead of calling the list old. A long interval is no failure.
+    @Test func aFailureRightAfterTheIntervalIsNoNewsYet() {
+        #expect(Interval.halfMinute.isRecent(now - 60, now: now))
+        #expect(!Interval.halfMinute.isRecent(now - 80, now: now))
+        #expect(Interval.fiveMinutes.isRecent(now - 310, now: now))
+        #expect(!Interval.fiveMinutes.isRecent(now - 400, now: now))
+        #expect(!Interval.minute.isRecent(nil, now: now))
+    }
+}

@@ -67,6 +67,8 @@ enum Pictures {
         try panel("settings-scrolls", maxHeight: 600) { $0.page = .settings }
         try panel("settings-own-terminal") { $0.page = .settings; $0.use(.own) }
         try panel("settings-no-notch") { $0.page = .settings; $0.hasNotch = false }
+        try panel("settings-every-5-minutes", maxHeight: 1200) { $0.page = .settings; $0.interval = .fiveMinutes }
+        try panel("offline-every-5-minutes") { $0.interval = .fiveMinutes; $0.pretend(trouble: .offline, checkedAt: nil) }
         let empty = AppModel(saved: Saved(login: me, checkedAt: now), defaults: UserDefaults(suiteName: "pictures")!)
         try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "empty.png"))
         empty.show(.mine)
