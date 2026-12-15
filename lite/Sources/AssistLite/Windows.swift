@@ -1,4 +1,5 @@
 import AppKit
+import LiteCore
 import Observation
 import SwiftUI
 
@@ -26,13 +27,13 @@ private final class PanelHost<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-private final class KeyPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+/// Stays where it is put: macOS would move a window that reaches into the menu bar below it.
+private class OverlayPanel: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
-/// Stays where it is put: macOS would move a window that reaches into the menu bar below it.
-private final class OverlayPanel: NSPanel {
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+private final class KeyPanel: OverlayPanel {
+    override var canBecomeKey: Bool { true }
 }
 
 /// The wide, soft shadow behind the list, on top of the small one macOS draws.
@@ -66,12 +67,16 @@ private final class ShadeView: NSView {
 
 /// Shows the model on screen: at the notch, or as an icon in the menu bar, and the list below it.
 @MainActor
-final class Windows: NSObject, NSWindowDelegate {
+final class Windows: NSObject, NSWindowDelegate, ListWindow {
     private let model: AppModel
     private let panel = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let pill = Windows.overlay(), glow = Windows.overlay(), shade = Windows.overlay()
     private var item: NSStatusItem?
     private var panelHeight: CGFloat = 0
+    /// How tall the list can be.
+    private var space: CGFloat = 0
+    /// From the top left corner of the list to the mouse that drags it.
+    private var grip: CGSize?
     private var closedAt = Date.distantPast
     private var monitors: [Any] = []
 
@@ -90,24 +95,23 @@ final class Windows: NSObject, NSWindowDelegate {
     init(model: AppModel) {
         self.model = model
         super.init()
+        model.window = self
         panel.delegate = self
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
-        panel.level = .statusBar + 3
         panel.collectionBehavior = Windows.everywhere
         panel.title = "assist lite"
-        // Under the menu bar, over everything else, and clicks go through it.
-        shade.level = .mainMenu + -1
+        // Clicks go through it.
         shade.ignoresMouseEvents = true
         shade.contentView = ShadeView()
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.findNotch(); self?.update() }
         }
-        // Clicks in other apps close the list. Keys belong to the list while it is open.
+        // Clicks in other apps close the list, unless it is pinned. Keys belong to the list while it is open.
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.model.close() },
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -215,7 +219,8 @@ final class Windows: NSObject, NSWindowDelegate {
         button.alphaValue = model.isStale ? 0.6 : 1
         button.setAccessibilityLabel(model.summary)
         button.toolTip = model.summary
-        let isOpen = model.isOpen
+        // Pressed all day, it would say nothing.
+        let isOpen = model.isOpen && !model.isPinned
         DispatchQueue.main.async { button.highlight(isOpen) }
     }
 
@@ -236,40 +241,60 @@ final class Windows: NSObject, NSWindowDelegate {
                 panel.orderOut(nil)
                 panel.contentView = nil
                 shade.orderOut(nil)
+                grip = nil
             }
             return
         }
-        if panel.isVisible {
-            // The indicator got wider or narrower, or went to the menu bar.
-            let frame = frame(height: panelHeight)
-            if frame != panel.frame { panel.setFrame(frame, display: true); placeShade() }
-            return
-        }
+        // A pinned list is over the windows of other apps, but under the menu bar, the Dock and what macOS asks. The shade is always behind it.
+        let isPinned = model.isPinned
+        let level: NSWindow.Level = isPinned ? .floating + 1 : .statusBar + 3
+        if panel.level != level { (panel.level, shade.level) = (level, isPinned ? .floating : .mainMenu + -1) }
+        // Open already: the indicator got wider or narrower or went to the menu bar, or the screens changed.
+        if panel.isVisible { return arrange() }
         guard let place = place() else { return }
-        let view = PanelHost(rootView: PanelView(model: model, maxHeight: place.space) { [weak self] height in self?.resize(height) })
+        space = place.space
+        let view = PanelHost(rootView: panelView)
         view.sizingOptions = []
         panel.contentView = view
-        panelHeight = min(500, place.space)
-        panel.setFrame(frame(height: panelHeight), display: false)
+        panelHeight = min(500, space)
+        arrange()
         view.layoutSubtreeIfNeeded()
-        placeShade()
         shade.orderFrontRegardless()
-        panel.makeKeyAndOrderFront(nil)
+        // Pinned before it opened: the app just started, and nobody asked for the keys.
+        if isPinned { panel.orderFrontRegardless() } else { focus() }
         panel.makeFirstResponder(nil)
     }
+
+    private var panelView: PanelView { PanelView(model: model, maxHeight: space) { [weak self] height in self?.resize(height) } }
 
     private func resize(_ height: CGFloat) {
         guard height > 0, height != panelHeight else { return }
         panelHeight = height
-        panel.setFrame(frame(height: height), display: true)
-        placeShade()
+        arrange()
         DispatchQueue.main.async { [panel] in panel.invalidateShadow() }
+    }
+
+    /// Puts the list in its place. A new `space` can change its height, which comes back through `resize`.
+    private func arrange() {
+        guard let place = place() else { return }
+        if space != place.space {
+            space = place.space
+            (panel.contentView as? PanelHost<PanelView>)?.rootView = panelView
+        }
+        let frame = CGRect(x: place.corner.x, y: place.corner.y - panelHeight, width: PanelView.width, height: panelHeight)
+        guard frame != panel.frame else { return }
+        panel.setFrame(frame, display: true)
+        placeShade()
     }
 
     private func placeShade() { shade.setFrame(panel.frame.insetBy(dx: -ShadeView.margin, dy: -ShadeView.margin), display: true) }
 
-    /// Where the list hangs: its middle, its top edge, the space below and the screen it is on.
-    private func place() -> (middle: CGFloat, top: CGFloat, space: CGFloat, screen: CGRect)? {
+    /// The top left corner of the list, and the space below it: where you put it, or else under the notch or the icon.
+    private func place() -> (corner: CGPoint, space: CGFloat)? {
+        if let corner = model.corner {
+            let spot = spot(corner)
+            return (spot.corner, spot.height)
+        }
         let anchor: CGRect, screen: CGRect
         if let shape, let notch {
             (anchor, screen) = (shape, notch.screen)
@@ -278,17 +303,40 @@ final class Windows: NSObject, NSWindowDelegate {
         } else {
             return nil
         }
-        let top = anchor.minY - 8
-        return (anchor.midX, top, max(300, top - screen.minY - 24), screen)
+        let x = min(max(anchor.midX - PanelView.width / 2, screen.minX + 8), screen.maxX - PanelView.width - 8), top = anchor.minY - 8
+        return (CGPoint(x: x.rounded(), y: top), max(300, top - screen.minY - 24))
     }
 
-    private func frame(height: CGFloat) -> CGRect {
-        guard let place = place() else { return panel.frame }
-        let x = min(max(place.middle - PanelView.width / 2, place.screen.minX + 8), place.screen.maxX - PanelView.width - 8)
-        return CGRect(x: x.rounded(), y: place.top - height, width: PanelView.width, height: height)
+    private func spot(_ corner: CGPoint) -> Spot {
+        // The menu bar can hide itself, the notch cannot.
+        Spot(corner, width: PanelView.width, on: NSScreen.screens.map { screen in
+            var free = screen.visibleFrame
+            free.size.height = min(free.maxY, screen.frame.maxY - screen.safeAreaInsets.top) - free.minY
+            return free
+        })
     }
 
-    func windowDidResignKey(_ notification: Notification) { model.close() }
+    // MARK: Where you put the list
+
+    var corner: CGPoint { CGPoint(x: panel.frame.minX, y: panel.frame.maxY) }
+
+    func focus() { panel.makeKeyAndOrderFront(nil) }
+
+    func drag() {
+        let mouse = NSEvent.mouseLocation, corner = corner
+        let grip = grip ?? CGSize(width: mouse.x - corner.x, height: mouse.y - corner.y)
+        self.grip = grip
+        model.corner = spot(CGPoint(x: (mouse.x - grip.width).rounded(), y: (mouse.y - grip.height).rounded())).corner
+        arrange()
+    }
+
+    func drop() {
+        grip = nil
+        if model.isPinned { model.write() }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { model.look() }
+    func windowDidResignKey(_ notification: Notification) { model.lookAway() }
 }
 
 private func + (level: NSWindow.Level, by: Int) -> NSWindow.Level { NSWindow.Level(rawValue: level.rawValue + by) }

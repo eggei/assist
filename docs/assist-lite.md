@@ -23,6 +23,18 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 - Folding hides rows, nothing else: the count, the glow and the dots stay as they are. A folded heading shows an orange dot and "2 new" while there are rows with a dot in it.
 - The list opens with the first row selected, or the first heading if everything is folded.
 
+### Pin and move the list
+
+- The pin in the header, or `⌘P`, keeps the list open whatever you do: a click elsewhere, another app, opening a PR, `esc`, `⌘W`, or the shortcut. The shortcut, the notch and the icon in the menu bar then only bring it to the front and give it the keys. The lists of keys leave out `esc` and `⌘W` while it is pinned.
+- The pin is an outline while it is off, and filled on a gray square while it is on. A pinned list also has an x at the top right: one click unpins and closes it. Nothing else closes a pinned list, except quitting the app.
+- A click on the pin again unpins it and leaves it where it is. After that it closes as always.
+- Pinned or not, you can move the list by its header or by any empty part. A row, a button or the list you scroll does what it always does. The header moves it from its buttons too, because little else may be left on the screen.
+- Over the left or right edge it keeps its width, and 120 pt of it stay on the screen. Towards the bottom it gets shorter and scrolls, down to 220 pt, which is the header, one row and the footer. Further up it gets its height back. It never goes over the menu bar.
+- It keeps its top left corner when its content changes, and grows downwards.
+- An unpinned list opens under the notch again the next time. A pinned one opens in its place when the app starts, without taking the keys. If that screen is gone, it goes to the nearest place on one that is there.
+- It is on every Space and over full-screen apps, in the same place. Pinned, it is above the windows of other apps, but below the menu bar, the Dock and the dialogs of macOS.
+- Pinning takes in no news. A dot leaves only when you open or clear its row, also on a list that is open all day.
+
 ## Reviews
 
 | Group | What puts something there | What takes it out |
@@ -140,7 +152,7 @@ Right-click a row, with two fingers or with Control, or press `⌘.` on the sele
 - The checkout is one of the repositories assist watches, found by its git remotes. If assist does not have it, assist lite asks where it is and remembers the folder. If it is gone later, it asks again.
 - Once a PR has a chat, the menu says **Resume Chat**. If its window is still open, that window comes to the front. If not, `claude --resume` goes on with the same session, in the folder it started in.
 - Settings can name another command. It gets the same text as its last argument. assist lite cannot resume those, so the menu says Resume Chat only while the window is open.
-- The list closes, because the terminal takes over. If the terminal does not open, the list comes back and says why, with a button to Settings.
+- The list closes, unless it is pinned, because the terminal takes over. If the terminal does not open, the list comes back and says why, with a button to Settings.
 - **Terminal**: "Automatic" is the app that opens scripts on your Mac. You can pick another app, or write your own command: the chat goes where it says `{chat}`, or at the end.
 - In Ghostty a chat is a new tab of the front window, or a window if there is none. In other terminals it is whatever they do with a script, mostly a window: opening a tab would take separate code for each app.
 - Ghostty is told to open the chat through AppleScript, and Terminal and iTerm to bring its window back, so macOS asks once if assist lite may control them. Other apps open the script as a file.
@@ -171,19 +183,19 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 
 - **At the notch** (setting, on by default): on the left, black like the notch. It makes the notch 44 pt wider without a number, and 48 pt plus 9 pt per digit with one.
 - **In the menu bar** (setting off, or a Mac without a notch): the same as an icon. The ring follows the color of the bar.
-- The list hangs from the middle of the notch and the indicator together, and moves along when the number gets wider.
+- The list hangs from the middle of the notch and the indicator together, and moves along when the number gets wider, until you move or pin it.
 - The app icon is still the basketball in its hoop, and the empty list shows that hoop without the ball. The net follows a real one seen from above: each cord crosses its neighbors row by row and leaves an open ring.
-- **Glow**: when something new arrives, soft light shows along the whole edge of the notch, about 2 pt thick at the ends and 10 pt in the middle. The swell stays in the middle. Only its outline moves, in small, uneven ripples, and the shades slide through it. They go from deep orange (`#d64e12`) outside to nearly white (`#fff7ee`) right at the edge, and the white is only a touch. The pattern never repeats. Keep it thin: 17 pt was too much. It keeps going until you open the list, by click or by shortcut, and stops early if you deal with everything new on GitHub. If the list is already open: about 7 s, then it stops. Reduce Motion: the light stays still. No glow on first launch.
+- **Glow**: when something new arrives, soft light shows along the whole edge of the notch, about 2 pt thick at the ends and 10 pt in the middle. The swell stays in the middle. Only its outline moves, in small, uneven ripples, and the shades slide through it. They go from deep orange (`#d64e12`) outside to nearly white (`#fff7ee`) right at the edge, and the white is only a touch. The pattern never repeats. Keep it thin: 17 pt was too much. It keeps going until you open the list, by click or by shortcut, and stops early if you deal with everything new on GitHub. If you are in the list already: about 7 s, then it stops. A pinned list that does not have the keys counts as one you do not look at, so the glow goes on until you click it or press the shortcut. Reduce Motion: the light stays still. No glow on first launch.
 
 ## Keys
 
 | Where | Key | Does |
 |---|---|---|
-| Anywhere in macOS | `⌃⌥⌘P` (can be changed) | Open or close the list |
+| Anywhere in macOS | `⌃⌥⌘P` (can be changed) | Open or close the list; go to it if it is pinned |
 | List | `↑` `↓` or `K` `J` | Move |
-| List | `↵` | Open the PR or the comment on GitHub, close the list |
+| List | `↵` | Open the PR or the comment on GitHub, close the list unless it is pinned |
 | List | `⌘↵` | Chat about the PR, or resume its chat |
-| List | `⇧↵` | Open the stack of the PR on GitHub, close the list |
+| List | `⇧↵` | Open the stack of the PR on GitHub, close the list unless it is pinned |
 | List | `⌘C` | Copy the link of the PR |
 | Reviews | `⌘⌫` | Snooze the PR, or wake it |
 | List | `⌘.` | Open the menu of the row |
@@ -195,18 +207,19 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `⌘R` | Refresh now |
 | List | `?` | Show or hide the keys in the footer |
 | List, Settings | `⌘,` | Switch between list and Settings |
-| List, Settings | `esc` | Close the list; in Settings, back to the list |
-| List, Settings | `⌘W` | Close the list |
+| List, Settings | `⌘P` | Pin the list, or unpin it |
+| List, Settings | `esc` | Close the list unless it is pinned; in Settings, back to the list |
+| List, Settings | `⌘W` | Close the list unless it is pinned |
 
-- Only `⌃⌥⌘P` is global. The others work only while the list is open.
+- Only `⌃⌥⌘P` is global. The others work only while the list has the keys.
 - Register it with `RegisterEventHotKey`: no Accessibility permission needed.
 - macOS does not use `⌃⌥⌘P` itself.
 - A new shortcut needs at least two modifiers, one of them `⌃` or `⌘`. Compare it with `CopySymbolicHotKeys` and refuse the ones macOS uses. `RegisterEventHotKey` does not report a clash: it accepted `⌘Space` in the test.
-- The list is a non-activating `NSPanel` that takes the keys while open and gives them back on close.
+- The list is a non-activating `NSPanel` that takes the keys when it opens and gives them back on close. Pinned, it loses them to what you click, and takes them again on a click or the shortcut.
 - The footer only says "`?` to see shortcuts". `?` or a click on it lists all keys there, until you press it again or close the list. Each key keeps its place. What the selected row cannot do is dimmed.
 - `⌘C` says "Link copied" in the footer for two seconds. On a heading it does nothing, and the clipboard stays as it was.
 - The arrow keys stop at the headings too.
-- Other hints sit next to what they do: tabs, Reviewed row, selected row. The icons of Refresh and Settings turn into their keys while `⌘` is held.
+- Other hints sit next to what they do: tabs, Reviewed row, selected row. The icons of the pin, Refresh and Settings turn into their keys while `⌘` is held.
 - Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.
 
 ## Settings
@@ -257,7 +270,7 @@ Swift 6, SwiftUI in AppKit windows: `NSStatusItem` for the icon, a borderless `N
 
 The glow is worked out point by point in a small bitmap, 20 times a second. Blurring shapes with SwiftUI looked the same and took twice the work.
 
-The open list casts a large, soft shadow, strongest below it. It is a window of its own behind the list, under the menu bar, and clicks go through it.
+The open list casts a large, soft shadow, strongest below it. It is a window of its own behind the list, under the menu bar, and clicks go through it. The list is the same rounded shape wherever it stands, so nothing about it changes when you move it.
 
 `assist-lite --pictures folder` draws every state with made-up PRs into PNG files, to check a change to the looks. `ASSIST_LITE_HOME` moves the saved list, to try the app without touching yours.
 
@@ -273,6 +286,6 @@ The open list casts a large, soft shadow, strongest below it. It is a window of 
 - First launch: comments and mentions from the last 7 days are listed, without a dot. Older ones are left alone.
 - Reading a mention or comment on GitHub acknowledges it too, as GitHub's own inbox tells.
 - Quoted text and code do not count as a mention.
-- Enter closes the list, because the browser takes over.
+- Enter closes the list, unless it is pinned, because the browser takes over.
 - A snooze is silent for a new mention or comment too.
 - Chats start in the checkout as it is. The PR's branch is not checked out first.

@@ -53,6 +53,15 @@ enum Pictures {
         }
         try panel("list-snoozed", snooze)
         try panel("list-snoozed-dark", dark: true, snooze)
+        for dark in [false, true] {
+            let end = dark ? "-dark" : ""
+            try panel("list-pinned" + end, dark: dark) { $0.togglePin() }
+            try panel("list-short" + end, dark: dark, maxHeight: Spot.least) { $0.togglePin() }
+        }
+        try panel("list-pinned-keys") { $0.togglePin(); $0.toggleKeys() }
+        try panel("list-short-keys", maxHeight: Spot.least) { $0.togglePin(); $0.toggleKeys() }
+        try panel("list-pinned-command") { $0.togglePin(); $0.holdsCommand = true }
+        try panel("settings-pinned") { $0.togglePin(); $0.page = .settings }
         try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty did not open.") }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }

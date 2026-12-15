@@ -36,6 +36,8 @@ public struct Memory: Codable, Sendable {
     public var tab = Tab.reviews
     /// The repositories you folded, on each tab.
     public var folded: [Tab: Set<String>] = [:]
+    /// The top left corner of the list, if you pinned it. It opens there with the app.
+    public var pinnedAt: CGPoint?
 
     public init() {}
 
@@ -56,6 +58,8 @@ public struct Memory: Codable, Sendable {
         // Missing in a list saved before it was sorted by repository.
         tab = try saved.decodeIfPresent(Tab.self, forKey: .tab) ?? .reviews
         folded = try saved.decodeIfPresent([Tab: Set<String>].self, forKey: .folded) ?? [:]
+        // Missing in a list saved before you could pin it.
+        pinnedAt = try saved.decodeIfPresent(CGPoint.self, forKey: .pinnedAt)
     }
 
     /// Comments older than this at the first launch are left alone: an old thread is not news.
