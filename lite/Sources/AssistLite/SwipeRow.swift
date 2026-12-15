@@ -48,20 +48,22 @@ struct SwipeRow<Content: View>: View {
     @Environment(\.theme) private var theme
     @Environment(\.accessibilityReduceMotion) private var isStill
     @State private var dragged: CGFloat?
+    private var isSelected: Bool { model.selected == .row(row.id) }
 
     var body: some View {
         let pull = model.pull.flatMap { $0.key == row.id ? $0 : nil }, x = pull?.x ?? 0
         Button { model.click(row) } label: {
             content.contentShape(.rect)
-                .background(model.selected == row.id ? theme.selected : .clear, in: .rect(cornerRadius: 8))
+                .background(isSelected ? theme.selected : .clear, in: .rect(cornerRadius: 8))
         }
         .buttonStyle(.plain).help(row.subject.key.description)
-        .accessibilityAddTraits(model.selected == row.id ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityActions {
             ForEach([Swipe.Side.right, .left], id: \.self) { side in
                 if let action = model.action(side, on: row) { Button(action.word(nap: model.nap)) { model.run(action, on: row) } }
             }
             if model.tab == .reviews, row.isClearable { Button("Clear") { model.run(.clear, on: row) } }
+            if let number = row.stack?.number { Button("Open stack") { model.openStack(number, of: row.id) } }
         }
         .offset(x: x)
         .background(alignment: .leading) { button(.left, width: x - Swipe.gap, acts: pull?.swipe.acts(at: x) == true) }
@@ -70,7 +72,7 @@ struct SwipeRow<Content: View>: View {
         .animation(pull?.isHeld == true || isStill ? nil : .easeOut(duration: 0.22), value: x)
         .contentShape(.rect)
         .highPriorityGesture(drag)
-        .modifier(Selects(model: model, key: row.id))
+        .modifier(Selects(model: model, stop: .row(row.id)))
         .background { RowPlace(key: row.id) }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { model.widths[row.id] = $0 }
     }
@@ -119,16 +121,16 @@ struct SwipeRow<Content: View>: View {
 }
 
 /// Selecting with the pointer, but not when the list scrolls under a pointer at rest, nor while a row is held aside.
-private struct Selects: ViewModifier {
+struct Selects: ViewModifier {
     var model: AppModel
-    var key: Key
+    var stop: Stop
     @MainActor private static var last = NSPoint.zero
 
     func body(content: Content) -> some View {
         content.onContinuousHover { phase in
             guard case .active = phase else { return }
             let now = NSEvent.mouseLocation
-            if now != Selects.last, model.selected != key, model.pull?.isHeld != true { model.selected = key }
+            if now != Selects.last, model.selected != stop, model.pull?.isHeld != true { model.selected = stop }
             Selects.last = now
         }
     }

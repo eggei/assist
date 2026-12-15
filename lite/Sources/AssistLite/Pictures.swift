@@ -31,6 +31,17 @@ enum Pictures {
         try panel("list")
         try panel("list-dark", dark: true)
         try panel("list-reviewed") { $0.toggleReviewed() }
+        for dark in [false, true] {
+            let end = dark ? "-dark" : ""
+            try panel("list-folded" + end, dark: dark) { $0.toggle("acme/web"); $0.fold("acme/infra", true); $0.selected = .repository("acme/web") }
+            try panel("mine-folded" + end, dark: dark) { $0.show(.mine); $0.toggle("acme/api") }
+            try panel("list-keys" + end, dark: dark) { $0.selected = .row(Key("acme/web", 497)); $0.toggleKeys() }
+            try panel("mine-keys" + end, dark: dark) { $0.show(.mine); $0.toggleKeys() }
+        }
+        try panel("list-keys-heading") { $0.selected = .repository("acme/api"); $0.toggleKeys() }
+        try panel("list-keys-scrolls", maxHeight: 420) { $0.toggleKeys() }
+        try panel("list-copied") { $0.pretend(hasCopied: true) }
+        try panel("list-keys-copied") { $0.toggleKeys(); $0.pretend(hasCopied: true) }
         try panel("list-scrolls", maxHeight: 420)
         try panel("list-command") { $0.holdsCommand = true }
         try panel("mine") { $0.show(.mine) }
@@ -70,10 +81,14 @@ enum Pictures {
         try panel("settings-scrolls", maxHeight: 600) { $0.page = .settings }
         try panel("settings-own-terminal") { $0.page = .settings; $0.use(.own) }
         try panel("settings-no-notch") { $0.page = .settings; $0.hasNotch = false }
+        try panel("settings-every-5-minutes", maxHeight: 1200) { $0.page = .settings; $0.interval = .fiveMinutes }
+        try panel("offline-every-5-minutes") { $0.interval = .fiveMinutes; $0.pretend(trouble: .offline, checkedAt: nil) }
         let empty = AppModel(saved: Saved(login: me, checkedAt: now), defaults: UserDefaults(suiteName: "pictures")!)
         try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "empty.png"))
         empty.show(.mine)
         try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "mine-empty.png"))
+        empty.toggleKeys()
+        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "mine-empty-keys.png"))
         try draw(indicators, width: 420, to: folder.appending(path: "indicator.png"))
     }
 
@@ -142,8 +157,10 @@ enum Pictures {
         _ = add("api", 481, "Split the webhook worker", by: "priya", at: 100, verdict: .approved)
         _ = add("web", 465, "Drop the legacy invoice view", by: "nadia", at: 110, verdict: .changesRequested)
         _ = add("infra", 459, "Document the on-call rotation", by: "dana", at: 120, verdict: .commented)
-        func chain(_ numbers: ClosedRange<Int>) -> [PullRef] { numbers.map { PullRef($0, base: $0 == numbers.lowerBound ? "main" : "b\($0 - 1)", head: "b\($0)") } }
-        snapshot.pulls = ["acme/web": chain(495...497) + chain(509...513), "acme/api": chain(498...499)]
+        func chain(_ numbers: ClosedRange<Int>, _ stack: Int?) -> [PullRef] {
+            numbers.map { PullRef($0, base: $0 == numbers.lowerBound ? "main" : "b\($0 - 1)", head: "b\($0)", stack: stack) }
+        }
+        snapshot.pulls = ["acme/web": chain(495...497, 499) + chain(509...513, 514), "acme/api": chain(498...499, nil)]
         memory.take(snapshot, now: now - 60)
         // Everything asked of you is opened already, except one.
         for row in Board(snapshot, memory: memory, me: me).review.flatMap(\.rows) where row.id.number != 490 { memory.open(row, in: snapshot) }
@@ -164,7 +181,7 @@ enum Pictures {
         own("web", 525, "Add a table for saved addresses", at: 302, PullState(head: "a", merge: .blocked), ("lena", .approved))
         own("api", 503, "Cache exchange rates for an hour", at: 310, PullState(head: "a", asked: ["sam"], merge: .blocked))
         own("web", 498, "Try the new date picker", at: 320, PullState(isDraft: true, head: "a"))
-        snapshot.pulls["acme/web"]! += chain(525...527)
+        snapshot.pulls["acme/web"]! += chain(525...527, 528)
         memory.take(snapshot, now: now - 50)
         memory.chats[Key("acme/web", 496)] = Chat(startedAt: now - 3600, session: UUID(), folder: NSHomeDirectory())
         let defaults = UserDefaults(suiteName: "pictures")!
