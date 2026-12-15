@@ -111,7 +111,7 @@ public struct Board: Sendable {
             guard let subject = snapshot.subjects[key] else { continue }
             let details = snapshot.details[key]
             let requested = snapshot.isRequested(key)
-            let reviewed = snapshot.reviewed.contains(key)
+            let reviewed = snapshot.hasReviewed(key)
             let notes = details?.notes ?? []
             let last = details?.myReviews.max { $0.at < $1.at }
 

@@ -173,6 +173,12 @@ public struct Snapshot: Codable, Sendable {
         return subject.updatedAt > last.addingTimeInterval(5)
     }
 
+    /// Whether you submitted a review. The `reviewed-by:` search also lists a PR where you only started one,
+    /// and until its reviews are read nothing says which it is: it does not count yet.
+    public func hasReviewed(_ key: Key) -> Bool {
+        reviewed.contains(key) && details[key]?.myReviews.isEmpty == false
+    }
+
     public var keys: Set<Key> { requested.union(reviewed).union(mentioned).union(mine) }
 
     /// Items whose comments and reviews must be read (again). A first review request needs none,

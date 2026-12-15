@@ -77,6 +77,37 @@ private struct World {
         #expect(board1.attention.first?.reason?.text == "Re-review request")
     }
 
+    @Test func aDraftReviewIsNotASecondRequest() {
+        var world = World()
+        // The reviewed search also lists a PR where you only started a review.
+        let key = world.request(1)
+        world.snapshot.reviewed.insert(key)
+        let board = world.refresh()
+        #expect(board.attention.isEmpty)
+        #expect(board.review.map(\.id) == [key])
+        #expect(board.review.first?.rows.first?.reason == nil)
+    }
+
+    @Test func aRequestWaitsForReviewUntilYourReviewsAreRead() {
+        var world = World()
+        let key = world.request(1)
+        world.snapshot.reviewed.insert(key)
+        world.snapshot.details[key] = nil
+        let board = world.refresh()
+        #expect(board.attention.isEmpty)
+        #expect(board.review.map(\.id) == [key])
+    }
+
+    @Test func aDraftReviewAloneIsNotReviewed() {
+        var world = World()
+        let key = world.add(1)
+        world.snapshot.reviewed.insert(key)
+        world.comment(key, -10)
+        let board = world.refresh()
+        #expect(board.reviewed.isEmpty)
+        #expect(board.count == 0)
+    }
+
     @Test func aCommentOnAReviewedPullNeedsAttention() {
         var world = World()
         let key = world.reviewedPull(1)
