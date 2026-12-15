@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct Theme {
-    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note, news, goodNews, badNews, goodTint, badTint, calmTint, calm, badge, onBadge, track, thumb, action, acting: Color
+    var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note, news, goodNews, badNews, goodTint, badTint, calmTint, calm, badge, onBadge, track, thumb: Color
 
     static let light = Theme(
         ink: Color(hex: 0x1d1d1f), muted: Color(hex: 0x5e5e66), line: Color(hex: 0xe2e2e6), background: Color(hex: 0xf7f7f8), selected: Color(hex: 0xe3e3e8),
@@ -9,16 +9,14 @@ struct Theme {
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x8e8e94), bone: Color(hex: 0xe4e4e8), ring: .black.opacity(0.12), button: .white, note: Color(hex: 0xececf0),
         news: Color(hex: 0x8f3806), goodNews: Color(hex: 0x155c2d), badNews: Color(hex: 0xa11b14),
         goodTint: Color(hex: 0xd9eedf), badTint: Color(hex: 0xf6dedb), calmTint: Color(hex: 0xd8d8de), calm: Color(hex: 0x5a5a62),
-        badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white,
-        action: Color(hex: 0xd6d6dd), acting: Color(hex: 0xb9b9c3))
+        badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white)
     static let dark = Theme(
         ink: Color(hex: 0xededef), muted: Color(hex: 0xa3a3ab), line: Color(hex: 0x333338), background: Color(hex: 0x1f1f22), selected: Color(hex: 0x38383f),
         key: Color(hex: 0x2c2c31), keyLine: Color(hex: 0x4a4a52), good: Color(hex: 0x5fb87a), bad: Color(hex: 0xec7c74), rail: Color(hex: 0x4a4a52), dash: Color(hex: 0x6a6a73),
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e),
         news: Color(hex: 0xffb48a), goodNews: Color(hex: 0x8fdfa5), badNews: Color(hex: 0xffaaa3),
         goodTint: Color(hex: 0x1f3a29), badTint: Color(hex: 0x472624), calmTint: Color(hex: 0x46464e), calm: Color(hex: 0xc4c4cb),
-        badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45),
-        action: Color(hex: 0x4a4a52), acting: Color(hex: 0x64646e))
+        badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45))
 
     static let orange = Color(nsColor: Hoop.ball)
     static let red = Color(hex: 0xc4302b)
@@ -110,7 +108,7 @@ struct SwitchStyle: ToggleStyle {
 
 /// The line icons of the design, on a 24-unit grid.
 struct Mark: Shape {
-    enum Kind { case settings, refresh, stack, repository, link, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose }
+    enum Kind { case settings, refresh, stack, repository, link, open, chain, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose }
     var kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -136,6 +134,16 @@ struct Mark: Shape {
             corner(5, 21, to: CGPoint(x: 19, y: 21), 1.5); to(19, 21); to(19, 17)
             line((9, 7), (15, 7))
         case .link: line((8, 16), (17, 7)); line((9, 7), (17, 7), (17, 15))
+        case .open: line((14, 4), (20, 4), (20, 10)); line((20, 4), (11, 13)); line((18, 14), (18, 20), (4, 20), (4, 6), (10, 6))
+        case .chain:
+            line((9, 15), (15, 9))
+            for side in [1.0, -1] {
+                // Half of a link: two straight sides and a round end.
+                func at(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: 12 + side * x, y: 12 + side * y) }
+                p.move(to: at(-1, -5.5)); p.addLine(to: at(0.5, -7))
+                p.addArc(center: at(3.35, -4.15), radius: 4.03, startAngle: .degrees(side > 0 ? 225 : 45), endAngle: .degrees(side > 0 ? 45 : 225), clockwise: false)
+                p.addLine(to: at(4.7, 0.2))
+            }
         case .back: line((15, 5), (8, 12), (15, 19))
         case .caret: line((8, 4), (18, 12), (8, 20))
         case .again:

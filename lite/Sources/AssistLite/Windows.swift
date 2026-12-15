@@ -112,12 +112,7 @@ final class Windows: NSObject, NSWindowDelegate {
             NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in self?.model.close() },
             NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, event.window === panel else { return event }
-                return model.press(event) ? nil : event
-            },
-            // A swipe moves a row, and the list gets every other scroll.
-            NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-                guard let self, event.window === panel else { return event }
-                return model.scroll(event) ? nil : event
+                return MenuArea.press(event) || model.press(event) ? nil : event
             },
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                 guard let self, event.window === panel else { return event }

@@ -15,18 +15,13 @@ enum Pictures {
         defer { try? FileManager.default.removeItem(at: home) }
         // Settings changed for a picture are not for the next one.
         defer { UserDefaults().removePersistentDomain(forName: "pictures") }
-        /// `aside` moves the row of a PR, or lets go of it, once it has its place.
-        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, aside: (number: Int, by: Double, isHeld: Bool)? = nil, _ change: (AppModel) -> Void = { _ in }) throws {
+        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, _ change: (AppModel) -> Void = { _ in }) throws {
             UserDefaults().removePersistentDomain(forName: "pictures")
             let model = sample()
             model.open()
             model.pretend()
             change(model)
-            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: width, dark: dark, to: folder.appending(path: name + ".png")) {
-                guard let aside, let row = model.walk.first(where: { $0.id.number == aside.number }) else { return }
-                model.pull(row, by: aside.by)
-                if !aside.isHeld { model.letGo() }
-            }
+            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: width, dark: dark, to: folder.appending(path: name + ".png"))
         }
         try panel("list")
         try panel("list-dark", dark: true)
@@ -48,7 +43,7 @@ enum Pictures {
         try panel("mine-dark", dark: true) { $0.show(.mine) }
         try panel("mine-quiet") { model in
             model.visit = { _ in }
-            for row in model.board.news { model.open(row) }
+            for row in model.board.news { model.run(.open, on: row) }
             model.open()
             model.show(.mine)
         }
@@ -58,15 +53,6 @@ enum Pictures {
         }
         try panel("list-snoozed", snooze)
         try panel("list-snoozed-dark", dark: true, snooze)
-        try panel("swipe-chat", aside: (471, -100, false))
-        try panel("swipe-resume", aside: (496, -100, false))
-        try panel("swipe-snooze", aside: (471, 100, false))
-        try panel("swipe-snooze-acts", aside: (471, 300, true))
-        try panel("swipe-chat-acts-dark", dark: true, aside: (471, -300, true))
-        try panel("swipe-wake", aside: (482, 100, false), snooze)
-        try panel("swipe-clear-dark", dark: true, aside: (514, 100, false)) { $0.show(.mine) }
-        try panel("swipe-mine-chat", aside: (521, -100, false)) { $0.show(.mine) }
-        try panel("swipe-nothing", aside: (503, 200, true)) { $0.show(.mine) }
         try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty did not open.") }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }
@@ -107,24 +93,18 @@ enum Pictures {
         .padding(60)
     }
 
-    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL, then change: () -> Void = {}) throws {
+    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL) throws {
         let wall = dark ? Color(hex: 0x22303b) : Color(hex: 0xb7ccd9)
         let host = NSHostingView(rootView: view.frame(width: width).background(wall))
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         // The list measures itself, so give it a few rounds.
-        func settle(_ rounds: Int) {
-            for _ in 0..<rounds {
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: .now + 0.05)
-                window.setContentSize(host.fittingSize)
-            }
+        for _ in 0..<4 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: .now + 0.05)
+            window.setContentSize(host.fittingSize)
         }
-        settle(4)
-        change()
-        // As long as a row takes to move.
-        settle(8)
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: file)

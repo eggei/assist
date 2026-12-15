@@ -170,7 +170,7 @@ It needs macOS 14, Xcode 16 to build it, and `gh`, logged in.
 - Opening a comment or a mention goes right to it on GitHub and takes it off the list.
 - **Mine**, the second tab, lists your own open PRs and where each stands. New reviews, comments, failed checks and conflicts are on top.
 - Both tabs sort PRs by repository. Click a repository to fold it. The number next to a stack opens it on GitHub.
-- Swipe a row left to **chat** about the PR: it opens your terminal in your checkout of the repository, where `claude` gets the link of the PR and the number of its stack and waits for your question. Later it goes on with the same chat. Swipe right to **snooze** it for 24 hours, or on Mine to **clear** its news. A long swipe does it at once.
+- Right-click a row, or press `⌘.`, to see what you can do with it. **Chat** opens your terminal in your checkout of the repository, where `claude` gets the link of the PR and the number of its stack and waits for your question. Later it goes on with the same chat. **Snooze** puts a review away for 24 hours, and **Clear** takes in the news of a row without opening it.
 - `⌃⌥⌘P` opens the list from any app. `⌘1` and `⌘2` switch tabs, the arrow keys or `J` and `K` move, `↵` opens, `⌘↵` chats, `⌘C` copies the link, `⌘⌫` snoozes, `⌫` clears, `esc` or `⌘W` closes. `?` shows all keys.
 - It opens at login. Its settings turn that off, move the count from the notch to the menu bar, and change the shortcut, the chat command, the terminal and how long a snooze lasts. The red **Quit** button closes the app.
 

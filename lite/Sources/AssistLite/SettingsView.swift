@@ -66,7 +66,7 @@ struct SettingsPage: View {
                 GridRow { pair("Clear the news", "⌫"); pair("Show reviewed", "Space") }
                 GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
                 GridRow { pair("Fold, unfold", "←", "→"); pair("Show shortcuts", "?") }
-                GridRow { pair("Close", "esc", "⌘ W") }
+                GridRow { pair("Open the menu", "⌘ ."); pair("Close", "esc", "⌘ W") }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
         }
