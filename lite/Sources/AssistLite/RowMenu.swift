@@ -107,13 +107,15 @@ extension AppModel {
     fileprivate func menu(of row: Row) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for action in actions(on: row) {
-            if action == .copyLink { menu.addItem(.separator()) }
-            let item = menu.addItem(withTitle: row.word(for: action, nap: nap), action: #selector(Choice.pick), keyEquivalent: action.key.letter)
+        let rows = rows(for: row)
+        for action in menuActions(on: row) {
+            if action == .copyLink || action == .select || action == .unselect { menu.addItem(.separator()) }
+            let word = rows.count > 1 ? selection.word(for: action, among: rows, nap: nap) : row.word(for: action, nap: nap)
+            let item = menu.addItem(withTitle: word, action: #selector(Choice.pick), keyEquivalent: action.key.letter)
             item.keyEquivalentModifierMask = action.key.flags
             item.image = action.mark.image
-            item.isEnabled = row.allows(action)
-            let choice = Choice { [weak self] in self?.run(action, on: row) }
+            item.isEnabled = selection.allows(action, for: row, among: rows)
+            let choice = Choice { [weak self] in self?.act(action, on: row) }
             // The item does not hold its target.
             (item.target, item.representedObject) = (choice, choice)
         }
@@ -131,6 +133,10 @@ extension RowAction {
         case .clear: ("\u{8}", [])
         case .copyLink: ("c", .command)
         case .openStack: ("\r", .shift)
+        case .select: (String(Character(UnicodeScalar(UInt16(NSRightArrowFunctionKey))!)), .command)
+        case .unselect: (String(Character(UnicodeScalar(UInt16(NSLeftArrowFunctionKey))!)), .command)
+        // Esc closes the menu first, so it cannot be this entry's key.
+        case .unselectAll: ("", [])
         }
     }
 
@@ -143,6 +149,8 @@ extension RowAction {
         case .clear: .quiet
         case .copyLink: .chain
         case .openStack: .stack
+        case .select, .unselect: .check
+        case .unselectAll: .cross
         }
     }
 }

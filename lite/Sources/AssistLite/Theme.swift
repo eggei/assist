@@ -2,6 +2,9 @@ import SwiftUI
 
 struct Theme {
     var ink, muted, line, background, selected, key, keyLine, good, bad, rail, dash, on, off, bone, ring, button, note, news, goodNews, badNews, goodTint, badTint, calmTint, calm, badge, onBadge, track, thumb: Color
+    /// The check of a selected row, its tick, and how strong the light from it is at its middle and at 90 pt.
+    var pick, onPick: Color
+    var glow: (Double, Double)
 
     static let light = Theme(
         ink: Color(hex: 0x1d1d1f), muted: Color(hex: 0x5e5e66), line: Color(hex: 0xe2e2e6), background: Color(hex: 0xf7f7f8), selected: Color(hex: 0xe3e3e8),
@@ -9,16 +12,20 @@ struct Theme {
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x8e8e94), bone: Color(hex: 0xe4e4e8), ring: .black.opacity(0.12), button: .white, note: Color(hex: 0xececf0),
         news: Color(hex: 0x8f3806), goodNews: Color(hex: 0x155c2d), badNews: Color(hex: 0xa11b14),
         goodTint: Color(hex: 0xd9eedf), badTint: Color(hex: 0xf6dedb), calmTint: Color(hex: 0xd8d8de), calm: Color(hex: 0x5a5a62),
-        badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white)
+        badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white,
+        pick: Color(hex: 0x007783), onPick: .white, glow: (0.30, 0.13))
     static let dark = Theme(
         ink: Color(hex: 0xededef), muted: Color(hex: 0xa3a3ab), line: Color(hex: 0x333338), background: Color(hex: 0x1f1f22), selected: Color(hex: 0x38383f),
         key: Color(hex: 0x2c2c31), keyLine: Color(hex: 0x4a4a52), good: Color(hex: 0x5fb87a), bad: Color(hex: 0xec7c74), rail: Color(hex: 0x4a4a52), dash: Color(hex: 0x6a6a73),
         on: Color(hex: 0x2f9e54), off: Color(hex: 0x5c5c64), bone: Color(hex: 0x313136), ring: Color(hex: 0x3d3d43), button: Color(hex: 0x2c2c31), note: Color(hex: 0x2a2a2e),
         news: Color(hex: 0xffb48a), goodNews: Color(hex: 0x8fdfa5), badNews: Color(hex: 0xffaaa3),
         goodTint: Color(hex: 0x1f3a29), badTint: Color(hex: 0x472624), calmTint: Color(hex: 0x46464e), calm: Color(hex: 0xc4c4cb),
-        badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45))
+        badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45),
+        pick: Color(hex: 0x4fcbdb), onPick: Color(hex: 0x0b2427), glow: (0.34, 0.14))
 
     static let orange = Color(nsColor: Hoop.ball)
+    /// The light of a selected row.
+    static let teal = Color(hex: 0x00b4c5)
     static let red = Color(hex: 0xc4302b)
 }
 
@@ -30,16 +37,19 @@ extension EnvironmentValues {
 struct Keys: View {
     @Environment(\.theme) private var theme
     var keys: [String]
+    /// 16 pt, for a line of 12 pt text.
+    var isSmall = false
     init(_ keys: String...) { self.keys = keys }
-    init(_ keys: [String]) { self.keys = keys }
+    init(_ keys: [String], isSmall: Bool = false) { (self.keys, self.isSmall) = (keys, isSmall) }
 
     var body: some View {
-        HStack(spacing: 3) {
+        let size: CGFloat = isSmall ? 16 : 18, radius: CGFloat = isSmall ? 4 : 5
+        HStack(spacing: isSmall ? 2 : 3) {
             ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
-                Text(key).font(.system(size: 11, weight: .medium)).foregroundStyle(theme.muted).lineLimit(1).fixedSize()
-                    .padding(.horizontal, 4).frame(minWidth: 18).frame(height: 18)
-                    .background(theme.key, in: .rect(cornerRadius: 5))
-                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(theme.keyLine) }
+                Text(key).font(.system(size: isSmall ? 10.5 : 11, weight: .medium)).foregroundStyle(theme.muted).lineLimit(1).fixedSize()
+                    .padding(.horizontal, isSmall ? 3 : 4).frame(minWidth: size).frame(height: size)
+                    .background(theme.key, in: .rect(cornerRadius: radius))
+                    .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(theme.keyLine) }
             }
         }
         .accessibilityHidden(true)
@@ -50,11 +60,13 @@ struct Keys: View {
 struct PushStyle: ButtonStyle {
     @Environment(\.theme) private var theme
     var isMain = false
+    /// 24 pt, with a key at its end.
+    var isSmall = false
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+        configuration.label.font(.system(size: 12, weight: isSmall ? .medium : .semibold)).lineLimit(1).fixedSize()
             .foregroundStyle(isMain ? theme.background : theme.ink)
-            .padding(.horizontal, 11).frame(height: isMain ? 32 : 28)
+            .padding(.leading, isSmall ? 9 : 11).padding(.trailing, isSmall ? 6 : 11).frame(height: isMain ? 32 : isSmall ? 24 : 28)
             .background(isMain ? theme.ink : theme.button, in: .rect(cornerRadius: 7))
             .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(isMain ? theme.ink : theme.keyLine) }
             .opacity(configuration.isPressed ? 0.7 : 1)

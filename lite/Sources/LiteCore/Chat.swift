@@ -54,12 +54,12 @@ public func chatPrompt(_ url: URL, stack: Int?) -> String {
     return about.compactMap { $0 }.joined(separator: "\n\n")
 }
 
-/// The script a terminal runs, in `folder`. `note` holds its process and terminal while the window is open.
-public func chatScript(_ lines: [String], in folder: String, shell: String, note: String) -> String {
+/// The script a terminal runs, in `folder`. `note` holds its process and terminal while the window is open. `title` names the window, if the chat lets it.
+public func chatScript(_ lines: [String], in folder: String, shell: String, note: String, title: String? = nil) -> String {
     """
     #!/bin/sh
     # Written by assist lite for one chat, and again for the next one.
-    printf '%s %s\\n' "$$" "$(tty)" > \(shellQuoted(note))
+    printf '%s %s\\n' "$$" "$(tty)" > \(shellQuoted(note))\(title.map { "\nprintf '\\033]0;%s\\007' \(shellQuoted($0))" } ?? "")
     trap 'rm -f \(shellQuoted(note).replacingOccurrences(of: "'", with: "'\\''"))' EXIT
     trap : INT
     cd \(shellQuoted(folder)) && { \(lines.map { "\(shellQuoted(shell)) -lic \(shellQuoted($0))" }.joined(separator: " || ")); } || {

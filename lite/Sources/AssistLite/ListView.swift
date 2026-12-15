@@ -93,7 +93,8 @@ private struct ListPage: View {
         let tab = model.tab, contentHeight = contentHeights[tab] ?? contentHeights.values.first ?? 0
         let height = min(contentHeight, maxHeight - 87 - keysHeight - bannerHeight)
         header
-        SwiftUI.Group {
+        VStack(spacing: 0) {
+            if !model.selection.isEmpty { SelectionBar(model: model) }
             if let text = model.chatTrouble {
                 banner(text) { Button("Settings") { model.page = .settings }.buttonStyle(PushStyle()) }
             } else if let text = bannerText {
@@ -194,12 +195,15 @@ private struct ListPage: View {
             } else {
                 let repositories = model.board.repositories(model.tab)
                 ForEach(repositories) { repository in
-                    RepositoryHeading(model: model, repository: repository).padding(.top, repository.id == repositories.first?.id ? 0 : 4)
-                        .id(Stop.repository(repository.id))
-                    if !model.isFolded(repository.id) {
-                        ForEach(repository.news) { RowView(model: model, row: $0, isGrouped: false).id(Stop.row($0.id)) }
-                        ForEach(repository.groups) { GroupView(model: model, group: $0) }
+                    VStack(spacing: 0) {
+                        RepositoryHeading(model: model, repository: repository).padding(.top, repository.id == repositories.first?.id ? 0 : 4)
+                            .id(Stop.repository(repository.id))
+                        if !model.isFolded(repository.id) {
+                            ForEach(repository.news) { RowView(model: model, row: $0, isGrouped: false).id(Stop.row($0.id)) }
+                            ForEach(repository.groups) { GroupView(model: model, group: $0) }
+                        }
                     }
+                    .opacity(fade(repository.id))
                 }
                 if repositories.isEmpty {
                     empty(model.tab == .mine ? "Your open PRs show up here, with new reviews and comments on top." : "New review requests, comments and mentions show up here.")
@@ -231,9 +235,12 @@ private struct ListPage: View {
         }
         .buttonStyle(QuietStyle(radius: 8)).accessibilityValue(model.showsReviewed ? "Open" : "Closed")
         if model.showsReviewed {
-            ForEach(model.board.reviewed) { ReviewedRow(model: model, row: $0).id(Stop.row($0.id)) }
+            ForEach(model.board.reviewed) { ReviewedRow(model: model, row: $0).id(Stop.row($0.id)).opacity(fade($0.id.repo)) }
         }
     }
+
+    /// While you select in one repository, the others step back.
+    private func fade(_ repository: String) -> Double { model.selection.repository.map { $0 == repository } == false ? 0.5 : 1 }
 
     private var footer: some View {
         VStack(spacing: 0) {
@@ -243,8 +250,14 @@ private struct ListPage: View {
                     .buttonStyle(QuietStyle()).padding(.leading, -6)
                     .accessibilityLabel(model.showsKeys ? "Hide shortcuts" : "Show shortcuts")
                 Spacer(minLength: 0)
-                if model.hasCopied {
-                    HStack(spacing: 5) { Icon(kind: .check, size: 13, weight: 2.4); Text("Link copied") }.accessibilityHidden(true)
+                if let note = model.footnote {
+                    HStack(spacing: 5) {
+                        if note.isDone { Icon(kind: .check, size: 13, weight: 2.4) }
+                        Text(note.text).lineLimit(1)
+                    }
+                    .accessibilityHidden(true)
+                } else if model.showsKeys, !model.selection.isEmpty {
+                    hint(Hint(["esc"], "unselect all")).accessibilityHidden(true)
                 } else if model.showsKeys, !model.isPinned {
                     hint(Hint(["esc"], "close")).accessibilityHidden(true)
                 }
@@ -278,19 +291,24 @@ private struct ListPage: View {
             + (model.isPinned ? [] : [Hint(["⌘ W"], "close")])
         guard !model.stops.isEmpty else { return general + [Hint(model.shortcut.keys, "open anywhere")] }
         let row = model.selectedRow, isMine = model.tab == .mine
-        let actions = row.map(model.actions) ?? []
-        let heading: String? = if case .repository(let name) = model.selected { name } else { nil }
+        let actions = row.map(model.menuActions) ?? []
+        let heading = model.selectedHeading
+        // ⌘ ↵ and ⌘ C take what is selected, wherever the cursor is.
+        let isMany = model.selection.count > 1
         return [
             Hint(["↵"], heading.map { model.isFolded($0) ? "unfold" : "fold" } ?? "open"),
-            Hint(["⌘ ↵"], actions.contains(.resume) ? "resume chat" : "chat", works: row != nil),
-            Hint(["⇧ ↵"], "open stack", works: row?.stack?.number != nil),
-            Hint(["⌘ C"], "copy link", works: row != nil),
+            Hint(["⌘ ↵"], isMany ? "one chat" : actions.contains(.resume) ? "resume chat" : "chat", works: row != nil || !model.selection.isEmpty),
+            Hint(["⇧ ↵"], "open stack", works: actions.contains { if case .openStack = $0 { true } else { false } }),
+            Hint(["⌘ C"], isMany ? "copy links" : "copy link", works: row != nil || !model.selection.isEmpty),
             Hint(["⌘ ⌫"], actions.contains(.wake) ? "wake now" : "snooze \(model.nap.short)", works: row != nil && !isMine),
-            Hint(["⌫"], "clear", works: row?.isClearable == true),
+            Hint(["⌫"], "clear", works: row.map { model.selection.allows(.clear, for: $0, among: model.rows(for: $0)) } == true),
             Hint(["⌘ ."], "menu", works: row != nil),
             Hint(["↑", "↓", "J", "K"], "move"),
-            Hint(["←", "→"], "fold, unfold", works: model.selectedRepository != nil),
+            Hint(["←", "→"], "fold, unfold", works: heading != nil),
             Hint(["Space"], "reviewed", works: !isMine && !model.board.reviewed.isEmpty),
+            Hint(["⇧ ↑", "⇧ ↓"], "select", works: row != nil),
+            // As in the bar over a selection: "select, unselect" is too long for a third of the list.
+            Hint(["⌘ →", "⌘ ←"], "add, remove", works: row != nil),
         ] + general
     }
 
@@ -310,6 +328,41 @@ private struct ListPage: View {
 
     private func hint(_ hint: Hint) -> some View {
         HStack(spacing: 6) { Keys(hint.keys); Text(hint.word).fixedSize() }
+    }
+}
+
+/// Over the list while rows are selected: how many, where, and what you can do with them.
+private struct SelectionBar: View {
+    var model: AppModel
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let count = model.selection.count
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                SelectedMark()
+                Text("\(Text("\(count) selected").fontWeight(.semibold)) in \(Text(verbatim: model.selection.repository ?? ""))").foregroundStyle(theme.ink)
+                Spacer(minLength: 8)
+                Button { model.unselectAll() } label: { HStack(spacing: 6) { Text("Unselect all"); Keys(["esc"], isSmall: true) } }
+                    .buttonStyle(PushStyle(isSmall: true))
+            }
+            .frame(height: 24)
+            HStack(spacing: 14) {
+                hint(["⇧↑↓"], "select")
+                hint(["⌘→", "⌘←"], "add, remove")
+                hint(["⌘C"], "copy links")
+                hint(["⌘↵"], "one chat")
+            }
+            .frame(height: 16).accessibilityHidden(true)
+        }
+        .lineLimit(1).font(.system(size: 12)).foregroundStyle(theme.muted)
+        .padding(.init(top: 8, leading: 16, bottom: 10, trailing: 10)).frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.note).overlay(alignment: .bottom) { theme.line.frame(height: 1) }
+        .accessibilityElement(children: .contain).accessibilityLabel("\(count) selected in \(model.selection.repository ?? "")")
+    }
+
+    private func hint(_ keys: [String], _ word: String) -> some View {
+        HStack(spacing: 4) { Keys(keys, isSmall: true); Text(word).fixedSize() }
     }
 }
 

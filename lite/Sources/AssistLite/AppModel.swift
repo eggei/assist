@@ -44,8 +44,10 @@ final class AppModel {
     var showsReviewed = false
     /// The footer lists every key.
     private(set) var showsKeys = false
-    /// The link of a PR went to the clipboard a moment ago.
-    private(set) var hasCopied = false
+    /// The PRs selected to act on together. `selected` is the cursor.
+    private(set) var selection = Selection()
+    /// For a moment in the footer: "Link copied", or why a row could not be selected.
+    private(set) var footnote: Footnote?
     /// Set when the arrow keys move the selection, so the list can scroll to it.
     private(set) var reveal: Stop?
     private(set) var recording = Recording.off
@@ -77,7 +79,7 @@ final class AppModel {
     @ObservationIgnored private var checker: Checker
     @ObservationIgnored private var next: Task<Void, Never>?
     @ObservationIgnored private var glowEnd: Task<Void, Never>?
-    @ObservationIgnored private var copiedEnd: Task<Void, Never>?
+    @ObservationIgnored private var footnoteEnd: Task<Void, Never>?
     @ObservationIgnored private var isTryingGlow = false
     @ObservationIgnored private var isAsleep = false
     /// Few of GitHub's requests were left at the last check.
@@ -237,6 +239,7 @@ final class AppModel {
         let after = stops
         // The selected row moved away: take the one that slid into its place.
         if selected.map(after.contains) != true { selected = after.follower(of: selected, in: before) }
+        keepSelection()
         if !saved.memory.announce(board).isEmpty { glow() }
         if !isTryingGlow, board.news.isEmpty, !board.waiting.contains(where: \.isNew) { isGlowing = false }
         if old.waiting.map(\.signature) != board.waiting.map(\.signature) || old.news.map(\.signature) != board.news.map(\.signature) || old.reviewed.map(\.id) != board.reviewed.map(\.id) { write() }
@@ -282,7 +285,8 @@ final class AppModel {
         page = .list
         showsReviewed = false
         showsKeys = false
-        hasCopied = false
+        footnote = nil
+        selection.clear()
         selected = stops.start
         other = nil
         isOpen = true
@@ -297,6 +301,7 @@ final class AppModel {
         guard !isPinned else { return }
         isOpen = false
         corner = nil
+        selection.clear()
     }
 
     /// A pinned list only comes to the front.
@@ -348,6 +353,30 @@ final class AppModel {
 
     func actions(on row: Row) -> [RowAction] { row.actions(on: tab, canResume: canResume(row.id)) }
 
+    /// The selected rows, in the order of the list.
+    var selectedRows: [Row] { walk.filter { selection.contains($0.id) } }
+
+    /// What the menu of a row offers: for all selected rows when it is one of several.
+    func menuActions(on row: Row) -> [RowAction] { selection.actions(for: row, among: selectedRows + [row], on: tab, canResume: canResume(row.id)) }
+
+    /// The rows a key or the menu of `row` acts on.
+    func rows(for row: Row, always: Bool = false) -> [Row] {
+        let keys = selection.rows(for: row.id, always: always)
+        return keys == [row.id] ? [row] : selectedRows.filter { keys.contains($0.id) }
+    }
+
+    /// A key or a menu: on all selected rows when `row` is one of several, otherwise on it alone.
+    func act(_ action: RowAction, on row: Row, always: Bool = false) {
+        switch action {
+        case .select: return select(row.id, true)
+        case .unselect: return select(row.id, false)
+        case .unselectAll: return selection.clear()
+        default: break
+        }
+        let rows = rows(for: row, always: always)
+        if rows.count > 1 { run(action, on: rows) } else { run(action, on: rows.first ?? row) }
+    }
+
     /// A menu can hold a row that has left the list meanwhile. The action is still about that PR.
     func run(_ action: RowAction, on row: Row) {
         let rows = walk, at = rows.firstIndex { $0.id == row.id }
@@ -355,7 +384,7 @@ final class AppModel {
         switch action {
         case .open: return open(row)
         case .chat, .resume: return chat(about: row)
-        case .copyLink: return copyLink(of: row)
+        case .copyLink: return copyLinks(of: [row])
         case .openStack(let number): return openStack(number, of: row.id)
         case .snooze: saved.memory.snooze(row.id, for: nap, now: .now)
         case .wake:
@@ -363,6 +392,7 @@ final class AppModel {
             // It is back because you said so, so nothing glows for it.
             _ = saved.memory.announce(Board(saved.snapshot, memory: saved.memory, me: login ?? ""))
         case .clear: saved.memory.open(row, in: saved.snapshot)
+        case .select, .unselect, .unselectAll: return act(action, on: row)
         }
         show()
         // A review request only loses its dot. Anything else has moved, so go on with the next row.
@@ -370,6 +400,84 @@ final class AppModel {
         reveal = selected
         write()
     }
+
+    /// The same on several rows of one repository. Afterwards nothing is selected, unless the links were only copied.
+    private func run(_ action: RowAction, on rows: [Row]) {
+        switch action {
+        case .copyLink: return copyLinks(of: rows)
+        case .openStack(let number): return openStack(number, of: rows[0].id)
+        case .chat, .resume: chat(about: rows)
+        case .open:
+            for row in rows {
+                visit(row.url)
+                saved.memory.open(row, in: saved.snapshot)
+            }
+            close()
+        case .snooze: for row in rows where row.snooze == nil { saved.memory.snooze(row.id, for: nap, now: .now) }
+        case .wake:
+            for row in rows { saved.memory.unsnooze(row.id) }
+            _ = saved.memory.announce(Board(saved.snapshot, memory: saved.memory, me: login ?? ""))
+        case .clear: for row in rows where row.isClearable { saved.memory.open(row, in: saved.snapshot) }
+        case .select, .unselect, .unselectAll: return
+        }
+        selection.clear()
+        show()
+        reveal = selected
+        write()
+    }
+
+    // MARK: Selecting several rows
+
+    /// ⌘→ and ⌘←, or Select and Unselect in the menu.
+    func select(_ key: Key, _ on: Bool) {
+        if !on { return selection.remove(key) }
+        if !selection.add(key) { refuseSelection() }
+    }
+
+    /// A click opens the row. With ⌘ it selects the row or unselects it, with ⇧ it selects the rows up to it.
+    func click(_ row: Row) {
+        switch NSApp.currentEvent?.modifierFlags.intersection(Shortcut.modifiers) ?? [] {
+        case .command: toggleSelection(row.id)
+        case .shift: extendSelection(to: row.id)
+        default: run(.open, on: row)
+        }
+    }
+
+    /// ⌘-click.
+    func toggleSelection(_ key: Key) {
+        selected = .row(key)
+        if !selection.toggle(key) { refuseSelection() }
+    }
+
+    /// ⇧↑ ⇧↓, from the cursor to the next row of its repository.
+    private func extendSelection(_ step: Int) {
+        guard let key = selected?.row, let block = block(of: key) else { return }
+        guard let to = selection.extend(from: key, by: step, in: block) else { return refuseSelection() }
+        selected = .row(to)
+        reveal = selected
+    }
+
+    /// ⇧-click, from the cursor or from where the range started.
+    func extendSelection(to key: Key) {
+        guard let block = block(of: key) else { return }
+        if !selection.extend(from: selected?.row, to: key, in: block) { return refuseSelection() }
+        selected = .row(key)
+    }
+
+    func unselectAll() { selection.clear() }
+
+    private func refuseSelection() {
+        NSSound.beep()
+        say("You select in one repository at a time.")
+    }
+
+    /// The rows next to `key` in its repository, that ⇧↑ ⇧↓ go through.
+    private func block(of key: Key) -> [Key]? {
+        let reviewed = tab == .reviews && showsReviewed ? board.reviewed : []
+        return selectionBlocks(board.repositories(tab), folded: folded[tab] ?? [], reviewed: reviewed).first { $0.contains(key) }
+    }
+
+    private func keepSelection() { selection.keep(Set(walk.map(\.id))) }
 
     private func canResume(_ key: Key) -> Bool {
         openChats.contains(key) || ChatCommand(chatCommand).resumes && known(key) != nil
@@ -398,12 +506,33 @@ final class AppModel {
             guard let folder else { return comeBack(to: key, on: tab) }
             let chat = Chat(startedAt: .now, session: command.resumes ? old?.session ?? UUID() : nil, folder: folder)
             do {
-                try await Terminal.start(key, command.lines(prompt, chat: chat, isAgain: old != nil), folder: folder, in: terminal, own: ownTerminal)
+                try await Terminal.start([key], command.lines(prompt, chat: chat, isAgain: old != nil), folder: folder, in: terminal, own: ownTerminal)
                 saved.memory.chats[key] = chat
                 findOpenChats()
                 write()
             } catch {
                 comeBack(to: key, on: tab)
+                chatTrouble = (error as? Terminal.Failure)?.text ?? "The chat did not open."
+            }
+        }
+    }
+
+    /// One new chat with the links of several PRs, in the checkout of their repository. It is never resumed, so it is not kept.
+    private func chat(about rows: [Row]) {
+        let repo = rows[0].id.repo, keys = rows.map(\.id), tab = tab, command = ChatCommand(chatCommand)
+        let lines = command.lines(chatPrompt(rows.map(\.subject.url)), chat: nil, isAgain: false)
+        close()
+        Task {
+            var folder = await Checkout.find(repo, chosen: saved.memory.folders[repo])
+            if folder == nil {
+                folder = await Checkout.ask(repo)
+                saved.memory.folders[repo] = folder
+            }
+            guard let folder else { return comeBack(to: keys[0], on: tab) }
+            do {
+                try await Terminal.start(keys, lines, title: chatTitle(count: keys.count, repo: repo), folder: folder, in: terminal, own: ownTerminal)
+            } catch {
+                comeBack(to: keys[0], on: tab)
                 chatTrouble = (error as? Terminal.Failure)?.text ?? "The chat did not open."
             }
         }
@@ -440,6 +569,7 @@ final class AppModel {
     func show(_ new: Tab) {
         page = .list
         guard new != tab else { return }
+        selection.clear()
         (tab, selected, other) = (new, other, selected)
         if selected.map(stops.contains) != true { selected = stops.start }
         reveal = selected
@@ -452,6 +582,7 @@ final class AppModel {
         // Whatever was selected in it is hidden now.
         if folds { selected = .repository(repository) }
         if folds { folded[tab, default: []].insert(repository) } else { folded[tab]?.remove(repository) }
+        keepSelection()
         reveal = selected
         write()
     }
@@ -471,16 +602,21 @@ final class AppModel {
 
     func toggleKeys() { showsKeys.toggle() }
 
-    /// Puts the link of a PR on the clipboard, and says so for a moment.
-    private func copyLink(of row: Row) {
+    /// Puts the links of PRs on the clipboard, one per line, and says so for a moment.
+    private func copyLinks(of rows: [Row]) {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(row.subject.url.absoluteString, forType: .string)
-        AccessibilityNotification.Announcement("Link copied").post()
-        hasCopied = true
-        copiedEnd?.cancel()
-        copiedEnd = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { self?.hasCopied = false }
+        NSPasteboard.general.setString(rows.map(\.subject.url.absoluteString).joined(separator: "\n"), forType: .string)
+        say(rows.count == 1 ? "Link copied" : "\(rows.count) links copied", isDone: true)
+    }
+
+    /// In the footer for a moment, and for VoiceOver.
+    private func say(_ text: String, isDone: Bool = false) {
+        AccessibilityNotification.Announcement(text).post()
+        footnote = Footnote(text: text, isDone: isDone)
+        footnoteEnd?.cancel()
+        footnoteEnd = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(isDone ? 2 : 4))
+            if !Task.isCancelled { self?.footnote = nil }
         }
     }
 
@@ -493,6 +629,7 @@ final class AppModel {
             selected = stops.last
             reveal = selected
         }
+        keepSelection()
     }
 
     private func move(_ step: Int) {
@@ -503,14 +640,8 @@ final class AppModel {
         reveal = selected
     }
 
-    /// The one whose heading or row is selected. Reviewed is not sorted by repository.
-    var selectedRepository: String? {
-        switch selected {
-        case .repository(let name): name
-        case .row(let key): board.reviewed.contains { $0.id == key } ? nil : key.repo
-        case nil: nil
-        }
-    }
+    /// The repository whose heading is the cursor. ← and → fold it; on a row they do nothing.
+    var selectedHeading: String? { if case .repository(let name) = selected { name } else { nil } }
 
     /// True when the list used the key.
     func press(_ event: NSEvent) -> Bool {
@@ -521,10 +652,13 @@ final class AppModel {
         if flags == .command {
             switch event.keyCode {
             case 36 where page == .list, 76 where page == .list:
-                if let row { run(.chat, on: row) }
+                if let row = row ?? selectedRows.first { act(.chat, on: row, always: true) }
                 return true
             case 51 where page == .list:
-                if tab == .reviews, let row { run(row.snooze == nil ? .snooze : .wake, on: row) }
+                if tab == .reviews, let row { act(menuActions(on: row).contains(.wake) ? .wake : .snooze, on: row) }
+                return true
+            case 123 where page == .list, 124 where page == .list:
+                if let row { select(row.id, event.keyCode == 124) }
                 return true
             default: break
             }
@@ -539,7 +673,7 @@ final class AppModel {
             case ",": page = page == .list ? .settings : .list
             case "r" where page == .list: refresh()
             // While signed out, the commands on the page can be copied.
-            case "c" where page == .list && !isSignedOut: if let row { run(.copyLink, on: row) }
+            case "c" where page == .list && !isSignedOut: if let row = row ?? selectedRows.first { act(.copyLink, on: row, always: true) }
             case "1" where !isSignedOut && !isFirstCheck: show(.reviews)
             case "2" where !isSignedOut && !isFirstCheck: show(.mine)
             case "p": togglePin()
@@ -551,7 +685,12 @@ final class AppModel {
         }
         guard flags.isEmpty || flags == .shift else { return false }
         if event.keyCode == 53 {
-            if page == .settings { page = .list } else { close() }
+            // A menu that is open takes esc itself.
+            switch selection.escape(inSettings: page == .settings) {
+            case .unselect: unselectAll()
+            case .back: page = .list
+            case .close: close()
+            }
             return true
         }
         if event.keyCode == 48 {
@@ -565,7 +704,12 @@ final class AppModel {
             return true
         }
         if flags == .shift, event.keyCode == 36 || event.keyCode == 76, !isTabbing {
-            if let row, let number = row.stack?.number { run(.openStack(number), on: row) }
+            if let row, let stack = menuActions(on: row).lazy.compactMap({ if case .openStack(let number) = $0 { number } else { nil } }).first { run(.openStack(stack), on: row) }
+            return true
+        }
+        if flags == .shift, event.keyCode == 125 || event.keyCode == 126 {
+            isTabbing = false
+            extendSelection(event.keyCode == 125 ? 1 : -1)
             return true
         }
         guard flags.isEmpty else { return false }
@@ -574,10 +718,10 @@ final class AppModel {
         case (126, _), (_, "k"): isTabbing = false; move(-1)
         case (123, _), (124, _):
             isTabbing = false
-            if let repository = selectedRepository { fold(repository, event.keyCode == 123) }
+            if let repository = selectedHeading { fold(repository, event.keyCode == 123) }
         case (36, _) where !isTabbing, (76, _) where !isTabbing:
-            if let row { run(.open, on: row) } else if case .repository(let name) = selected { toggle(name) }
-        case (51, _) where !isTabbing: if let row, row.isClearable { run(.clear, on: row) }
+            if let row { act(.open, on: row) } else if case .repository(let name) = selected { toggle(name) }
+        case (51, _) where !isTabbing: if let row, selection.allows(.clear, for: row, among: rows(for: row)) { act(.clear, on: row) }
         case (49, _) where !isTabbing: if tab == .reviews, !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
         default: return false
         }
@@ -636,8 +780,11 @@ final class AppModel {
 
     // MARK: For the pictures of every state
 
+    /// Selects rows as ⌘→ would.
+    func pretend(selecting keys: [Key]) { for key in keys { select(key, true) } }
+
     func pretend(trouble: Trouble? = nil, isChecking: Bool = false, recording: Recording = .off, opensAtLogin: Bool = true, checkedAt: Date? = .now, chatTrouble: String? = nil, hasCopied: Bool = false) {
-        self.hasCopied = hasCopied
+        footnote = hasCopied ? Footnote(text: "Link copied", isDone: true) : nil
         self.chatTrouble = chatTrouble
         self.trouble = trouble
         self.isChecking = isChecking
@@ -645,4 +792,10 @@ final class AppModel {
         self.opensAtLogin = opensAtLogin
         self.checkedAt = checkedAt
     }
+}
+
+/// A line in the footer for a moment. Done ones have a check.
+struct Footnote: Equatable {
+    var text: String
+    var isDone: Bool
 }
