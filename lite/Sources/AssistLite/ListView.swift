@@ -163,7 +163,7 @@ private struct ListPage: View {
     }
 
     private var bannerText: String? {
-        let old = model.checkedAt.map { " This list is from \(age(of: $0, now: .now))." } ?? " It tries again every 30 seconds."
+        let old = model.checkedAt.map { " This list is from \(age(of: $0, now: .now))." } ?? " It tries again every \(model.interval.name)."
         return switch model.trouble {
         case .offline: "Can’t reach GitHub.\(old)"
         case .failed(let why): "\(why)\(old)"

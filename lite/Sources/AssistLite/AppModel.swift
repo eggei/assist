@@ -60,6 +60,13 @@ final class AppModel {
     private(set) var terminal: TerminalChoice { didSet { defaults.set(terminal.saved, forKey: "terminal") } }
     var ownTerminal: String { didSet { defaults.set(ownTerminal, forKey: "ownTerminal") } }
     var nap: Nap { didSet { defaults.set(nap.rawValue, forKey: "nap") } }
+    var interval: Interval {
+        didSet {
+            defaults.set(interval.rawValue, forKey: "interval")
+            // At once, not after the old wait: from the last check, or now if that is past.
+            if trouble == nil, !isChecking, !isAsleep, let checkedAt { wait(until: checkedAt.addingTimeInterval(interval.delay(isLow: isLow))) }
+        }
+    }
     /// Why the last chat did not open.
     private(set) var chatTrouble: String?
     /// The chats whose window is still open.
@@ -73,6 +80,8 @@ final class AppModel {
     @ObservationIgnored private var copiedEnd: Task<Void, Never>?
     @ObservationIgnored private var isTryingGlow = false
     @ObservationIgnored private var isAsleep = false
+    /// Few of GitHub's requests were left at the last check.
+    @ObservationIgnored private var isLow = false
     @ObservationIgnored private var wroteAt = Date.distantPast
     /// After Tab, Space and Enter belong to the focused button.
     @ObservationIgnored private var isTabbing = false
@@ -98,6 +107,7 @@ final class AppModel {
         terminal = TerminalChoice(defaults.string(forKey: "terminal"))
         ownTerminal = defaults.string(forKey: "ownTerminal") ?? ""
         nap = Nap(rawValue: defaults.integer(forKey: "nap")) ?? .day
+        interval = Interval(rawValue: defaults.integer(forKey: "interval")) ?? .standard
         checker = Checker(login: saved.login, snapshot: saved.snapshot)
         login = saved.login
         checkedAt = saved.checkedAt
@@ -167,17 +177,17 @@ final class AppModel {
         next?.cancel()
         isChecking = true
         Task {
-            var delay = Pace.normal
+            var delay = interval.delay(isLow: isLow)
             do {
                 let result = try await checker.check(floor: saved.memory.floor(now: .now))
                 take(result)
-                if result.isLow { delay = Pace.slow }
+                isLow = result.isLow
+                delay = interval.delay(isLow: isLow)
             } catch let found as Trouble {
                 // One failed check is no news. Try again soon before saying so.
-                let isRecent = checkedAt.map { Date.now.timeIntervalSince($0) < 75 } ?? false
                 switch found {
                 case .offline, .failed:
-                    if isRecent { delay = 10 } else { trouble = found }
+                    if interval.isRecent(checkedAt, now: .now) { delay = 10 } else { trouble = found }
                 case .limited(let until):
                     trouble = found
                     delay = max(5, until.timeIntervalSinceNow)
@@ -216,7 +226,7 @@ final class AppModel {
         checkedAt = .now
         trouble = nil
         show()
-        // The list hardly changes, so do not write it every 30 seconds.
+        // The list hardly changes, so do not write it at every check.
         if Date.now.timeIntervalSince(wroteAt) > 600 { write() }
     }
 

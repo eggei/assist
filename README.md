@@ -175,7 +175,7 @@ It needs macOS 14, Xcode 16 to build it, and `gh`, logged in.
 - `⌃⌥⌘P` opens the list from any app, or goes to a pinned one. `⌘1` and `⌘2` switch tabs, the arrow keys or `J` and `K` move, `↵` opens, `⌘↵` chats, `⌘C` copies the link, `⌘⌫` snoozes, `⌫` clears, `esc` or `⌘W` closes. `?` shows all keys.
 - It opens at login. Its settings turn that off, move the count from the notch to the menu bar, and change the shortcut, the chat command, the terminal and how long a snooze lasts. The red **Quit** button closes the app.
 
-It asks GitHub every 30 seconds through REST, so it doesn't use the GraphQL points `gh pr` and assist need. The last list is kept in `~/Library/Application Support/assist lite`. [docs/assist-lite.md](docs/assist-lite.md) has every rule.
+It asks GitHub every 30 seconds, or up to every 5 minutes as set in Settings, through REST, so it doesn't use the GraphQL points `gh pr` and assist need. The last list is kept in `~/Library/Application Support/assist lite`. [docs/assist-lite.md](docs/assist-lite.md) has every rule.
 
 ## Development
 

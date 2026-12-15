@@ -79,6 +79,13 @@ struct SettingsPage: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 9)
             HStack(spacing: 16) {
+                name("Check GitHub every", "Slower while GitHub’s limit runs low.").frame(maxWidth: .infinity, alignment: .leading)
+                choice("Check GitHub every", model.interval.name) {
+                    Picker("Check GitHub every", selection: $model.interval) { ForEach(Interval.allCases, id: \.self) { Text($0.name) } }.pickerStyle(.inline).labelsHidden()
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 9)
+            HStack(spacing: 16) {
                 name("GitHub", account).frame(maxWidth: .infinity, alignment: .leading)
                 if model.isSignedOut { Button("Sign in") { model.page = .list }.buttonStyle(PushStyle()) }
             }
@@ -155,7 +162,7 @@ struct SettingsPage: View {
     private var account: String {
         if model.trouble == .noCLI { return "GitHub CLI is missing, so the list has stopped." }
         if model.isSignedOut { return "GitHub CLI is signed out, so the list has stopped." }
-        return "\(model.login ?? "Signing in"), through GitHub CLI. Checks every 30 seconds."
+        return "\(model.login ?? "Signing in"), through GitHub CLI. Checks every \(model.interval.name)."
     }
 
     @ViewBuilder private var shortcut: some View {
