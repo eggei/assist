@@ -217,7 +217,7 @@ private struct ListPage: View {
     /// Every key of the list, with what it does to the selected row. They keep their places, so the eye finds them again.
     private var keys: [Hint] {
         let isReady = !model.isSignedOut && !model.isFirstCheck
-        let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings")]
+        let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings"), Hint(["⌘ W"], "close")]
         guard !model.stops.isEmpty else { return general + [Hint(model.shortcut.keys, "open anywhere")] }
         let row = model.selectedRow, isMine = model.tab == .mine
         let chat = row.flatMap { model.action(.right, on: $0) } ?? .chat
