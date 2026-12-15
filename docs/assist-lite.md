@@ -25,7 +25,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 
 ### Pin and move the list
 
-- The pin in the header, or `⌘P`, keeps the list open whatever you do: a click elsewhere, another app, opening a PR, `esc`, or the shortcut. The shortcut, the notch and the icon in the menu bar then only bring it to the front and give it the keys.
+- The pin in the header, or `⌘P`, keeps the list open whatever you do: a click elsewhere, another app, opening a PR, `esc`, `⌘W`, or the shortcut. The shortcut, the notch and the icon in the menu bar then only bring it to the front and give it the keys. The lists of keys leave out `esc` and `⌘W` while it is pinned.
 - The pin is an outline while it is off, and filled on a gray square while it is on. A pinned list also has an x at the top right: one click unpins and closes it. Nothing else closes a pinned list, except quitting the app.
 - A click on the pin again unpins it and leaves it where it is. After that it closes as always.
 - Pinned or not, you can move the list by its header or by any empty part. A row, a button or the list you scroll does what it always does. The header moves it from its buttons too, because little else may be left on the screen.
@@ -126,7 +126,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ## Row actions
 
-Right-click a row, with two fingers or with Control, to see what you can do with it. From top to bottom:
+Right-click a row, with two fingers or with Control, or press `⌘.` on the selected row, to see what you can do with it. From top to bottom:
 
 | Entry | Key | When |
 |---|---|---|
@@ -140,7 +140,8 @@ Right-click a row, with two fingers or with Control, to see what you can do with
 - The right-click selects the row. The menu is for that row, even if the list changes behind it.
 - The list stays open behind the menu. A click elsewhere or `esc` closes the menu alone.
 - A repository has no menu.
-- The keys work without the menu. While it is open, `↑` `↓` and `↵` choose an entry, and macOS keeps `⌫` and `⌘⌫` to itself.
+- `⌘.` opens the menu below the selected row, after scrolling to it. On a repository it does nothing.
+- The keys work without the menu. While it is open, `↑` `↓` or `J` `K` and `↵` choose an entry, `esc` closes the menu alone, and macOS keeps `⌫` and `⌘⌫` to itself. `J` and `K` move as in the list: they never jump to an entry by its first letter, and the list behind does not move.
 - VoiceOver offers the same entries as actions of the row.
 - It is the menu of macOS, so it looks and behaves like the ones in other apps.
 - It replaced swiping, decided on 2026-12-14. Chat, Snooze and Clear were buttons behind a row that you swiped aside. A row had room for one on each side, and nothing showed that they were there. The menu lists everything, with its key. A row no longer moves, and scrolling is all macOS.
@@ -158,7 +159,7 @@ Right-click a row, with two fingers or with Control, to see what you can do with
 
 ### Snooze
 
-- The PR moves to the top of Reviewed for 24 hours, with "Snoozed, 23h left". Settings offers 4, 8, 24 and 48 hours, 3 days and a week; the choice counts for the next snooze.
+- The PR moves to the top of Reviewed for 24 hours, with "Snoozed, 23h left". Settings offers 4, 8 and 24 hours, 2 and 3 days, and a week; the choice counts for the next snooze.
 - A snoozed PR does not count, glow or show a dot, whatever happens on it.
 - When the time is over it goes back to where it was, with a dot, and glows, unless you reviewed it meanwhile. "Wake now" puts it back at once, as it was and without a glow.
 - It covers one PR, not its stack. When that PR is merged or closed, it leaves the list. Opening the PR does not end it.
@@ -197,6 +198,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `⇧↵` | Open the stack of the PR on GitHub, close the list unless it is pinned |
 | List | `⌘C` | Copy the link of the PR |
 | Reviews | `⌘⌫` | Snooze the PR, or wake it |
+| List | `⌘.` | Open the menu of the row |
 | List | `⌫` | Clear the news of the row |
 | List | `←` `→` | Fold the repository, or open it again |
 | List, on a repository | `↵` | The same |
@@ -207,6 +209,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List, Settings | `⌘,` | Switch between list and Settings |
 | List, Settings | `⌘P` | Pin the list, or unpin it |
 | List, Settings | `esc` | Close the list unless it is pinned; in Settings, back to the list |
+| List, Settings | `⌘W` | Close the list unless it is pinned |
 
 - Only `⌃⌥⌘P` is global. The others work only while the list has the keys.
 - Register it with `RegisterEventHotKey`: no Accessibility permission needed.
@@ -221,7 +224,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 
 ## Settings
 
-Show the count at the notch; glow when something new arrives; a button that shows the glow for 7 seconds, to see it without waiting for news; the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; GitHub account. On a small screen it scrolls.
+On a Mac with a notch: show the count at the notch, glow when something new arrives, and a button that shows the glow for 7 seconds, to see it without waiting for news. A Mac without a notch leaves these out, and they stay as they were for a screen with one. Then the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; GitHub account. On a small screen it scrolls.
 
 ## Refresh: every 30 seconds
 

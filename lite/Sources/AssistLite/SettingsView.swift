@@ -39,33 +39,20 @@ struct SettingsPage: View {
 
     @ViewBuilder private var groups: some View {
         @Bindable var model = model
-        group("Indicator") {
-            Toggle(isOn: $model.atNotch) {
-                name("Show the count at the notch", model.hasNotch ? "When off, an icon in the menu bar shows it." : "This screen has no notch, so the menu bar shows it.")
-            }
-            .disabled(!model.hasNotch).padding(.horizontal, 16).padding(.vertical, 9)
-            Toggle(isOn: $model.glows) {
-                name("Glow when something new arrives", model.usesNotch ? "For reviews, comments, mentions and failed checks. Never for commits." : "Needs the count at the notch.")
-            }
-            .disabled(!model.usesNotch).padding(.horizontal, 16).padding(.vertical, 9)
-            if model.usesNotch {
-                HStack(spacing: 16) {
-                    name("See the glow", "Lights up the notch for 7 seconds.").frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Show the glow") { model.tryGlow() }.buttonStyle(PushStyle())
-                }
-                .padding(.horizontal, 16).padding(.vertical, 9)
-            }
+        // All of it is about the notch. Without one the menu bar shows the count, and the choices stay for a screen that has one.
+        if model.hasNotch {
+            group("Indicator") { indicator }
         }
         group("Shortcut") { shortcut.padding(.horizontal, 16).padding(.vertical, 9) }
         group("Chat and snooze") {
             HStack(spacing: 16) {
-                name("Chat command", "Gets the links of the PR and its stack.").frame(maxWidth: .infinity, alignment: .leading)
+                name("Chat command", "Gets the link of the PR, and the number of its stack.").frame(maxWidth: .infinity, alignment: .leading)
                 field("Chat command", text: $model.chatCommand, hint: ChatCommand.standard).frame(width: 132)
             }
             .padding(.horizontal, 16).padding(.vertical, 9)
             terminal
             HStack(spacing: 16) {
-                name("Snooze for", "Then the PR comes back, with a dot.").frame(maxWidth: .infinity, alignment: .leading)
+                name("Snooze for", "Then the PR comes back, with a dot if it waits on you.").frame(maxWidth: .infinity, alignment: .leading)
                 choice("Snooze for", model.nap.name) {
                     Picker("Snooze for", selection: $model.nap) { ForEach(Nap.allCases, id: \.self) { Text($0.name) } }.pickerStyle(.inline).labelsHidden()
                 }
@@ -81,7 +68,8 @@ struct SettingsPage: View {
                 GridRow { pair("Clear the news", "⌫"); pair("Show reviewed", "Space") }
                 GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
                 GridRow { pair("Fold, unfold", "←", "→"); pair("Show shortcuts", "?") }
-                GridRow { pair("Pin, unpin", "⌘ P"); if !model.isPinned { pair("Close", "esc") } }
+                GridRow { pair("Open the menu", "⌘ ."); pair("Pin, unpin", "⌘ P") }
+                if !model.isPinned { GridRow { pair("Close", "esc", "⌘ W") } }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
         }
@@ -98,6 +86,25 @@ struct SettingsPage: View {
         }
     }
 
+    @ViewBuilder private var indicator: some View {
+        @Bindable var model = model
+        Toggle(isOn: $model.atNotch) { name("Show the count at the notch", "When off, an icon in the menu bar shows it.") }
+            .padding(.horizontal, 16).padding(.vertical, 9)
+        Toggle(isOn: $model.glows) {
+            name(
+                "Glow when something new arrives",
+                model.atNotch ? "For review requests, comments, mentions, and news on your own PRs. Never for commits." : "Needs the count at the notch.")
+        }
+        .disabled(!model.atNotch).padding(.horizontal, 16).padding(.vertical, 9)
+        if model.atNotch {
+            HStack(spacing: 16) {
+                name("See the glow", "Lights up the notch for 7 seconds.").frame(maxWidth: .infinity, alignment: .leading)
+                Button("Show the glow") { model.tryGlow() }.buttonStyle(PushStyle())
+            }
+            .padding(.horizontal, 16).padding(.vertical, 9)
+        }
+    }
+
     @ViewBuilder private var terminal: some View {
         @Bindable var model = model
         let standard = Terminal.standard.map(Terminal.name)
@@ -105,7 +112,7 @@ struct SettingsPage: View {
             switch model.terminal {
             case .automatic: ("Automatic", standard.map { "Your Mac opens scripts with \($0)." } ?? "No terminal was found on this Mac.")
             case .app(let app): (Terminal.name(app), "Every chat opens here.")
-            case .own: ("My command", "Write {chat} where the chat goes.")
+            case .own: ("My command", "Write {chat} where the chat goes, or it goes at the end.")
             }
         VStack(spacing: 8) {
             HStack(spacing: 16) {

@@ -1,7 +1,7 @@
 import AppKit
 
 let arguments = CommandLine.arguments.dropFirst()
-let app = NSApplication.shared
+let app = App.shared
 
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate {

@@ -272,7 +272,10 @@ private struct ListPage: View {
     /// Every key of the list, with what it does to the selected row. They keep their places, so the eye finds them again.
     private var keys: [Hint] {
         let isReady = !model.isSignedOut && !model.isFirstCheck
-        let general = [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings"), Hint(["⌘ P"], model.isPinned ? "unpin" : "pin")]
+        // Nothing closes a pinned list but its x.
+        let general =
+            [Hint(["⌘ 1", "⌘ 2"], "tabs", works: isReady), Hint(["⌘ R"], "refresh"), Hint(["⌘ ,"], "settings"), Hint(["⌘ P"], model.isPinned ? "unpin" : "pin")]
+            + (model.isPinned ? [] : [Hint(["⌘ W"], "close")])
         guard !model.stops.isEmpty else { return general + [Hint(model.shortcut.keys, "open anywhere")] }
         let row = model.selectedRow, isMine = model.tab == .mine
         let actions = row.map(model.actions) ?? []
@@ -284,6 +287,7 @@ private struct ListPage: View {
             Hint(["⌘ C"], "copy link", works: row != nil),
             Hint(["⌘ ⌫"], actions.contains(.wake) ? "wake now" : "snooze \(model.nap.short)", works: row != nil && !isMine),
             Hint(["⌫"], "clear", works: row?.isClearable == true),
+            Hint(["⌘ ."], "menu", works: row != nil),
             Hint(["↑", "↓", "J", "K"], "move"),
             Hint(["←", "→"], "fold, unfold", works: model.selectedRepository != nil),
             Hint(["Space"], "reviewed", works: !isMine && !model.board.reviewed.isEmpty),
