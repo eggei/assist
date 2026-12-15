@@ -1,7 +1,7 @@
 import AppKit
 
 let arguments = CommandLine.arguments.dropFirst()
-let app = NSApplication.shared
+let app = App.shared
 
 @MainActor
 final class Delegate: NSObject, NSApplicationDelegate {
@@ -18,8 +18,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         hotKey.use(model.shortcut)
         model.openAtLoginByDefault()
         model.start()
-        // Show where it lives, once.
-        if isFirst { model.open() }
+        // Show where it lives, once. A pinned list is always open.
+        if isFirst || model.isPinned { model.open() }
     }
 
     /// Opened again from Finder or Spotlight.

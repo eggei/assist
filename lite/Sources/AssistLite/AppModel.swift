@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import LiteCore
 import Network
@@ -5,26 +6,23 @@ import Observation
 import ServiceManagement
 import UniformTypeIdentifiers
 
+/// What the list asks of its window.
+@MainActor
+protocol ListWindow: AnyObject {
+    /// Top left.
+    var corner: CGPoint { get }
+    func focus()
+    /// The mouse moved, with its button down.
+    func drag()
+    func drop()
+}
+
 /// Everything the windows show, and everything you can do.
 @MainActor @Observable
 final class AppModel {
     enum Page { case list, settings }
-    enum Tab { case reviews, mine }
+    typealias Tab = LiteCore.Tab
     enum Recording: Equatable { case off, waiting, refused(String) }
-    /// What a swipe or a key does with a row, besides opening it.
-    enum RowAction { case chat, resume, snooze, wake, clear }
-
-    /// A row that is moved aside.
-    struct Pull: Equatable {
-        var key: Key
-        var swipe: Swipe
-        /// How far the fingers have gone. The row follows as far as it can.
-        var reach: Double
-        /// The fingers, or the mouse button, are still down.
-        var isHeld: Bool
-
-        var x: Double { isHeld ? swipe.offset(for: reach) : reach }
-    }
 
     private(set) var board = Board()
     private(set) var login: String?
@@ -34,15 +32,22 @@ final class AppModel {
     /// Light at the notch: something new arrived and you have not looked yet.
     private(set) var isGlowing = false
     private(set) var isOpen = false
+    /// The list stays open until you click its x.
+    private(set) var isPinned: Bool
     var page = Page.list
-    private(set) var tab = Tab.reviews
-    var selected: Key? { didSet { if pull?.key != selected { pull = nil } } }
-    private(set) var pull: Pull?
+    private(set) var tab: Tab { didSet { saved.memory.tab = tab } }
+    /// The repositories that are folded, on each tab.
+    private var folded: [Tab: Set<String>] { didSet { saved.memory.folded = folded } }
+    var selected: Stop?
     /// The keys of Refresh and Settings show while ⌘ is held.
     var holdsCommand = false
     var showsReviewed = false
+    /// The footer lists every key.
+    private(set) var showsKeys = false
+    /// The link of a PR went to the clipboard a moment ago.
+    private(set) var hasCopied = false
     /// Set when the arrow keys move the selection, so the list can scroll to it.
-    private(set) var reveal: Key?
+    private(set) var reveal: Stop?
     private(set) var recording = Recording.off
     private(set) var opensAtLogin = false
     private(set) var loginNeedsApproval = false
@@ -55,6 +60,13 @@ final class AppModel {
     private(set) var terminal: TerminalChoice { didSet { defaults.set(terminal.saved, forKey: "terminal") } }
     var ownTerminal: String { didSet { defaults.set(ownTerminal, forKey: "ownTerminal") } }
     var nap: Nap { didSet { defaults.set(nap.rawValue, forKey: "nap") } }
+    var interval: Interval {
+        didSet {
+            defaults.set(interval.rawValue, forKey: "interval")
+            // At once, not after the old wait: from the last check, or now if that is past.
+            if trouble == nil, !isChecking, !isAsleep, let checkedAt { wait(until: checkedAt.addingTimeInterval(interval.delay(isLow: isLow))) }
+        }
+    }
     /// Why the last chat did not open.
     private(set) var chatTrouble: String?
     /// The chats whose window is still open.
@@ -65,20 +77,21 @@ final class AppModel {
     @ObservationIgnored private var checker: Checker
     @ObservationIgnored private var next: Task<Void, Never>?
     @ObservationIgnored private var glowEnd: Task<Void, Never>?
+    @ObservationIgnored private var copiedEnd: Task<Void, Never>?
     @ObservationIgnored private var isTryingGlow = false
     @ObservationIgnored private var isAsleep = false
+    /// Few of GitHub's requests were left at the last check.
+    @ObservationIgnored private var isLow = false
     @ObservationIgnored private var wroteAt = Date.distantPast
     /// After Tab, Space and Enter belong to the focused button.
     @ObservationIgnored private var isTabbing = false
     /// What was selected on the other tab.
-    @ObservationIgnored private var other: Key?
-    /// The tabs with something new since the list was last open.
-    @ObservationIgnored private var fresh: Set<Tab> = []
-    /// How wide the rows are. Not where: SwiftUI does not always say when they move, so `RowPlace` finds the one under the pointer.
-    @ObservationIgnored var widths: [Key: CGFloat] = [:]
-    @ObservationIgnored private var fingers = Fingers()
-    /// The row the fingers move.
-    @ObservationIgnored private var swiped: Row?
+    @ObservationIgnored private var other: Stop?
+    /// The list has the keys, so you are looking at it.
+    @ObservationIgnored private var isFocused = false
+    /// Where the list was put, as the top left corner. Nil under the notch.
+    @ObservationIgnored var corner: CGPoint?
+    @ObservationIgnored weak var window: (any ListWindow)?
     @ObservationIgnored private let network = NWPathMonitor()
     /// Registers the shortcut, or nothing while new keys are recorded.
     @ObservationIgnored var useShortcut: (Shortcut?) -> Bool = { _ in true }
@@ -94,9 +107,12 @@ final class AppModel {
         terminal = TerminalChoice(defaults.string(forKey: "terminal"))
         ownTerminal = defaults.string(forKey: "ownTerminal") ?? ""
         nap = Nap(rawValue: defaults.integer(forKey: "nap")) ?? .day
+        interval = Interval(rawValue: defaults.integer(forKey: "interval")) ?? .standard
         checker = Checker(login: saved.login, snapshot: saved.snapshot)
         login = saved.login
         checkedAt = saved.checkedAt
+        (tab, folded) = (saved.memory.tab, saved.memory.folded)
+        (isPinned, corner) = (saved.memory.pinnedAt != nil, saved.memory.pinnedAt)
         if let login { board = Board(saved.snapshot, memory: saved.memory, me: login) }
     }
 
@@ -107,14 +123,18 @@ final class AppModel {
     /// The list is old: GitHub cannot be reached or asks to wait.
     var isStale: Bool { trouble != nil && !isSignedOut }
     var usesNotch: Bool { atNotch && hasNotch }
-    /// Rows in the order the arrow keys walk them.
-    var walk: [Row] { isSignedOut || isFirstCheck ? [] : walk(tab) }
-    private func walk(_ tab: Tab) -> [Row] {
-        switch tab {
-        case .reviews: board.waiting + (showsReviewed ? board.reviewed : [])
-        case .mine: board.news + board.mine.flatMap(\.rows)
-        }
+    /// What the arrow keys walk, from top to bottom.
+    var stops: [Stop] {
+        guard !isSignedOut, !isFirstCheck else { return [] }
+        return board.repositories(tab).stops(folded: folded[tab] ?? []) + (tab == .reviews && showsReviewed ? board.reviewed.map { .row($0.id) } : [])
     }
+    /// The rows among them.
+    var walk: [Row] {
+        let rows = Dictionary(board.rows.map { ($0.id, $0) }) { first, _ in first }
+        return stops.compactMap { $0.row.flatMap { rows[$0] } }
+    }
+    var selectedRow: Row? { walk.first { $0.id == selected?.row } }
+    func isFolded(_ repository: String) -> Bool { folded[tab]?.contains(repository) == true }
     var summary: String {
         if trouble == .noCLI { return "assist lite: GitHub CLI is missing" }
         if isSignedOut { return "assist lite: GitHub CLI is signed out" }
@@ -157,17 +177,17 @@ final class AppModel {
         next?.cancel()
         isChecking = true
         Task {
-            var delay = Pace.normal
+            var delay = interval.delay(isLow: isLow)
             do {
                 let result = try await checker.check(floor: saved.memory.floor(now: .now))
                 take(result)
-                if result.isLow { delay = Pace.slow }
+                isLow = result.isLow
+                delay = interval.delay(isLow: isLow)
             } catch let found as Trouble {
                 // One failed check is no news. Try again soon before saying so.
-                let isRecent = checkedAt.map { Date.now.timeIntervalSince($0) < 75 } ?? false
                 switch found {
                 case .offline, .failed:
-                    if isRecent { delay = 10 } else { trouble = found }
+                    if interval.isRecent(checkedAt, now: .now) { delay = 10 } else { trouble = found }
                 case .limited(let until):
                     trouble = found
                     delay = max(5, until.timeIntervalSinceNow)
@@ -192,7 +212,11 @@ final class AppModel {
     }
 
     func take(_ result: Checker.Result) {
-        if saved.login != nil, saved.login != result.login { saved = Saved() }
+        if saved.login != nil, saved.login != result.login {
+            saved = Saved()
+            // How you left the list has nothing to do with the account.
+            (saved.memory.tab, saved.memory.folded) = (tab, folded)
+        }
         saved.login = result.login
         saved.snapshot = result.snapshot
         saved.memory.take(result.snapshot, now: .now)
@@ -202,31 +226,25 @@ final class AppModel {
         checkedAt = .now
         trouble = nil
         show()
-        // The list hardly changes, so do not write it every 30 seconds.
+        // The list hardly changes, so do not write it at every check.
         if Date.now.timeIntervalSince(wroteAt) > 600 { write() }
     }
 
     /// Sorts the list again after a check or a click.
     private func show() {
-        let before = walk, at = before.firstIndex { $0.id == selected }, old = board
+        let before = stops, old = board
         board = Board(saved.snapshot, memory: saved.memory, me: login ?? "")
-        let after = walk
-        if !after.contains(where: { $0.id == selected }) {
-            // The selected row moved away: take the one that slid into its place.
-            let follower = at.flatMap { i in before.dropFirst(i + 1).first { row in after.contains { $0.id == row.id } } }
-            selected = (follower ?? at.flatMap { after.isEmpty ? nil : after[min($0, after.count - 1)] } ?? after.first)?.id
-        }
-        let new = saved.memory.announce(board)
-        if !new.isEmpty {
-            if !isOpen { fresh.formUnion(new.map { saved.snapshot.mine.contains($0.id) ? .mine : .reviews }) }
-            glow()
-        }
+        let after = stops
+        // The selected row moved away: take the one that slid into its place.
+        if selected.map(after.contains) != true { selected = after.follower(of: selected, in: before) }
+        if !saved.memory.announce(board).isEmpty { glow() }
         if !isTryingGlow, board.news.isEmpty, !board.waiting.contains(where: \.isNew) { isGlowing = false }
         if old.waiting.map(\.signature) != board.waiting.map(\.signature) || old.news.map(\.signature) != board.news.map(\.signature) || old.reviewed.map(\.id) != board.reviewed.map(\.id) { write() }
     }
 
     func write() {
         wroteAt = .now
+        saved.memory.pinnedAt = isPinned ? corner : nil
         saved.write()
     }
 
@@ -235,8 +253,8 @@ final class AppModel {
         isGlowing = true
         isTryingGlow = false
         glowEnd?.cancel()
-        // You are looking at the list already, so a moment is enough.
-        if isOpen { endGlowSoon() }
+        // You are looking at the list already, so a moment is enough. A pinned one can be open without you.
+        if isFocused { endGlowSoon() }
     }
 
     /// The button in Settings: the same light for a moment, with nothing new and also when the glow is off.
@@ -260,35 +278,65 @@ final class AppModel {
     // MARK: The list
 
     func open() {
-        guard !isOpen else { return }
+        guard !isOpen else { window?.focus(); return }
         page = .list
         showsReviewed = false
-        holdsCommand = false
-        // Where the news is. With news on both, or none, Reviews comes first.
-        tab = fresh == [.mine] || (fresh.isEmpty && board.waiting.isEmpty && !board.news.isEmpty) ? .mine : .reviews
-        fresh = []
-        selected = walk.first?.id
-        pull = nil
-        findOpenChats()
+        showsKeys = false
+        hasCopied = false
+        selected = stops.start
         other = nil
-        isTabbing = false
-        readLoginItem()
         isOpen = true
+        catchUp()
+    }
+
+    /// Closes the list, or only leaves it if it is pinned.
+    func close() {
+        if recording != .off { stopRecording() }
+        chatTrouble = nil
+        holdsCommand = false
+        guard !isPinned else { return }
+        isOpen = false
+        corner = nil
+    }
+
+    /// A pinned list only comes to the front.
+    func toggle() { isOpen && !isPinned ? close() : open() }
+
+    func togglePin() {
+        if !isPinned, corner == nil { corner = window?.corner }
+        isPinned.toggle()
+        write()
+    }
+
+    /// The x of a pinned list, the only thing that closes it.
+    func unpinAndClose() {
+        togglePin()
+        close()
+    }
+
+    func look() {
+        isFocused = true
+        // A pinned list was open before.
+        catchUp()
+    }
+
+    /// The keys went to another window.
+    func lookAway() {
+        isFocused = false
+        close()
+    }
+
+    /// What can have changed while you did not look, and the glow, which has done its work.
+    private func catchUp() {
+        isTabbing = false
+        findOpenChats()
+        readLoginItem()
         isGlowing = false
         isTryingGlow = false
         glowEnd?.cancel()
     }
 
-    func close() {
-        if recording != .off { stopRecording() }
-        pull = nil
-        chatTrouble = nil
-        isOpen = false
-    }
-
-    func toggle() { isOpen ? close() : open() }
-
-    func open(_ row: Row) {
+    private func open(_ row: Row) {
         visit(row.url)
         close()
         saved.memory.open(row, in: saved.snapshot)
@@ -296,58 +344,19 @@ final class AppModel {
         write()
     }
 
-    // MARK: Swipes, chats and snoozes
+    // MARK: What you can do with a row
 
-    /// The button on that side of the row. A swipe left shows the one on the right.
-    func action(_ side: Swipe.Side, on row: Row) -> RowAction? {
-        switch side {
-        case .right: canResume(row.id) ? .resume : .chat
-        case .left where tab == .mine: row.isClearable ? .clear : nil
-        case .left: row.snooze == nil ? .snooze : .wake
-        }
-    }
+    func actions(on row: Row) -> [RowAction] { row.actions(on: tab, canResume: canResume(row.id)) }
 
-    /// Rows in Reviewed have one line, so their buttons do too.
-    func isSlim(_ row: Row) -> Bool { tab == .reviews && board.reviewed.contains { $0.id == row.id } }
-
-    /// Moves a row further aside.
-    func pull(_ row: Row, by distance: Double) {
-        if pull?.key != row.id || pull?.isHeld != true {
-            let start = pull?.key == row.id ? pull?.x ?? 0 : 0, isSlim = isSlim(row)
-            func width(_ side: Swipe.Side) -> Double? { action(side, on: row)?.width(isSlim: isSlim) }
-            let swipe = Swipe(width: Double(widths[row.id] ?? PanelView.width), left: width(.left), right: width(.right))
-            selected = row.id
-            pull = Pull(key: row.id, swipe: swipe, reach: start, isHeld: true)
-        }
-        guard var now = pull else { return }
-        // Turning around at the end moves the row right away.
-        now.reach = min(max(now.reach + distance, -now.swipe.width), now.swipe.width)
-        pull = now
-    }
-
-    func letGo() {
-        guard var now = pull, now.isHeld, let row = walk.first(where: { $0.id == now.key }) else { return pull = nil }
-        switch now.swipe.end(at: now.x) {
-        case .close: pull = nil
-        case .open(let side):
-            now.reach = now.swipe.rest(side)
-            now.isHeld = false
-            pull = now
-        case .act(let side):
-            pull = nil
-            if let action = action(side, on: row) { run(action, on: row) }
-        }
-    }
-
-    /// While a row is aside, a click on any row only puts it back.
-    func click(_ row: Row) { if pull != nil { pull = nil } else { open(row) } }
-
+    /// A menu can hold a row that has left the list meanwhile. The action is still about that PR.
     func run(_ action: RowAction, on row: Row) {
-        pull = nil
         let rows = walk, at = rows.firstIndex { $0.id == row.id }
         let next = at.flatMap { i in i + 1 < rows.count ? rows[i + 1] : i > 0 ? rows[i - 1] : nil }
         switch action {
+        case .open: return open(row)
         case .chat, .resume: return chat(about: row)
+        case .copyLink: return copyLink(of: row)
+        case .openStack(let number): return openStack(number, of: row.id)
         case .snooze: saved.memory.snooze(row.id, for: nap, now: .now)
         case .wake:
             saved.memory.unsnooze(row.id)
@@ -357,7 +366,7 @@ final class AppModel {
         }
         show()
         // A review request only loses its dot. Anything else has moved, so go on with the next row.
-        if let next, action != .clear || board.row(row.id)?.reason != row.reason, walk.contains(where: { $0.id == next.id }) { selected = next.id }
+        if let next, action != .clear || board.row(row.id)?.reason != row.reason, walk.contains(where: { $0.id == next.id }) { selected = .row(next.id) }
         reveal = selected
         write()
     }
@@ -391,6 +400,7 @@ final class AppModel {
             do {
                 try await Terminal.start(key, command.lines(prompt, chat: chat, isAgain: old != nil), folder: folder, in: terminal, own: ownTerminal)
                 saved.memory.chats[key] = chat
+                findOpenChats()
                 write()
             } catch {
                 comeBack(to: key, on: tab)
@@ -402,7 +412,7 @@ final class AppModel {
     private func comeBack(to key: Key, on tab: Tab) {
         open()
         show(tab)
-        if walk.contains(where: { $0.id == key }) { selected = key }
+        if stops.contains(.row(key)) { selected = .row(key) }
     }
 
     func use(_ terminal: TerminalChoice) { self.terminal = terminal }
@@ -414,6 +424,8 @@ final class AppModel {
         dialog.directoryURL = .applicationDirectory
         dialog.allowedContentTypes = [.application]
         dialog.prompt = "Choose"
+        // Over a pinned list.
+        dialog.level = .modalPanel
         NSApp.activate()
         dialog.begin { [weak self] answer in
             MainActor.assumeIsolated {
@@ -424,60 +436,80 @@ final class AppModel {
         }
     }
 
-    /// True when the scroll moved a row, so the list stays where it is.
-    func scroll(_ event: NSEvent) -> Bool {
-        let point = event.locationInWindow
-        let phase: Fingers.Phase =
-            event.momentumPhase != [] ? .glides : event.phase.contains(.began) ? .began : event.phase.contains(.ended) ? .ended : event.phase.contains(.cancelled) ? .cancelled : .moved
-        // A mouse wheel has no phases, and only moves the list.
-        guard phase != .moved || event.phase.contains(.changed) else { return false }
-        let x = event.scrollingDeltaX * (event.isDirectionInvertedFromDevice ? 1 : -1)
-        switch fingers.feel(phase, x: x, y: event.scrollingDeltaY, at: (point.x, point.y)) {
-        case .list:
-            // Left over from a swipe whose end never came.
-            if swiped != nil, pull?.isHeld == true { pull = nil }
-            swiped = nil
-            return false
-        case .start(let x):
-            let key = event.window.flatMap { RowPlace.key(at: point, in: $0) }
-            swiped = walk.first { $0.id == key }
-            if let swiped { pull(swiped, by: x) }
-        case .move(let x): if let swiped { pull(swiped, by: x) }
-        case .glide: break
-        case .letGo, .cancel:
-            if swiped != nil { if phase == .ended { letGo() } else { pull = nil } }
-            // The list gets the end of what it saw begin.
-            return false
-        }
-        return swiped != nil
-    }
-
     /// Goes to a tab, where what you had selected still is.
     func show(_ new: Tab) {
         page = .list
         guard new != tab else { return }
         (tab, selected, other) = (new, other, selected)
-        if !walk.contains(where: { $0.id == selected }) { selected = walk.first?.id }
+        if selected.map(stops.contains) != true { selected = stops.start }
         reveal = selected
+        write()
+    }
+
+    /// Folds a repository or opens it, on this tab only. It stays like that the next time.
+    func fold(_ repository: String, _ folds: Bool) {
+        guard folds != isFolded(repository) else { return }
+        // Whatever was selected in it is hidden now.
+        if folds { selected = .repository(repository) }
+        if folds { folded[tab, default: []].insert(repository) } else { folded[tab]?.remove(repository) }
+        reveal = selected
+        write()
+    }
+
+    /// A click on a heading, or Enter.
+    func toggle(_ repository: String) {
+        selected = .repository(repository)
+        fold(repository, !isFolded(repository))
+    }
+
+    /// Opens the page of a stack on GitHub. It takes in no news: you have not seen any PR of it yet.
+    func openStack(_ number: Int, of key: Key) {
+        guard let url = key.stackURL(number) else { return }
+        visit(url)
+        close()
+    }
+
+    func toggleKeys() { showsKeys.toggle() }
+
+    /// Puts the link of a PR on the clipboard, and says so for a moment.
+    private func copyLink(of row: Row) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(row.subject.url.absoluteString, forType: .string)
+        AccessibilityNotification.Announcement("Link copied").post()
+        hasCopied = true
+        copiedEnd?.cancel()
+        copiedEnd = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { self?.hasCopied = false }
+        }
     }
 
     func toggleReviewed() {
         showsReviewed.toggle()
         if showsReviewed {
-            selected = board.reviewed.first?.id
+            selected = board.reviewed.first.map { .row($0.id) }
             reveal = selected
-        } else if !walk.contains(where: { $0.id == selected }) {
-            selected = walk.last?.id
+        } else if selected.map(stops.contains) != true {
+            selected = stops.last
             reveal = selected
         }
     }
 
     private func move(_ step: Int) {
-        let rows = walk
-        guard !rows.isEmpty else { return }
-        let at = rows.firstIndex { $0.id == selected }
-        selected = rows[at.map { min(max($0 + step, 0), rows.count - 1) } ?? 0].id
+        let all = stops
+        guard !all.isEmpty else { return }
+        let at = all.firstIndex { $0 == selected }
+        selected = all[at.map { min(max($0 + step, 0), all.count - 1) } ?? 0]
         reveal = selected
+    }
+
+    /// The one whose heading or row is selected. Reviewed is not sorted by repository.
+    var selectedRepository: String? {
+        switch selected {
+        case .repository(let name): name
+        case .row(let key): board.reviewed.contains { $0.id == key } ? nil : key.repo
+        case nil: nil
+        }
     }
 
     /// True when the list used the key.
@@ -485,14 +517,14 @@ final class AppModel {
         if recording != .off { return record(event) }
         let flags = event.modifierFlags.intersection(Shortcut.modifiers)
         let letter = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        let row = page == .list ? walk.first { $0.id == selected } : nil
+        let row = page == .list ? selectedRow : nil
         if flags == .command {
             switch event.keyCode {
             case 36 where page == .list, 76 where page == .list:
-                if let row, let action = action(.right, on: row) { run(action, on: row) }
+                if let row { run(.chat, on: row) }
                 return true
             case 51 where page == .list:
-                if tab == .reviews, let row, let action = action(.left, on: row) { run(action, on: row) }
+                if tab == .reviews, let row { run(row.snooze == nil ? .snooze : .wake, on: row) }
                 return true
             default: break
             }
@@ -506,8 +538,12 @@ final class AppModel {
             switch letter {
             case ",": page = page == .list ? .settings : .list
             case "r" where page == .list: refresh()
+            // While signed out, the commands on the page can be copied.
+            case "c" where page == .list && !isSignedOut: if let row { run(.copyLink, on: row) }
             case "1" where !isSignedOut && !isFirstCheck: show(.reviews)
             case "2" where !isSignedOut && !isFirstCheck: show(.mine)
+            case "p": togglePin()
+            case "." where page == .list: if let row { MenuArea.show(row.id) }
             case "w": close()
             default: return false
             }
@@ -515,19 +551,32 @@ final class AppModel {
         }
         guard flags.isEmpty || flags == .shift else { return false }
         if event.keyCode == 53 {
-            if page == .settings { page = .list } else if pull != nil { pull = nil } else { close() }
+            if page == .settings { page = .list } else { close() }
             return true
         }
         if event.keyCode == 48 {
             isTabbing = true
             return false
         }
-        guard page == .list, flags.isEmpty else { return false }
+        guard page == .list else { return false }
+        // Where ? is depends on the keyboard, and it needs ⇧ on most.
+        if event.characters == "?" {
+            toggleKeys()
+            return true
+        }
+        if flags == .shift, event.keyCode == 36 || event.keyCode == 76, !isTabbing {
+            if let row, let number = row.stack?.number { run(.openStack(number), on: row) }
+            return true
+        }
+        guard flags.isEmpty else { return false }
         switch (event.keyCode, letter) {
         case (125, _), (_, "j"): isTabbing = false; move(1)
         case (126, _), (_, "k"): isTabbing = false; move(-1)
+        case (123, _), (124, _):
+            isTabbing = false
+            if let repository = selectedRepository { fold(repository, event.keyCode == 123) }
         case (36, _) where !isTabbing, (76, _) where !isTabbing:
-            if let row { open(row) }
+            if let row { run(.open, on: row) } else if case .repository(let name) = selected { toggle(name) }
         case (51, _) where !isTabbing: if let row, row.isClearable { run(.clear, on: row) }
         case (49, _) where !isTabbing: if tab == .reviews, !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
         default: return false
@@ -587,7 +636,8 @@ final class AppModel {
 
     // MARK: For the pictures of every state
 
-    func pretend(trouble: Trouble? = nil, isChecking: Bool = false, recording: Recording = .off, opensAtLogin: Bool = true, checkedAt: Date? = .now, chatTrouble: String? = nil) {
+    func pretend(trouble: Trouble? = nil, isChecking: Bool = false, recording: Recording = .off, opensAtLogin: Bool = true, checkedAt: Date? = .now, chatTrouble: String? = nil, hasCopied: Bool = false) {
+        self.hasCopied = hasCopied
         self.chatTrouble = chatTrouble
         self.trouble = trouble
         self.isChecking = isChecking

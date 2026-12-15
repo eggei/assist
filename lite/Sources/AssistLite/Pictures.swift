@@ -15,29 +15,35 @@ enum Pictures {
         defer { try? FileManager.default.removeItem(at: home) }
         // Settings changed for a picture are not for the next one.
         defer { UserDefaults().removePersistentDomain(forName: "pictures") }
-        /// `aside` moves the row of a PR, or lets go of it, once it has its place.
-        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, aside: (number: Int, by: Double, isHeld: Bool)? = nil, _ change: (AppModel) -> Void = { _ in }) throws {
+        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, _ change: (AppModel) -> Void = { _ in }) throws {
             UserDefaults().removePersistentDomain(forName: "pictures")
             let model = sample()
             model.open()
             model.pretend()
             change(model)
-            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: width, dark: dark, to: folder.appending(path: name + ".png")) {
-                guard let aside, let row = model.walk.first(where: { $0.id.number == aside.number }) else { return }
-                model.pull(row, by: aside.by)
-                if !aside.isHeld { model.letGo() }
-            }
+            try draw(PanelView(model: model, maxHeight: maxHeight).padding(24), width: width, dark: dark, to: folder.appending(path: name + ".png"))
         }
         try panel("list")
         try panel("list-dark", dark: true)
         try panel("list-reviewed") { $0.toggleReviewed() }
+        for dark in [false, true] {
+            let end = dark ? "-dark" : ""
+            try panel("list-folded" + end, dark: dark) { $0.toggle("acme/web"); $0.fold("acme/infra", true); $0.selected = .repository("acme/web") }
+            try panel("mine-folded" + end, dark: dark) { $0.show(.mine); $0.toggle("acme/api") }
+            try panel("list-keys" + end, dark: dark) { $0.selected = .row(Key("acme/web", 497)); $0.toggleKeys() }
+            try panel("mine-keys" + end, dark: dark) { $0.show(.mine); $0.toggleKeys() }
+        }
+        try panel("list-keys-heading") { $0.selected = .repository("acme/api"); $0.toggleKeys() }
+        try panel("list-keys-scrolls", maxHeight: 420) { $0.toggleKeys() }
+        try panel("list-copied") { $0.pretend(hasCopied: true) }
+        try panel("list-keys-copied") { $0.toggleKeys(); $0.pretend(hasCopied: true) }
         try panel("list-scrolls", maxHeight: 420)
         try panel("list-command") { $0.holdsCommand = true }
         try panel("mine") { $0.show(.mine) }
         try panel("mine-dark", dark: true) { $0.show(.mine) }
         try panel("mine-quiet") { model in
             model.visit = { _ in }
-            for row in model.board.news { model.open(row) }
+            for row in model.board.news { model.run(.open, on: row) }
             model.open()
             model.show(.mine)
         }
@@ -47,15 +53,15 @@ enum Pictures {
         }
         try panel("list-snoozed", snooze)
         try panel("list-snoozed-dark", dark: true, snooze)
-        try panel("swipe-chat", aside: (471, -100, false))
-        try panel("swipe-resume", aside: (496, -100, false))
-        try panel("swipe-snooze", aside: (471, 100, false))
-        try panel("swipe-snooze-acts", aside: (471, 300, true))
-        try panel("swipe-chat-acts-dark", dark: true, aside: (471, -300, true))
-        try panel("swipe-wake", aside: (482, 100, false), snooze)
-        try panel("swipe-clear-dark", dark: true, aside: (514, 100, false)) { $0.show(.mine) }
-        try panel("swipe-mine-chat", aside: (521, -100, false)) { $0.show(.mine) }
-        try panel("swipe-nothing", aside: (503, 200, true)) { $0.show(.mine) }
+        for dark in [false, true] {
+            let end = dark ? "-dark" : ""
+            try panel("list-pinned" + end, dark: dark) { $0.togglePin() }
+            try panel("list-short" + end, dark: dark, maxHeight: Spot.least) { $0.togglePin() }
+        }
+        try panel("list-pinned-keys") { $0.togglePin(); $0.toggleKeys() }
+        try panel("list-short-keys", maxHeight: Spot.least) { $0.togglePin(); $0.toggleKeys() }
+        try panel("list-pinned-command") { $0.togglePin(); $0.holdsCommand = true }
+        try panel("settings-pinned") { $0.togglePin(); $0.page = .settings }
         try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty did not open.") }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }
@@ -70,10 +76,14 @@ enum Pictures {
         try panel("settings-scrolls", maxHeight: 600) { $0.page = .settings }
         try panel("settings-own-terminal") { $0.page = .settings; $0.use(.own) }
         try panel("settings-no-notch") { $0.page = .settings; $0.hasNotch = false }
+        try panel("settings-every-5-minutes", maxHeight: 1200) { $0.page = .settings; $0.interval = .fiveMinutes }
+        try panel("offline-every-5-minutes") { $0.interval = .fiveMinutes; $0.pretend(trouble: .offline, checkedAt: nil) }
         let empty = AppModel(saved: Saved(login: me, checkedAt: now), defaults: UserDefaults(suiteName: "pictures")!)
         try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "empty.png"))
         empty.show(.mine)
         try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "mine-empty.png"))
+        empty.toggleKeys()
+        try draw(PanelView(model: empty, maxHeight: 1000).padding(24), width: width, to: folder.appending(path: "mine-empty-keys.png"))
         try draw(indicators, width: 420, to: folder.appending(path: "indicator.png"))
     }
 
@@ -92,24 +102,18 @@ enum Pictures {
         .padding(60)
     }
 
-    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL, then change: () -> Void = {}) throws {
+    private static func draw(_ view: some View, width: CGFloat, dark: Bool = false, to file: URL) throws {
         let wall = dark ? Color(hex: 0x22303b) : Color(hex: 0xb7ccd9)
         let host = NSHostingView(rootView: view.frame(width: width).background(wall))
         let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentView = host
         // The list measures itself, so give it a few rounds.
-        func settle(_ rounds: Int) {
-            for _ in 0..<rounds {
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: .now + 0.05)
-                window.setContentSize(host.fittingSize)
-            }
+        for _ in 0..<4 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: .now + 0.05)
+            window.setContentSize(host.fittingSize)
         }
-        settle(4)
-        change()
-        // As long as a row takes to move.
-        settle(8)
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])?.write(to: file)
@@ -142,8 +146,10 @@ enum Pictures {
         _ = add("api", 481, "Split the webhook worker", by: "priya", at: 100, verdict: .approved)
         _ = add("web", 465, "Drop the legacy invoice view", by: "nadia", at: 110, verdict: .changesRequested)
         _ = add("infra", 459, "Document the on-call rotation", by: "dana", at: 120, verdict: .commented)
-        func chain(_ numbers: ClosedRange<Int>) -> [PullRef] { numbers.map { PullRef($0, base: $0 == numbers.lowerBound ? "main" : "b\($0 - 1)", head: "b\($0)") } }
-        snapshot.pulls = ["acme/web": chain(495...497) + chain(509...513), "acme/api": chain(498...499)]
+        func chain(_ numbers: ClosedRange<Int>, _ stack: Int?) -> [PullRef] {
+            numbers.map { PullRef($0, base: $0 == numbers.lowerBound ? "main" : "b\($0 - 1)", head: "b\($0)", stack: stack) }
+        }
+        snapshot.pulls = ["acme/web": chain(495...497, 499) + chain(509...513, 514), "acme/api": chain(498...499, nil)]
         memory.take(snapshot, now: now - 60)
         // Everything asked of you is opened already, except one.
         for row in Board(snapshot, memory: memory, me: me).review.flatMap(\.rows) where row.id.number != 490 { memory.open(row, in: snapshot) }
@@ -164,7 +170,7 @@ enum Pictures {
         own("web", 525, "Add a table for saved addresses", at: 302, PullState(head: "a", merge: .blocked), ("lena", .approved))
         own("api", 503, "Cache exchange rates for an hour", at: 310, PullState(head: "a", asked: ["sam"], merge: .blocked))
         own("web", 498, "Try the new date picker", at: 320, PullState(isDraft: true, head: "a"))
-        snapshot.pulls["acme/web"]! += chain(525...527)
+        snapshot.pulls["acme/web"]! += chain(525...527, 528)
         memory.take(snapshot, now: now - 50)
         memory.chats[Key("acme/web", 496)] = Chat(startedAt: now - 3600, session: UUID(), folder: NSHomeDirectory())
         let defaults = UserDefaults(suiteName: "pictures")!

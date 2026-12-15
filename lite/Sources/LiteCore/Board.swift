@@ -81,6 +81,8 @@ public struct Group: Identifiable, Hashable, Sendable {
     public var id: Key { rows[0].id }
     /// Every open PR of the stack is here.
     public var isWhole: Bool { stack.map { $0.size == rows.count } ?? false }
+    /// The number GitHub gives the stack, if it has one for it.
+    public var number: Int? { rows.lazy.compactMap { $0.stack?.number }.first }
 }
 
 public struct Board: Sendable {
@@ -93,7 +95,7 @@ public struct Board: Sendable {
 
     public init() {}
 
-    /// Everything that waits on you, in the order the list shows it.
+    /// Everything that waits on you.
     public var waiting: [Row] { attention + review.flatMap(\.rows) }
     /// The number at the notch: what waits on you, and your own PRs with news.
     public var count: Int { waiting.count + news.count }

@@ -32,6 +32,12 @@ public struct Memory: Codable, Sendable {
     public var chats: [Key: Chat] = [:]
     /// Where you said a repository is, by "owner/repo".
     public var folders: [String: String] = [:]
+    /// The tab the list was last on. It opens there again.
+    public var tab = Tab.reviews
+    /// The repositories you folded, on each tab.
+    public var folded: [Tab: Set<String>] = [:]
+    /// The top left corner of the list, if you pinned it. It opens there with the app.
+    public var pinnedAt: CGPoint?
 
     public init() {}
 
@@ -44,11 +50,16 @@ public struct Memory: Codable, Sendable {
         // Missing in a list saved before your own PRs were on it.
         mineSince = try saved.decodeIfPresent(Date.self, forKey: .mineSince)
         problems = try saved.decodeIfPresent([Key: [String: Problem]].self, forKey: .problems) ?? [:]
-        // Missing in a list saved before you could swipe a row.
+        // Missing in a list saved before chats and snoozes.
         snoozed = try saved.decodeIfPresent([Key: Snooze].self, forKey: .snoozed) ?? [:]
         woken = try saved.decodeIfPresent([Key: Date].self, forKey: .woken) ?? [:]
         chats = try saved.decodeIfPresent([Key: Chat].self, forKey: .chats) ?? [:]
         folders = try saved.decodeIfPresent([String: String].self, forKey: .folders) ?? [:]
+        // Missing in a list saved before it was sorted by repository.
+        tab = try saved.decodeIfPresent(Tab.self, forKey: .tab) ?? .reviews
+        folded = try saved.decodeIfPresent([Tab: Set<String>].self, forKey: .folded) ?? [:]
+        // Missing in a list saved before you could pin it.
+        pinnedAt = try saved.decodeIfPresent(CGPoint.self, forKey: .pinnedAt)
     }
 
     /// Comments older than this at the first launch are left alone: an old thread is not news.
