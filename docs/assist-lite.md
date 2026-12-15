@@ -203,13 +203,15 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 
 ## Settings
 
-On a Mac with a notch: show the count at the notch, glow when something new arrives, and a button that shows the glow for 7 seconds, to see it without waiting for news. A Mac without a notch leaves these out, and they stay as they were for a screen with one. Then the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; GitHub account. On a small screen it scrolls.
+On a Mac with a notch: show the count at the notch, glow when something new arrives, and a button that shows the glow for 7 seconds, to see it without waiting for news. A Mac without a notch leaves these out, and they stay as they were for a screen with one. Then the shortcut; the chat command; the terminal; how long a snooze lasts; the list of keys; open at login; how often to check GitHub; GitHub account. On a small screen it scrolls.
 
 ## Refresh: every 30 seconds
 
-Also on wake, on `⌘R`, and when the network returns.
+Or every 1, 2 or 5 minutes, as chosen in Settings. Never faster than 30 s: four searches a check, and GitHub allows 30 a minute. A new choice counts at once, from the last check. Also on wake, on `⌘R`, and when the network returns.
 
-**Do not use GraphQL for the 30 s loop.** GitHub keeps separate hourly counters, and `gh pr` and assist mostly spend the GraphQL one. Use the others:
+When one counter runs low, the wait is 2 minutes, or the chosen one if that is longer. A failed check tries again after 10 s while the last good check is less than the interval and 45 s ago; after that the list says it is old. So a long interval alone never makes it look old.
+
+**Do not use GraphQL for the refresh loop.** GitHub keeps separate hourly counters, and `gh pr` and assist mostly spend the GraphQL one. Use the others:
 
 | Request | Counter | Cost, measured 2026-12-12 |
 |---|---|---|
@@ -220,11 +222,11 @@ Also on wake, on `⌘R`, and when the network returns.
 
 There is no daily limit in GitHub's docs; the counters start again every hour.
 
-1. Every 30 s, run the searches: `user-review-requested:@me`, `reviewed-by:@me -author:@me`, `mentions:@me`, `author:@me`.
+1. At each refresh, run the searches: `user-review-requested:@me`, `reviewed-by:@me -author:@me`, `mentions:@me`, `author:@me`.
 2. Fetch details only for items whose `updated_at` moved, always with the saved ETag, at most four items at once.
-3. For your own PRs, also read the PR, its check suites (one for each whole CI run) and its commit statuses. Checks and conflicts change without moving `updated_at`, so each quiet PR is asked again about every two minutes, a few per refresh. Unchanged answers cost nothing (ETag).
+3. For your own PRs, also read the PR, its check suites (one for each whole CI run) and its commit statuses. Checks and conflicts change without moving `updated_at`, so each quiet PR is asked again about every two minutes, a few per refresh, or at each refresh if that is slower. Unchanged answers cost nothing (ETag).
 4. Compare comments, review requests and mentions with what was last seen. A commit also moves `updated_at`, but it only causes a fetch, never a notification.
-5. Once a minute, read `/notifications`: a mention already read on GitHub loses its dot. GitHub asks for 60 s between calls there (`X-Poll-Interval`).
+5. Once a minute, or at each refresh if that is slower, read `/notifications`: a mention already read on GitHub loses its dot. GitHub asks for 60 s between calls there (`X-Poll-Interval`).
 6. Read the `X-RateLimit-*` headers. If one counter runs low, slow down by itself, and obey `Retry-After`.
 
 **A refresh never empties the list.** The rows, the selection and the scroll position stay, and only the refresh icon turns. Changes go in when the answer arrives. "Nothing waiting" stays up too while it refreshes.
