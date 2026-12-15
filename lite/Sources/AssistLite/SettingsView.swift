@@ -67,7 +67,7 @@ struct SettingsPage: View {
                 GridRow { pair("Chat", "⌘ ↵"); pair("Snooze", "⌘ ⌫") }
                 GridRow { pair("Clear the news", "⌫"); pair("Show reviewed", "Space") }
                 GridRow { pair("Reviews", "⌘ 1"); pair("Mine", "⌘ 2") }
-                GridRow { pair("Fold, unfold", "←", "→"); pair("Show shortcuts", "?") }
+                GridRow { pair("Fold, unfold", "Space", "←", "→"); pair("Show shortcuts", "?") }
                 GridRow { pair("Open the menu", "⌘ ."); pair("Pin, unpin", "⌘ P") }
                 GridRow { pair("Select", "⇧ ↑", "⇧ ↓"); pair("Select, unselect", "⌘ →", "⌘ ←") }
                 if !model.isPinned { GridRow { pair("Close", "esc", "⌘ W") } }

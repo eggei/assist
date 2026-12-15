@@ -305,7 +305,8 @@ private struct ListPage: View {
             Hint(["⌘ ."], "menu", works: row != nil),
             Hint(["↑", "↓", "J", "K"], "move"),
             Hint(["←", "→"], "fold, unfold", works: heading != nil),
-            Hint(["Space"], "reviewed", works: !isMine && !model.board.reviewed.isEmpty),
+            // On a heading Space folds it, as ↵ does. Three keys and "fold, unfold" do not fit a third of the list.
+            Hint(["Space"], heading.map { model.isFolded($0) ? "unfold" : "fold" } ?? "reviewed", works: heading != nil || !isMine && !model.board.reviewed.isEmpty),
             Hint(["⇧ ↑", "⇧ ↓"], "select", works: row != nil),
             // As in the bar over a selection: "select, unselect" is too long for a third of the list.
             Hint(["⌘ →", "⌘ ←"], "add, remove", works: row != nil),

@@ -22,6 +22,20 @@ public enum Stop: Hashable, Sendable {
     case row(Key)
 
     public var row: Key? { if case .row(let key) = self { key } else { nil } }
+
+    /// What Space does with the cursor here.
+    public enum Space: Equatable, Sendable {
+        /// Folds or unfolds this repository, as a click on its heading.
+        case fold(String)
+        /// Opens or closes Reviewed.
+        case reviewed
+    }
+}
+
+/// On a repository's heading Space folds it. Anywhere else it opens or closes Reviewed, if there is a Reviewed.
+public func spaceKey(at cursor: Stop?, hasReviewed: Bool) -> Stop.Space? {
+    if case .repository(let name) = cursor { return .fold(name) }
+    return hasReviewed ? .reviewed : nil
 }
 
 extension Board {

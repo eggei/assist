@@ -43,6 +43,14 @@ private func place(_ position: Int, number: Int? = 12) -> StackPlace { StackPlac
         #expect(stops == [.repository(api), .row(Key(api, 8)), .repository(web), .repository("Beta/app"), .row(Key("Beta/app", 3))])
     }
 
+    @Test func spaceFoldsAHeadingAndElsewhereReviewed() {
+        #expect(spaceKey(at: .repository(web), hasReviewed: true) == .fold(web))
+        #expect(spaceKey(at: .repository(web), hasReviewed: false) == .fold(web))
+        #expect(spaceKey(at: .row(Key(web, 1)), hasReviewed: true) == .reviewed)
+        #expect(spaceKey(at: nil, hasReviewed: true) == .reviewed)
+        #expect(spaceKey(at: .row(Key(web, 1)), hasReviewed: false) == nil)
+    }
+
     @Test func theListStartsOnARow() {
         let all = board.repositories(.reviews)
         #expect(all.stops(folded: [api]).start == .row(Key(web, 9)))

@@ -19,7 +19,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 
 - On both tabs the PRs stand under their repository, with how many there are. The repositories are in the order of their names, so news never moves them around.
 - Inside one: first the rows with something that happened, newest first, then the rest with stacks together.
-- A click on the heading folds it. Each tab has its own folds, and they stay until you open them again, also after a restart.
+- A click on the heading folds it, and so does `Space`, `↵` or `←` while the cursor is on it. Each tab has its own folds, and they stay until you open them again, also after a restart.
 - Folding hides rows, nothing else: the count, the glow and the dots stay as they are. A folded heading shows an orange dot and "2 new" while there are rows with a dot in it.
 - The list opens with the first row selected, or the first heading if everything is folded.
 
@@ -223,10 +223,10 @@ To open, chat about, snooze, clear or copy several PRs at once.
 | List | `⇧↑` `⇧↓` | Select the rows above or below, in the same repository |
 | List | `⌘→` `⌘←` | Select the row, or unselect it |
 | List | `⌘`-click, `⇧`-click | Select a row or unselect it; select the rows up to it |
-| List, on a repository | `←` `→` | Fold the repository, or open it again |
+| List, on a repository | `Space`, `←` `→` | Fold the repository, or open it again |
 | List, on a repository | `↵` | The same |
 | List | `⌘1` `⌘2` | Go to Reviews or Mine |
-| Reviews | `Space` | Open or close Reviewed |
+| Reviews, not on a repository | `Space` | Open or close Reviewed |
 | List | `⌘R` | Refresh now |
 | List | `?` | Show or hide the keys in the footer |
 | List, Settings | `⌘,` | Switch between list and Settings |
@@ -242,6 +242,7 @@ To open, chat about, snooze, clear or copy several PRs at once.
 - The footer only says "`?` to see shortcuts". `?` or a click on it lists all keys there, until you press it again or close the list. Each key keeps its place. What the selected row cannot do is dimmed.
 - `⌘C` says "Link copied" in the footer for two seconds. On a heading it does nothing, and the clipboard stays as it was, unless rows are selected.
 - `←` `→` only fold on a heading. On a row they do nothing, since `⌘←` `⌘→` select.
+- `Space` on a heading folds it or opens it again, like a click. Anywhere else it opens or closes Reviewed. Reviewed is no stop of the arrow keys.
 - The arrow keys stop at the headings too.
 - Other hints sit next to what they do: tabs, Reviewed row, selected row. The icons of the pin, Refresh and Settings turn into their keys while `⌘` is held.
 - Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.

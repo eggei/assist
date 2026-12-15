@@ -640,7 +640,7 @@ final class AppModel {
         reveal = selected
     }
 
-    /// The repository whose heading is the cursor. ← and → fold it; on a row they do nothing.
+    /// The repository whose heading is the cursor. Space, ← and → fold it; on a row ← and → do nothing.
     var selectedHeading: String? { if case .repository(let name) = selected { name } else { nil } }
 
     /// True when the list used the key.
@@ -722,7 +722,12 @@ final class AppModel {
         case (36, _) where !isTabbing, (76, _) where !isTabbing:
             if let row { act(.open, on: row) } else if case .repository(let name) = selected { toggle(name) }
         case (51, _) where !isTabbing: if let row, selection.allows(.clear, for: row, among: rows(for: row)) { act(.clear, on: row) }
-        case (49, _) where !isTabbing: if tab == .reviews, !board.reviewed.isEmpty, !isSignedOut { toggleReviewed() }
+        case (49, _) where !isTabbing:
+            switch spaceKey(at: selected, hasReviewed: tab == .reviews && !board.reviewed.isEmpty && !isSignedOut) {
+            case .fold(let name): toggle(name)
+            case .reviewed: toggleReviewed()
+            case nil: break
+            }
         default: return false
         }
         return true
