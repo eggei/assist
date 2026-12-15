@@ -114,7 +114,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 
 ## Row actions
 
-Right-click a row, with two fingers or with Control, to see what you can do with it. From top to bottom:
+Right-click a row, with two fingers or with Control, or press `⌘.` on the selected row, to see what you can do with it. From top to bottom:
 
 | Entry | Key | When |
 |---|---|---|
@@ -128,7 +128,8 @@ Right-click a row, with two fingers or with Control, to see what you can do with
 - The right-click selects the row. The menu is for that row, even if the list changes behind it.
 - The list stays open behind the menu. A click elsewhere or `esc` closes the menu alone.
 - A repository has no menu.
-- The keys work without the menu. While it is open, `↑` `↓` and `↵` choose an entry, and macOS keeps `⌫` and `⌘⌫` to itself.
+- `⌘.` opens the menu below the selected row, after scrolling to it. On a repository it does nothing.
+- The keys work without the menu. While it is open, `↑` `↓` or `J` `K` and `↵` choose an entry, `esc` closes the menu alone, and macOS keeps `⌫` and `⌘⌫` to itself. `J` and `K` move as in the list: they never jump to an entry by its first letter, and the list behind does not move.
 - VoiceOver offers the same entries as actions of the row.
 - It is the menu of macOS, so it looks and behaves like the ones in other apps.
 - It replaced swiping, decided on 2026-12-14. Chat, Snooze and Clear were buttons behind a row that you swiped aside. A row had room for one on each side, and nothing showed that they were there. The menu lists everything, with its key. A row no longer moves, and scrolling is all macOS.
@@ -185,6 +186,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `⇧↵` | Open the stack of the PR on GitHub, close the list |
 | List | `⌘C` | Copy the link of the PR |
 | Reviews | `⌘⌫` | Snooze the PR, or wake it |
+| List | `⌘.` | Open the menu of the row |
 | List | `⌫` | Clear the news of the row |
 | List | `←` `→` | Fold the repository, or open it again |
 | List, on a repository | `↵` | The same |

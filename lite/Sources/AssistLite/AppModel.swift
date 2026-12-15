@@ -476,6 +476,7 @@ final class AppModel {
             case "c" where page == .list && !isSignedOut: if let row { run(.copyLink, on: row) }
             case "1" where !isSignedOut && !isFirstCheck: show(.reviews)
             case "2" where !isSignedOut && !isFirstCheck: show(.mine)
+            case "." where page == .list: if let row { MenuArea.show(row.id) }
             case "w": close()
             default: return false
             }

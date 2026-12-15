@@ -229,6 +229,7 @@ private struct ListPage: View {
             Hint(["⌘ C"], "copy link", works: row != nil),
             Hint(["⌘ ⌫"], actions.contains(.wake) ? "wake now" : "snooze \(model.nap.short)", works: row != nil && !isMine),
             Hint(["⌫"], "clear", works: row?.isClearable == true),
+            Hint(["⌘ ."], "menu", works: row != nil),
             Hint(["↑", "↓", "J", "K"], "move"),
             Hint(["←", "→"], "fold, unfold", works: model.selectedRepository != nil),
             Hint(["Space"], "reviewed", works: !isMine && !model.board.reviewed.isEmpty),

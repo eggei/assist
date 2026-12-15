@@ -9,7 +9,10 @@ struct MenuArea: NSViewRepresentable {
 
     final class Area: NSView {
         var menuOfRow: () -> NSMenu? = { nil }
-        fileprivate static var openMenu: NSMenu?
+        fileprivate var key: Key?
+        static fileprivate(set) var openMenu: NSMenu?
+        /// Every row's, to find the one of the selected row.
+        fileprivate static let all = NSHashTable<Area>.weakObjects()
 
         /// Only a right-click or a Control-click stops here. Everything else is for the row.
         override func hitTest(_ point: NSPoint) -> NSView? {
@@ -28,6 +31,22 @@ struct MenuArea: NSViewRepresentable {
             NSMenu.popUpContextMenu(menu, with: event, for: self)
             Area.openMenu = nil
         }
+
+        /// Below the row, where it does not hide it.
+        fileprivate func showBelow() {
+            guard let menu = menuOfRow() else { return }
+            scrollToVisible(bounds)
+            Area.openMenu = menu
+            menu.popUp(positioning: nil, at: NSPoint(x: 44, y: isFlipped ? bounds.maxY : bounds.minY), in: self)
+            Area.openMenu = nil
+        }
+    }
+
+    /// ⌘. opens the menu of the selected row, as a right-click would.
+    static func show(_ key: Key) {
+        guard Area.openMenu == nil, let area = Area.all.allObjects.first(where: { $0.key == key && $0.window != nil }) else { return }
+        // Once the key is done with. Not from the main queue: it would stop while the menu is open.
+        RunLoop.main.perform(inModes: [.default]) { MainActor.assumeIsolated { area.showBelow() } }
     }
 
     /// True while a menu is open. It takes the arrows, Enter and Delete, but macOS lets keys like ⌘C through to the list. They are for the row of the menu.
@@ -37,12 +56,40 @@ struct MenuArea: NSViewRepresentable {
         return true
     }
 
-    func makeNSView(context: Context) -> Area { Area() }
+    func makeNSView(context: Context) -> Area {
+        let area = Area()
+        Area.all.add(area)
+        return area
+    }
+
     func updateNSView(_ view: Area, context: Context) {
+        view.key = row.id
         view.menuOfRow = { [model, row] in
             model.selected = .row(row.id)
             return model.menu(of: row)
         }
+    }
+}
+
+/// The app, only so J and K move through a row's menu as they move through the list. An open menu reads each key here first, and would jump to an entry that starts with the letter.
+final class App: NSApplication {
+    override func nextEvent(matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue: Bool) -> NSEvent? {
+        let event = super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: dequeue)
+        guard MenuArea.Area.openMenu != nil, let event else { return event }
+        return event.arrow ?? event
+    }
+}
+
+extension NSEvent {
+    /// J as ↓ and K as ↑.
+    fileprivate var arrow: NSEvent? {
+        guard type == .keyDown || type == .keyUp, modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock).isEmpty else { return nil }
+        let arrows: [String: (code: UInt16, key: Int)] = ["j": (125, NSDownArrowFunctionKey), "k": (126, NSUpArrowFunctionKey)]
+        guard let (code, key) = arrows[charactersIgnoringModifiers?.lowercased() ?? ""] else { return nil }
+        let text = String(Character(UnicodeScalar(UInt16(key))!))
+        return NSEvent.keyEvent(
+            with: type, location: locationInWindow, modifierFlags: [.numericPad, .function], timestamp: timestamp, windowNumber: windowNumber, context: nil,
+            characters: text, charactersIgnoringModifiers: text, isARepeat: isARepeat, keyCode: code)
     }
 }
 
