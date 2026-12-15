@@ -45,19 +45,21 @@ enum Terminal {
         if ProcessInfo.processInfo.environment["ASSIST_LITE_HOME"] != nil { return Saved.folder.appending(path: "chats") }
         return URL.cachesDirectory.appending(path: "assist-lite/chats")
     }
-    /// Without a dot, or macOS would not see a script in it. An owner never has two dashes.
-    private static func file(_ key: Key) -> URL {
-        folder.appending(path: "\(key.repo.replacingOccurrences(of: "/", with: "--").replacingOccurrences(of: ".", with: "_"))-\(key.number)")
+    /// Without a dot, or macOS would not see a script in it. An owner never has two dashes. A chat about several PRs has all their numbers.
+    private static func file(_ keys: [Key]) -> URL {
+        folder.appending(path: "\(keys[0].repo.replacingOccurrences(of: "/", with: "--").replacingOccurrences(of: ".", with: "_"))-\(keys.map { String($0.number) }.joined(separator: "-"))")
     }
-    private static func note(_ key: Key) -> URL { file(key).appendingPathExtension("window") }
+    private static func note(_ key: Key) -> URL { note([key]) }
+    private static func note(_ keys: [Key]) -> URL { file(keys).appendingPathExtension("window") }
 
     // MARK: Starting
 
-    static func start(_ key: Key, _ lines: [String], folder: String, in choice: TerminalChoice, own: String) async throws {
-        let script = file(key)
+    /// One chat about `keys`, all of one repository.
+    static func start(_ keys: [Key], _ lines: [String], title: String? = nil, folder: String, in choice: TerminalChoice, own: String) async throws {
+        let script = file(keys)
         do {
             try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try chatScript(lines, in: folder, shell: CLI.shell, note: note(key).path).write(to: script, atomically: true, encoding: .utf8)
+            try chatScript(lines, in: folder, shell: CLI.shell, note: note(keys).path, title: title).write(to: script, atomically: true, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         } catch { throw Failure(text: "The chat’s script could not be saved.") }
 

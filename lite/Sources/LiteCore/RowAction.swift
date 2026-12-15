@@ -3,6 +3,8 @@ public enum RowAction: Hashable, Sendable {
     case open, chat, resume, snooze, wake, clear, copyLink
     /// With the number GitHub gives the stack.
     case openStack(Int)
+    /// One row into the selection or out of it, or all out.
+    case select, unselect, unselectAll
 }
 
 extension Row {
@@ -34,6 +36,9 @@ extension Row {
         case .clear: "Clear"
         case .copyLink: "Copy link"
         case .openStack(let number): "Open stack #\(number)"
+        case .select: "Select"
+        case .unselect: "Unselect"
+        case .unselectAll: "Unselect all"
         }
     }
 }

@@ -137,6 +137,7 @@ Right-click a row, with two fingers or with Control, or press `⌘.` on the sele
 | **Clear** | `⌫` | Always, but dimmed if the row has nothing new |
 | **Copy link** | `⌘C` | Always, below a line |
 | **Open stack #12** | `⇧↵` | Only if GitHub has the PR in a stack |
+| **Select**, or **Unselect** on a selected row | `⌘→`, `⌘←` | Always, below a line. Select is dimmed while rows of another repository are selected |
 
 - The right-click selects the row. The menu is for that row, even if the list changes behind it.
 - The list stays open behind the menu. A click elsewhere or `esc` closes the menu alone.
@@ -145,6 +146,8 @@ Right-click a row, with two fingers or with Control, or press `⌘.` on the sele
 - The keys work without the menu. While it is open, `↑` `↓` or `J` `K` and `↵` choose an entry, `esc` closes the menu alone, and macOS keeps `⌫` and `⌘⌫` to itself. `J` and `K` move as in the list: they never jump to an entry by its first letter, and the list behind does not move.
 - VoiceOver offers the same entries as actions of the row.
 - It is the menu of macOS, so it looks and behaves like the ones in other apps.
+- On a row that is one of several selected rows, the menu is for all of them: **Open 3 PRs**, **Chat about 3 PRs**, **Snooze 3 PRs, 24 hours** (Reviews only; **Wake 3 PRs** if all are snoozed), **Clear 2 PRs** (only those with news count; dimmed if none has any), **Copy 3 links**, **Open stack #12** if all of them are in that stack, then **Unselect** and **Unselect all**. On a row that is not selected it is the menu of that row alone.
+- **Unselect all** shows no key in the menu: `esc` closes the menu first.
 - It replaced swiping, decided on 2026-12-14. Chat, Snooze and Clear were buttons behind a row that you swiped aside. A row had room for one on each side, and nothing showed that they were there. The menu lists everything, with its key. A row no longer moves, and scrolling is all macOS.
 
 ### Chat
@@ -187,6 +190,22 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 - The list hangs from the middle of the notch and the indicator together, and moves along when the number gets wider, until you move or pin it.
 - The app icon is still the basketball in its hoop, and the empty list shows that hoop without the ball. The net follows a real one seen from above: each cord crosses its neighbors row by row and leaves an open ring.
 - **Glow**: when something new arrives, soft light shows along the whole edge of the notch, about 2 pt thick at the ends and 10 pt in the middle. The swell stays in the middle. Only its outline moves, in small, uneven ripples, and the shades slide through it. They go from deep orange (`#d64e12`) outside to nearly white (`#fff7ee`) right at the edge, and the white is only a touch. The pattern never repeats. Keep it thin: 17 pt was too much. It keeps going until you open the list, by click or by shortcut, and stops early if you deal with everything new on GitHub. If you are in the list already: about 7 s, then it stops. A pinned list that does not have the keys counts as one you do not look at, so the glow goes on until you click it or press the shortcut. Reduce Motion: the light stays still. No glow on first launch.
+### Selecting several rows
+
+To open, chat about, snooze, clear or copy several PRs at once.
+
+- `⌘→` selects the row under the cursor and `⌘←` unselects it. `⌘`-click selects a row or unselects it. `⇧`-click selects the rows from the cursor to the one clicked. A plain click still opens the row.
+- `⇧↑` `⇧↓` select from the cursor up or down, as in macOS lists: they start from the row where the range began, and going back shrinks it. They stop at the first and last row of the repository; in Reviewed, at the rows next to each other in one repository. The plain arrows and `J` `K` move anywhere and leave the selection alone.
+- A selected row has a small teal check on its top left corner, and a teal light spreads from it over the row and fades out. Each row has its own light, so selected rows next to each other stay apart. The cursor stays gray, under the light.
+- All selected rows are in one repository, as a chat runs in the checkout of one repository. While you select, the other repositories are dimmed to half. Selecting a row of another one beeps and says "You select in one repository at a time." in the footer.
+- A bar over the list says "3 selected in acme/web", with **Unselect all** (`esc`), and the keys that work on a selection.
+- `↵`, `⌫`, `⌘⌫` and `⌘.` act on all selected rows when the cursor is on one of them, as the menu does. Elsewhere they act on the row under the cursor.
+- `⌘C` and `⌘↵` take the selection wherever the cursor is.
+  - `⌘C` copies the links, one per line, and the footer says "3 links copied". The selection stays.
+  - `⌘↵` opens one new chat with all the links, in the checkout of the repository: `Context only. Reply "OK" and wait for my instructions.`, then the links. Its window is called "3 PRs in acme/web". It is never resumed, and a chat about one of the PRs stays its own.
+- After opening, chatting, snoozing or clearing several rows, nothing is selected.
+- The first `esc` unselects all and the next one closes the list. A pinned list only unselects.
+- Switching tabs or closing the list unselects all. Folding a repository, or closing Reviewed, unselects its rows. A PR that leaves the list on a refresh leaves the selection.
 
 ## Keys
 
@@ -195,13 +214,16 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | Anywhere in macOS | `⌃⌥⌘P` (can be changed) | Open or close the list; go to it if it is pinned |
 | List | `↑` `↓` or `K` `J` | Move |
 | List | `↵` | Open the PR or the comment on GitHub, close the list unless it is pinned |
-| List | `⌘↵` | Chat about the PR, or resume its chat |
+| List | `⌘↵` | Chat about the PR, or resume its chat; with rows selected, one new chat about all of them |
 | List | `⇧↵` | Open the stack of the PR on GitHub, close the list unless it is pinned |
-| List | `⌘C` | Copy the link of the PR |
+| List | `⌘C` | Copy the link of the PR, or of all selected PRs |
 | Reviews | `⌘⌫` | Snooze the PR, or wake it |
 | List | `⌘.` | Open the menu of the row |
 | List | `⌫` | Clear the news of the row |
-| List | `←` `→` | Fold the repository, or open it again |
+| List | `⇧↑` `⇧↓` | Select the rows above or below, in the same repository |
+| List | `⌘→` `⌘←` | Select the row, or unselect it |
+| List | `⌘`-click, `⇧`-click | Select a row or unselect it; select the rows up to it |
+| List, on a repository | `←` `→` | Fold the repository, or open it again |
 | List, on a repository | `↵` | The same |
 | List | `⌘1` `⌘2` | Go to Reviews or Mine |
 | Reviews | `Space` | Open or close Reviewed |
@@ -209,7 +231,7 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 | List | `?` | Show or hide the keys in the footer |
 | List, Settings | `⌘,` | Switch between list and Settings |
 | List, Settings | `⌘P` | Pin the list, or unpin it |
-| List, Settings | `esc` | Close the list unless it is pinned; in Settings, back to the list |
+| List, Settings | `esc` | Unselect all if rows are selected; else close the list unless it is pinned; in Settings, back to the list |
 | List, Settings | `⌘W` | Close the list unless it is pinned |
 
 - Only `⌃⌥⌘P` is global. The others work only while the list has the keys.
@@ -218,7 +240,8 @@ A ring with a dot of light in it, and the number beside it. On a 100-unit grid: 
 - A new shortcut needs at least two modifiers, one of them `⌃` or `⌘`. Compare it with `CopySymbolicHotKeys` and refuse the ones macOS uses. `RegisterEventHotKey` does not report a clash: it accepted `⌘Space` in the test.
 - The list is a non-activating `NSPanel` that takes the keys when it opens and gives them back on close. Pinned, it loses them to what you click, and takes them again on a click or the shortcut.
 - The footer only says "`?` to see shortcuts". `?` or a click on it lists all keys there, until you press it again or close the list. Each key keeps its place. What the selected row cannot do is dimmed.
-- `⌘C` says "Link copied" in the footer for two seconds. On a heading it does nothing, and the clipboard stays as it was.
+- `⌘C` says "Link copied" in the footer for two seconds. On a heading it does nothing, and the clipboard stays as it was, unless rows are selected.
+- `←` `→` only fold on a heading. On a row they do nothing, since `⌘←` `⌘→` select.
 - The arrow keys stop at the headings too.
 - Other hints sit next to what they do: tabs, Reviewed row, selected row. The icons of the pin, Refresh and Settings turn into their keys while `⌘` is held.
 - Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.

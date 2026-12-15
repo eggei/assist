@@ -36,6 +36,13 @@ enum Pictures {
         try panel("list-keys-heading") { $0.selected = .repository("acme/api"); $0.toggleKeys() }
         try panel("list-keys-scrolls", maxHeight: 420) { $0.toggleKeys() }
         try panel("list-copied") { $0.pretend(hasCopied: true) }
+        for dark in [false, true] {
+            // Three in acme/web, the cursor on the last.
+            try panel("list-selected" + (dark ? "-dark" : ""), dark: dark) {
+                $0.pretend(selecting: [Key("acme/web", 497), Key("acme/web", 496), Key("acme/web", 495)])
+                $0.selected = .row(Key("acme/web", 495))
+            }
+        }
         try panel("list-keys-copied") { $0.toggleKeys(); $0.pretend(hasCopied: true) }
         try panel("list-scrolls", maxHeight: 420)
         try panel("list-command") { $0.holdsCommand = true }
