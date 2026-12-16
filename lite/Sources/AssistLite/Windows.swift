@@ -159,6 +159,8 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
     private let panel = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
     private let pill = Windows.overlay(), glow = Windows.overlay(), shade = Windows.overlay(), last = Windows.overlay()
     private var item: NSStatusItem?
+    /// How often the list waited for a new icon.
+    private var waits = 0
     private var panelHeight: CGFloat = 0
     /// While the list changes its height, the window has room for all of it, and the list alone moves. Two things that move together never meet exactly.
     private var isRoomy = false
@@ -169,6 +171,8 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
     private var space: CGFloat = 0
     /// From the top left corner of the list to the mouse that drags it.
     private var grip: CGSize?
+    /// Where the open list hangs. Nil while it is closed, or where you put it.
+    private var hang: Hang?
     private var closedAt = Date.distantPast
     private var monitors: [Any] = []
 
@@ -270,6 +274,7 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
         if let shape {
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
+            waits = 0
             pill.setFrame(shape, display: true)
             pill.orderFrontRegardless()
             updateGlow(shape)
@@ -344,13 +349,14 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
                 grip = nil
                 isRoomy = false
             }
+            hang = nil
             return
         }
         // A pinned list is over the windows of other apps, but under the menu bar, the Dock and what macOS asks. The shade is always behind it.
         let isPinned = model.isPinned
         let level: NSWindow.Level = isPinned ? .floating + 1 : .statusBar + 3
         if panel.level != level { (panel.level, shade.level) = (level, isPinned ? .floating : .mainMenu + -1) }
-        // Open already: the indicator got wider or narrower or went to the menu bar, or the screens changed.
+        // Open already: the indicator went to the notch or to the menu bar, or the screens changed.
         if panel.isVisible { return arrange() }
         guard let place = place() else { return }
         space = place.space
@@ -416,6 +422,7 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
     /// The top left corner of the list, and the space below it: where you put it, or else under the notch or the icon.
     private func place() -> (corner: CGPoint, space: CGFloat)? {
         if let corner = model.corner {
+            hang = nil
             let spot = spot(corner)
             return (spot.corner, spot.height)
         }
@@ -423,12 +430,19 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
         if let shape, let notch {
             (anchor, screen) = (shape, notch.screen)
         } else if let window = item?.button?.window, let on = window.screen ?? NSScreen.main {
+            // A new icon gets its place in the menu bar a moment later. Not forever: a list in the wrong place is better than none.
+            if window.frame.midY < on.frame.midY, waits < 40 {
+                waits += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.updatePanel() }
+                return nil
+            }
             (anchor, screen) = (window.frame, on.frame)
         } else {
             return nil
         }
-        let x = min(max(anchor.midX - PanelView.width / 2, screen.minX + 8), screen.maxX - PanelView.width - 8), top = anchor.minY - 8
-        return (CGPoint(x: x.rounded(), y: top), max(300, top - screen.minY - 24))
+        let hang = Hang(under: anchor, isAtNotch: shape != nil, width: PanelView.width, on: screen).keeping(hang), top = anchor.minY - 8
+        self.hang = hang
+        return (CGPoint(x: hang.x, y: top), max(300, top - screen.minY - 24))
     }
 
     private func spot(_ corner: CGPoint) -> Spot {

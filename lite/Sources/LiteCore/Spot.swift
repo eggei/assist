@@ -40,3 +40,23 @@ public struct Spot: Equatable, Sendable {
     private static func way(_ a: CGPoint, _ b: CGPoint) -> CGFloat { (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) }
     private static func area(_ part: CGRect) -> CGFloat { part.isNull ? 0 : part.width * part.height }
 }
+
+/// Where the list hangs that you did not move: centered under the notch or the icon as they were when it opened.
+/// They get wider and narrower with their number, and the list must not slide away under the pointer.
+public struct Hang: Equatable, Sendable {
+    /// The left edge of the list.
+    public let x: CGFloat
+    private let screen: CGRect
+    private let isAtNotch: Bool
+
+    public init(under anchor: CGRect, isAtNotch: Bool, width: CGFloat, on screen: CGRect) {
+        x = min(max(anchor.midX - width / 2, screen.minX + 8), screen.maxX - width - 8).rounded()
+        (self.screen, self.isAtNotch) = (screen, isAtNotch)
+    }
+
+    /// `old` while the list hangs at the same thing on the same screen, whatever its width is by now.
+    public func keeping(_ old: Hang?) -> Hang {
+        guard let old, old.screen == screen, old.isAtNotch == isAtNotch else { return self }
+        return old
+    }
+}

@@ -30,7 +30,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 - A click on the pin again unpins it and leaves it where it is. After that it closes as always.
 - Pinned or not, you can move the list by its header or by any empty part. A row, a button or the list you scroll does what it always does. The header moves it from its buttons too, because little else may be left on the screen.
 - Over the left or right edge it keeps its width, and 120 pt of it stay on the screen. Towards the bottom it gets shorter and scrolls, down to 220 pt, which is the header, one row and the footer. Further up it gets its height back. It never goes over the menu bar.
-- It keeps its top left corner when its content changes, and grows downwards.
+- It keeps its top left corner when its content changes, and grows downwards. It also stays where it opened when the number in the indicator changes or goes away. The next time it opens, it is centered again.
 - An unpinned list opens under the notch again the next time. A pinned one opens in its place when the app starts, without taking the keys. If that screen is gone, it goes to the nearest place on one that is there.
 - It is on every Space and over full-screen apps, in the same place. Pinned, it is above the windows of other apps, but below the menu bar, the Dock and the dialogs of macOS.
 - Pinning takes in no news. A dot leaves only when you open or clear its row, also on a list that is open all day.
