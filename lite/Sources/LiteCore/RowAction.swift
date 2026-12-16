@@ -33,7 +33,7 @@ extension Row {
         case .resume: "Resume Chat"
         case .snooze: "Snooze \(nap.name)"
         case .wake: "Wake now"
-        case .clear: "Clear"
+        case .clear: "Clear news"
         case .copyLink: "Copy link"
         case .openStack(let number): "Open stack #\(number)"
         case .select: "Select"

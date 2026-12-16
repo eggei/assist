@@ -33,6 +33,15 @@ import Testing
         #expect(Set(selection.keys) == [web[0], web[1]])
     }
 
+    @Test func aRefusedRowSaysWhatToDoFirst() {
+        var selection = Selection()
+        #expect(selection.refusal == nil)
+        _ = selection.add(web[0])
+        let added = selection.add(api)
+        #expect(!added)
+        #expect(selection.refusal == "Unselect acme/web first")
+    }
+
     @Test func aRangeKeepsWhatWasSelectedBefore() {
         var selection = Selection()
         let r5 = selection.add(web[0])
@@ -198,13 +207,13 @@ import Testing
     /// Clear counts only the rows with news, and is dimmed without any.
     @Test func clearCountsTheRowsWithNews() {
         let rows = [row(1, isNew: true), row(2), row(3, isNew: true)]
-        #expect(selection(rows).word(for: .clear, among: rows, nap: .day) == "Clear 2 PRs")
+        #expect(selection(rows).word(for: .clear, among: rows, nap: .day) == "Clear news on 2 PRs")
         #expect(selection(rows).allows(.clear, for: rows[0], among: rows))
         let calm = [row(1), row(2)]
-        #expect(selection(calm).word(for: .clear, among: calm, nap: .day) == "Clear")
+        #expect(selection(calm).word(for: .clear, among: calm, nap: .day) == "Clear news")
         #expect(!selection(calm).allows(.clear, for: calm[0], among: calm))
         let one = [row(1, isNew: true), row(2)]
-        #expect(selection(one).word(for: .clear, among: one, nap: .day) == "Clear 1 PR")
+        #expect(selection(one).word(for: .clear, among: one, nap: .day) == "Clear news on 1 PR")
     }
 
     @Test func allSnoozedWake() {
