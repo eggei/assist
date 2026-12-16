@@ -10,7 +10,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 | Mine | `⌘2` | Your own open PRs | Those with news |
 
 - One number at the notch or in the menu bar: both together. One glow, for news on either tab.
-- Each number sits on the top left corner of its tab. At zero there is none.
+- Each number stands behind the name of its tab. At zero there is none.
 - The list opens on the tab you were last on, also after a restart. The numbers say when there is news on the other one.
 - Each tab remembers its selected row while the list is open.
 - Your own PRs are only on Mine, also when someone mentions you there.
@@ -20,7 +20,7 @@ A menu bar and notch app that shows which pull requests are waiting on you, and 
 - On both tabs the PRs stand under their repository, with how many there are. The repositories are in the order of their names, so news never moves them around.
 - Inside one: first the rows with something that happened, newest first, then the rest with stacks together.
 - A click on the heading folds it, and so does `Space`, `↵` or `←` while the cursor is on it. Each tab has its own folds, and they stay until you open them again, also after a restart.
-- Folding hides rows, nothing else: the count, the glow and the dots stay as they are. A folded heading shows an orange dot and "2 new" while there are rows with a dot in it.
+- Folding hides rows, nothing else: the count, the glow and the dots stay as they are. A folded heading shows "2 new" and an orange dot, in line with the dots of the rows, while there are rows with a dot in it.
 - The list opens with the first row selected, or the first heading if everything is folded.
 
 ### Pin and move the list
@@ -122,7 +122,7 @@ A newer comment or mention brings the PR back to "Needs your attention". A merge
 - Some of them: "Part of a stack of 5 · 2 for you", dashed rail, only those PRs, in the same order.
 - One of them: a normal row with the stack icon and "in a stack".
 - Only PRs of the same group stand together, so a full stack becomes a partial one as you review it.
-- Next to "Stack of 3" is the number GitHub gives the stack. A click on it, or `⇧↵` on one of its rows, opens the stack on GitHub. That takes in no news and removes no dot.
+- Next to "Stack of 3" is the number GitHub gives the stack. A click anywhere on that line, or `⇧↵` on one of its rows, opens the stack on GitHub. That takes in no news and removes no dot.
 - PRs that only build on each other's branches, without a stack on GitHub, are shown the same way but have no number.
 
 ## Row actions
@@ -134,7 +134,7 @@ Right-click a row, with two fingers or with Control, or press `⌘.` on the sele
 | **Open on GitHub**, or **Open the comment**, or **Open the mention** | `↵` | Always. The same as a click on the row |
 | **Chat**, or **Resume Chat** | `⌘↵` | Always |
 | **Snooze 24 hours**, or **Wake now** on a snoozed row | `⌘⌫` | Reviews only, the rows of Reviewed too |
-| **Clear** | `⌫` | Always, but dimmed if the row has nothing new |
+| **Clear news** | `⌫` | Always, but dimmed if the row has nothing new |
 | **Copy link** | `⌘C` | Always, below a line |
 | **Open stack #12** | `⇧↵` | Only if GitHub has the PR in a stack |
 | **Select**, or **Unselect** on a selected row | `⌘→`, `⌘←` | Always, below a line. Select is dimmed while rows of another repository are selected |
@@ -146,7 +146,7 @@ Right-click a row, with two fingers or with Control, or press `⌘.` on the sele
 - The keys work without the menu. While it is open, `↑` `↓` or `J` `K` and `↵` choose an entry, `esc` closes the menu alone, and macOS keeps `⌫` and `⌘⌫` to itself. `J` and `K` move as in the list: they never jump to an entry by its first letter, and the list behind does not move.
 - VoiceOver offers the same entries as actions of the row.
 - It is the menu of macOS, so it looks and behaves like the ones in other apps.
-- On a row that is one of several selected rows, the menu is for all of them: **Open 3 PRs**, **Chat about 3 PRs**, **Snooze 3 PRs, 24 hours** (Reviews only; **Wake 3 PRs** if all are snoozed), **Clear 2 PRs** (only those with news count; dimmed if none has any), **Copy 3 links**, **Open stack #12** if all of them are in that stack, then **Unselect** and **Unselect all**. On a row that is not selected it is the menu of that row alone.
+- On a row that is one of several selected rows, the menu is for all of them: **Open 3 PRs**, **Chat about 3 PRs**, **Snooze 3 PRs, 24 hours** (Reviews only; **Wake 3 PRs** if all are snoozed), **Clear news on 2 PRs** (only those with news count; dimmed if none has any), **Copy 3 links**, **Open stack #12** if all of them are in that stack, then **Unselect** and **Unselect all**. On a row that is not selected it is the menu of that row alone.
 - **Unselect all** shows no key in the menu: `esc` closes the menu first.
 - It replaced swiping, decided on 2026-12-14. Chat, Snooze and Clear were buttons behind a row that you swiped aside. A row had room for one on each side, and nothing showed that they were there. The menu lists everything, with its key. A row no longer moves, and scrolling is all macOS.
 
@@ -173,6 +173,13 @@ Right-click a row, with two fingers or with Control, or press `⌘.` on the sele
 - Takes in the news of a row as if you had opened it: a comment or a mention leaves "Needs your attention", your own PR moves to the rest, and a review request only loses its dot.
 - Something new brings the row back.
 
+### Undo
+
+- After a snooze or a clear, the footer says what happened, with **Undo** (`⌘Z`), for 8 seconds: "Snoozed for 24 hours", "News cleared", or with several rows "3 PRs snoozed for 24h" and "News on 2 PRs cleared".
+- It puts back those PRs alone, and only what is still as the action left it. News that came meanwhile stays news.
+- The list goes back too: the tab, the cursor and the selected rows.
+- It is for the last snooze or clear only. Waking, opening, copying or chatting takes the offer away.
+
 ## Indicator
 
 A ring with a dot of light in it, and the number beside it. On a 100-unit grid: ring radius 44 and line 8, dot radius 19, with a halo out to 40.
@@ -196,9 +203,9 @@ To open, chat about, snooze, clear or copy several PRs at once.
 
 - `⌘→` selects the row under the cursor and `⌘←` unselects it. `⌘`-click selects a row or unselects it. `⇧`-click selects the rows from the cursor to the one clicked. A plain click still opens the row.
 - `⇧↑` `⇧↓` select from the cursor up or down, as in macOS lists: they start from the row where the range began, and going back shrinks it. They stop at the first and last row of the repository; in Reviewed, at the rows next to each other in one repository. The plain arrows and `J` `K` move anywhere and leave the selection alone.
-- A selected row has a small teal check on its top left corner, and a teal light spreads from it over the row and fades out. Each row has its own light, so selected rows next to each other stay apart. The cursor stays gray, under the light.
-- All selected rows are in one repository, as a chat runs in the checkout of one repository. While you select, the other repositories are dimmed to half. Selecting a row of another one beeps and says "You select in one repository at a time." in the footer.
-- A bar over the list says "3 selected in acme/web", with **Unselect all** (`esc`), and the keys that work on a selection.
+- A selected row has a small teal check on its top left corner, and a teal light spreads from it over the row and fades out softly. Each row has its own light, so selected rows next to each other stay apart. The cursor stays gray, under the light.
+- All selected rows are in one repository, as a chat runs in the checkout of one repository. While you select, the other repositories are dimmed to half. Selecting a row of another one beeps, and the footer says what to do: "Unselect acme/api first".
+- A bar under the list, above the footer, says "3 selected in acme/web", with **Unselect all** (`esc`), and the keys that work on a selection. On top it would push every row away from your pointer.
 - `↵`, `⌫`, `⌘⌫` and `⌘.` act on all selected rows when the cursor is on one of them, as the menu does. Elsewhere they act on the row under the cursor.
 - `⌘C` and `⌘↵` take the selection wherever the cursor is.
   - `⌘C` copies the links, one per line, and the footer says "3 links copied". The selection stays.
@@ -220,6 +227,7 @@ To open, chat about, snooze, clear or copy several PRs at once.
 | Reviews | `⌘⌫` | Snooze the PR, or wake it |
 | List | `⌘.` | Open the menu of the row |
 | List | `⌫` | Clear the news of the row |
+| List | `⌘Z` | Undo the last snooze or clear, while the footer offers it |
 | List | `⇧↑` `⇧↓` | Select the rows above or below, in the same repository |
 | List | `⌘→` `⌘←` | Select the row, or unselect it |
 | List | `⌘`-click, `⇧`-click | Select a row or unselect it; select the rows up to it |
@@ -244,6 +252,8 @@ To open, chat about, snooze, clear or copy several PRs at once.
 - `←` `→` only fold on a heading. On a row they do nothing, since `⌘←` `⌘→` select.
 - `Space` on a heading folds it or opens it again, like a click. Anywhere else it opens or closes Reviewed. Reviewed is no stop of the arrow keys.
 - The arrow keys stop at the headings too.
+- Once a key has moved the cursor, it has a thin ring, so you find it again. The mouse shows where it is itself, so the ring goes when you point at a row.
+- Every button takes clicks over 40 pt of height, also where it looks smaller.
 - Other hints sit next to what they do: tabs, Reviewed row, selected row. The icons of the pin, Refresh and Settings turn into their keys while `⌘` is held.
 - Quitting has no key: a red **Quit** button sits at the bottom right of the list and of Settings.
 
@@ -275,6 +285,8 @@ There is no daily limit in GitHub's docs; the counters start again every hour.
 5. Once a minute, or at each refresh if that is slower, read `/notifications`: a mention already read on GitHub loses its dot. GitHub asks for 60 s between calls there (`X-Poll-Interval`).
 6. Read the `X-RateLimit-*` headers. If one counter runs low, slow down by itself, and obey `Retry-After`.
 
+The age of the list and the refresh icon at the top right are one button, "18s ago" and the arrow: both refresh. Then come the pin, Settings and, while pinned, the x.
+
 **A refresh never empties the list.** The rows, the selection and the scroll position stay, and only the refresh icon turns. Changes go in when the answer arrives. "Nothing waiting" stays up too while it refreshes.
 
 The gray placeholder rows are only for the first check after sign-in, when there is no list yet. The last list is saved on this Mac, so a restart shows it right away.
@@ -289,13 +301,32 @@ Signing in does not change the limits: GitHub counts personal tokens, OAuth apps
 
 The GitHub CLI login (`gh auth token`), read at launch and after a 401, is the only way in for now. "Sign in with GitHub" (an OAuth app with device flow) can come later, if people without `gh` want the app.
 
+## Motion
+
+Things move to show what happened, and stay out of the way of your keys.
+
+| What | How |
+|---|---|
+| A row, a stack or a repository leaves or comes in: snooze, clear, wake, undo, fold, Reviewed, a refresh | It fades first, so no text runs through other text. Then the rest closes up, in 0.22 s |
+| The bar of a selection | Comes out from behind the footer |
+| The check, the light and the dimming of a selection, the orange dot, what the footer says | A short fade |
+| A count | The digits roll |
+| Settings and back | The page slides in a few points, and the list goes to its new height |
+| Opening by a click | A short fade and scale from the notch or the icon |
+| Closing | A shorter fade. The keys go to the app below at once |
+| A pressed button | Gives way a little. Rows do not |
+
+- Nothing moves for the cursor, the tabs, the keys that show while `⌘` is held, the menus, or opening with the shortcut. You do those all day.
+- Every movement starts from where things are, so the next key never waits for the last one.
+- With Reduce Motion in System Settings, everything goes to its place at once.
+
 ## Stack
 
 Swift 6, SwiftUI in AppKit windows: `NSStatusItem` for the icon, a borderless `NSPanel` at the notch, `SMAppService` for login. The notch comes from `NSScreen.safeAreaInsets` and `auxiliaryTopLeftArea` / `auxiliaryTopRightArea`. No third-party packages.
 
 The glow is worked out point by point in a small bitmap, 20 times a second. Blurring shapes with SwiftUI looked the same and took twice the work.
 
-The open list casts a large, soft shadow, strongest below it. It is a window of its own behind the list, under the menu bar, and clicks go through it. The list is the same rounded shape wherever it stands, so nothing about it changes when you move it.
+The open list casts a large, soft shadow in three layers, strongest below it. It is a window of its own behind the list, under the menu bar, and clicks go through it. It follows the height of the list in every frame. The list is the same rounded shape wherever it stands, so nothing about it changes when you move it.
 
 `assist-lite --pictures folder` draws every state with made-up PRs into PNG files, to check a change to the looks. `ASSIST_LITE_HOME` moves the saved list, to try the app without touching yours.
 
