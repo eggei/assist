@@ -80,7 +80,7 @@ struct PillView: View {
                 context.withCGContext { dot.draw(in: $0, rect: CGRect(origin: .zero, size: size), ink: .white, gray: NSColor(hex: 0x8e8e94)) }
             }
             .frame(width: 20, height: 20)
-            if let mark { Text(mark).font(.system(size: 14, weight: .semibold)).monospacedDigit().fixedSize() }
+            if let mark { Text(mark).font(.system(size: 14, weight: .semibold)).monospacedDigit().fixedSize().rolls(Int(mark) ?? 0) }
         }
         .foregroundStyle(.white).opacity(dot == .stale ? 0.55 : 1)
         .padding(.leading, 12).frame(width: PillView.wing(mark), height: height, alignment: .leading)

@@ -41,5 +41,6 @@ import Testing
         #expect(row(.commentFrom("Priya", several: true)).word(for: .open, nap: .day) == "Open the comment")
         #expect(row(.mention("Dana", inComment: true)).word(for: .open, nap: .day) == "Open the mention")
         #expect(row().word(for: .snooze, nap: .twoDays) == "Snooze 2 days")
+        #expect(row().word(for: .clear, nap: .day) == "Clear news")
     }
 }

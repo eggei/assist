@@ -5,6 +5,19 @@ struct Theme {
     /// The check of a selected row, its tick, and how strong the light from it is at its middle and at 90 pt.
     var pick, onPick: Color
     var glow: (Double, Double)
+    /// The ring of the cursor while the keyboard moves it: gray alone is too faint to follow.
+    var focus: Color
+    /// The thin edge of a picture, so a light one does not melt into the list.
+    var photo: Color
+    var edge, edgeOver, cap: Edge
+
+    /// A line of light and shadow around a button or a key, instead of a gray border.
+    struct Edge {
+        var ring: Color
+        var width: CGFloat = 1
+        var near: Color
+        var far = Color.clear
+    }
 
     static let light = Theme(
         ink: Color(hex: 0x1d1d1f), muted: Color(hex: 0x5e5e66), line: Color(hex: 0xe2e2e6), background: Color(hex: 0xf7f7f8), selected: Color(hex: 0xe3e3e8),
@@ -13,7 +26,10 @@ struct Theme {
         news: Color(hex: 0x8f3806), goodNews: Color(hex: 0x155c2d), badNews: Color(hex: 0xa11b14),
         goodTint: Color(hex: 0xd9eedf), badTint: Color(hex: 0xf6dedb), calmTint: Color(hex: 0xd8d8de), calm: Color(hex: 0x5a5a62),
         badge: Color(hex: 0xbb4a0d), onBadge: .white, track: Color(hex: 0xe6e6eb), thumb: .white,
-        pick: Color(hex: 0x007783), onPick: .white, glow: (0.30, 0.13))
+        pick: Color(hex: 0x007783), onPick: .white, glow: (0.30, 0.13), focus: Color(hex: 0x7b7b84), photo: .black.opacity(0.1),
+        edge: Edge(ring: .black.opacity(0.09), near: .black.opacity(0.12), far: .black.opacity(0.05)),
+        edgeOver: Edge(ring: .black.opacity(0.14), near: .black.opacity(0.16), far: .black.opacity(0.08)),
+        cap: Edge(ring: .black.opacity(0.22), width: 0.5, near: .black.opacity(0.12)))
     static let dark = Theme(
         ink: Color(hex: 0xededef), muted: Color(hex: 0xa3a3ab), line: Color(hex: 0x333338), background: Color(hex: 0x1f1f22), selected: Color(hex: 0x38383f),
         key: Color(hex: 0x2c2c31), keyLine: Color(hex: 0x4a4a52), good: Color(hex: 0x5fb87a), bad: Color(hex: 0xec7c74), rail: Color(hex: 0x4a4a52), dash: Color(hex: 0x6a6a73),
@@ -21,7 +37,10 @@ struct Theme {
         news: Color(hex: 0xffb48a), goodNews: Color(hex: 0x8fdfa5), badNews: Color(hex: 0xffaaa3),
         goodTint: Color(hex: 0x1f3a29), badTint: Color(hex: 0x472624), calmTint: Color(hex: 0x46464e), calm: Color(hex: 0xc4c4cb),
         badge: Color(hex: 0xff9255), onBadge: Color(hex: 0x2b1204), track: Color(hex: 0x121214), thumb: Color(hex: 0x3d3d45),
-        pick: Color(hex: 0x4fcbdb), onPick: Color(hex: 0x0b2427), glow: (0.34, 0.14))
+        pick: Color(hex: 0x4fcbdb), onPick: Color(hex: 0x0b2427), glow: (0.34, 0.14), focus: Color(hex: 0x8c8c96), photo: .white.opacity(0.1),
+        edge: Edge(ring: .white.opacity(0.1), near: .black.opacity(0.3)),
+        edgeOver: Edge(ring: .white.opacity(0.17), near: .black.opacity(0.3)),
+        cap: Edge(ring: .white.opacity(0.24), width: 0.5, near: .black.opacity(0.4)))
 
     static let orange = Color(nsColor: Hoop.ball)
     /// The light of a selected row.
@@ -31,6 +50,33 @@ struct Theme {
 
 extension EnvironmentValues {
     @Entry var theme = Theme.light
+}
+
+/// The face of a button or a key: its color, and the light around it.
+struct Raised: View {
+    var color: Color
+    var edge: Theme.Edge
+    var radius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        shape.fill(color.shadow(.drop(color: edge.near, radius: 1, y: 1)).shadow(.drop(color: edge.far, radius: 2, y: 2)))
+            .background { shape.inset(by: -edge.width / 2).stroke(edge.ring, lineWidth: edge.width) }
+    }
+}
+
+/// Where a click counts: some points more than shows, so that every button is 40 pt high for the mouse.
+struct Reach { var x: CGFloat = 0, y: CGFloat = 0 }
+
+/// A button takes no click outside its own frame. So it really is that large, and `reaching` takes the room back from around it.
+protocol ReachingStyle: ButtonStyle { var reach: Reach { get } }
+
+extension View {
+    func look(_ style: some ReachingStyle) -> some View { buttonStyle(style).reaching(style.reach) }
+    /// Inside the button.
+    func reaches(_ reach: Reach) -> some View { padding(.horizontal, reach.x).padding(.vertical, reach.y).contentShape(.rect) }
+    /// Around the button, so nothing next to it moves.
+    func reaching(_ reach: Reach) -> some View { padding(.horizontal, -reach.x).padding(.vertical, -reach.y) }
 }
 
 /// A key, such as ⌘ R, next to what it does.
@@ -46,62 +92,79 @@ struct Keys: View {
         let size: CGFloat = isSmall ? 16 : 18, radius: CGFloat = isSmall ? 4 : 5
         HStack(spacing: isSmall ? 2 : 3) {
             ForEach(Array(keys.enumerated()), id: \.offset) { _, key in
-                Text(key).font(.system(size: isSmall ? 10.5 : 11, weight: .medium)).foregroundStyle(theme.muted).lineLimit(1).fixedSize()
+                Text(key.replacing(" ", with: "\u{a0}")).font(.system(size: isSmall ? 10.5 : 11, weight: .medium)).foregroundStyle(theme.muted).lineLimit(1).fixedSize()
                     .padding(.horizontal, isSmall ? 3 : 4).frame(minWidth: size).frame(height: size)
-                    .background(theme.key, in: .rect(cornerRadius: radius))
-                    .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(theme.keyLine) }
+                    .background { Raised(color: theme.key, edge: theme.cap, radius: radius) }
             }
         }
         .accessibilityHidden(true)
     }
 }
 
-/// A button with a border.
-struct PushStyle: ButtonStyle {
+/// A button that stands out a little.
+struct PushStyle: ReachingStyle {
     @Environment(\.theme) private var theme
+    @State private var isOver = false
     var isMain = false
-    /// 24 pt, with a key at its end.
+    /// 26 pt, with a key at its end.
     var isSmall = false
+    /// An icon or a key at one of its ends needs less room than a word.
+    var start: CGFloat?
+    var end: CGFloat?
+    private var height: CGFloat { isMain ? 32 : isSmall ? 26 : 28 }
+    var reach: Reach { Reach(y: (40 - height) / 2) }
 
     func makeBody(configuration: Configuration) -> some View {
+        let radius: CGFloat = isSmall ? 9 : 7
         configuration.label.font(.system(size: 12, weight: isSmall ? .medium : .semibold)).lineLimit(1).fixedSize()
             .foregroundStyle(isMain ? theme.background : theme.ink)
-            .padding(.leading, isSmall ? 9 : 11).padding(.trailing, isSmall ? 6 : 11).frame(height: isMain ? 32 : isSmall ? 24 : 28)
-            .background(isMain ? theme.ink : theme.button, in: .rect(cornerRadius: 7))
-            .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(isMain ? theme.ink : theme.keyLine) }
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .padding(.leading, start ?? (isSmall ? 10 : 11)).padding(.trailing, end ?? (isSmall ? 5 : 11)).frame(height: height)
+            .background {
+                if isMain { RoundedRectangle(cornerRadius: radius).fill(theme.ink) } else { Raised(color: theme.button, edge: isOver ? theme.edgeOver : theme.edge, radius: radius) }
+            }
+            .modifier(Press(isPressed: configuration.isPressed))
+            .reaches(reach).onHover { isOver = $0 }
     }
 }
 
 /// Quits the app, from the bottom right of the list and of Settings. It has no key, so nothing quits by accident.
 struct QuitButton: View {
-    var body: some View { Button("Quit") { NSApp.terminate(nil) }.buttonStyle(Style()).help("Quit assist lite").accessibilityLabel("Quit assist lite") }
+    var body: some View { Button("Quit") { NSApp.terminate(nil) }.look(Style()).help("Quit assist lite").accessibilityLabel("Quit assist lite") }
 
-    private struct Style: ButtonStyle {
+    private struct Style: ReachingStyle {
+        let reach = Reach(y: 6)
         func makeBody(configuration: Configuration) -> some View {
             configuration.label.font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize().foregroundStyle(.white)
-                .padding(.horizontal, 9).frame(height: 22).background(Theme.red, in: .rect(cornerRadius: 6))
-                .contentShape(.rect).opacity(configuration.isPressed ? 0.7 : 1)
+                .padding(.horizontal, 11).frame(height: 28).background(Theme.red, in: .rect(cornerRadius: 7))
+                .modifier(Press(isPressed: configuration.isPressed)).reaches(reach)
         }
     }
 }
 
 /// A button that only shows its shape under the pointer.
-struct QuietStyle: ButtonStyle {
+struct QuietStyle: ReachingStyle {
     @Environment(\.theme) private var theme
     @State private var isOver = false
     var radius: CGFloat = 7
+    /// How far a click counts around it.
+    var reach = Reach()
+    /// Not for a whole line of the list.
+    var givesWay = true
+    /// One of the icons in the header, 32 pt with 8 pt between them.
+    @MainActor static let icon = QuietStyle(radius: 6, reach: Reach(x: 4, y: 4))
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.contentShape(.rect)
+        configuration.label
             .background(isOver || configuration.isPressed ? theme.selected : .clear, in: .rect(cornerRadius: radius))
-            .onHover { isOver = $0 }
+            .modifier(Press(isPressed: givesWay && configuration.isPressed))
+            .reaches(reach).onHover { isOver = $0 }
     }
 }
 
 struct SwitchStyle: ToggleStyle {
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var isStill
 
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
@@ -109,6 +172,7 @@ struct SwitchStyle: ToggleStyle {
                 configuration.label.frame(maxWidth: .infinity, alignment: .leading)
                 Capsule().fill(configuration.isOn ? theme.on : theme.off).frame(width: 40, height: 24)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) { Circle().fill(.white).shadow(color: .black.opacity(0.3), radius: 1, y: 1).padding(2) }
+                    .animation(isStill ? nil : Motion.glide(0.18), value: configuration.isOn)
                     .opacity(isEnabled ? 1 : 0.45)
             }
             .contentShape(.rect)
@@ -120,7 +184,7 @@ struct SwitchStyle: ToggleStyle {
 
 /// The line icons of the design, on a 24-unit grid.
 struct Mark: Shape {
-    enum Kind { case settings, refresh, stack, repository, link, open, chain, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose, pin }
+    enum Kind { case settings, refresh, stack, repository, link, open, chain, back, caret, again, mention, comment, check, changes, clock, draft, cross, warning, moon, sun, quiet, choose, pin, copy }
     var kind: Kind
 
     func path(in rect: CGRect) -> Path {
@@ -196,18 +260,23 @@ struct Mark: Shape {
         case .pin:
             line((8, 3.5), (9.5, 3.5), (9.5, 10), (6, 15), (18, 15), (14.5, 10), (14.5, 3.5), (16, 3.5), (8, 3.5))
             line((12, 15), (12, 21))
+        case .copy:
+            p.addRect(CGRect(x: 9, y: 9, width: 11, height: 11))
+            line((15, 5), (15, 4), (4, 4), (4, 15), (5, 15))
         }
         return p.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
     }
 }
 
 struct Icon: View {
+    /// How thick its lines are, as thick as those of the text beside it.
+    enum Weight: CGFloat { case regular = 1.2, semibold = 1.5, large = 1.75 }
     var kind: Mark.Kind
     var size: CGFloat
-    var weight: CGFloat = 2
+    var weight = Weight.regular
 
     var body: some View {
-        Mark(kind: kind).stroke(style: StrokeStyle(lineWidth: weight * size / 24, lineCap: .round, lineJoin: .round))
+        Mark(kind: kind).stroke(style: StrokeStyle(lineWidth: weight.rawValue, lineCap: .round, lineJoin: .round))
             .frame(width: size, height: size).accessibilityHidden(true)
     }
 }

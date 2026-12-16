@@ -29,6 +29,7 @@ final class Avatars {
 struct Avatar: View {
     var login: String
     var url: URL?
+    @Environment(\.theme) private var theme
     private static let colors = [0x3f6fb5, 0x8a5a9e, 0x2f7d74, 0x7a6a2c, 0xa3592f, 0x56616f, 0x4d7a3a, 0x9a4a6b].map { Color(hex: $0) }
 
     /// "dana-k" becomes "DK", "dana" "DA".
@@ -46,6 +47,6 @@ struct Avatar: View {
                     .background(Avatar.colors[login.unicodeScalars.reduce(0) { $0 + Int($1.value) } % Avatar.colors.count])
             }
         }
-        .frame(width: 24, height: 24).clipShape(.circle).accessibilityHidden(true)
+        .frame(width: 24, height: 24).clipShape(.circle).overlay { Circle().strokeBorder(theme.photo) }.accessibilityHidden(true)
     }
 }

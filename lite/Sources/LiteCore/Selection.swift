@@ -18,6 +18,8 @@ public struct Selection: Equatable, Sendable {
     public func contains(_ key: Key) -> Bool { keys.contains(key) }
     /// Only rows of the repository that is selected in already.
     public func allows(_ key: Key) -> Bool { repository.map { $0 == key.repo } ?? true }
+    /// What to do first, when a row of another repository is refused.
+    public var refusal: String? { repository.map { "Unselect \($0) first" } }
 
     /// ⌘→ or ⌘-click. False for a row of another repository.
     public mutating func add(_ key: Key) -> Bool {
@@ -134,7 +136,7 @@ extension Selection {
         case .wake: return "Wake \(n) PRs"
         case .clear:
             let news = rows.count(where: \.isClearable)
-            return news == 0 ? "Clear" : news == 1 ? "Clear 1 PR" : "Clear \(news) PRs"
+            return news == 0 ? "Clear news" : "Clear news on \(news) \(news == 1 ? "PR" : "PRs")"
         case .copyLink: return "Copy \(n) links"
         case .openStack(let number): return "Open stack #\(number)"
         case .select: return "Select"

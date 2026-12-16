@@ -80,3 +80,31 @@ private func spot(_ x: CGFloat, _ y: CGFloat, on screens: [CGRect] = [laptop]) -
         #expect(try JSONDecoder().decode(Memory.self, from: JSONSerialization.data(withJSONObject: old)).pinnedAt == nil)
     }
 }
+
+@Suite struct Hanging {
+    /// The notch with the indicator on its left, or the icon in the menu bar.
+    private func hang(from left: CGFloat, to end: CGFloat = 1000, isAtNotch: Bool = true, on screen: CGRect = laptop) -> Hang {
+        Hang(under: CGRect(x: left, y: 1130, width: end - left, height: 39), isAtNotch: isAtNotch, width: 460, on: screen)
+    }
+
+    @Test func itOpensCentered() { #expect(hang(from: 800).x == 670) }
+
+    @Test func itStaysOnTheScreen() {
+        #expect(hang(from: 0, to: 60).x == 8)
+        #expect(hang(from: 1740, to: 1800).x == 1332)
+    }
+
+    @Test func itKeepsItsPlaceWhenTheNumberGoesOrComesBack() {
+        let open = hang(from: 760), cleared = hang(from: 780).keeping(open), undone = hang(from: 760).keeping(cleared)
+        #expect(hang(from: 780).x != open.x)
+        #expect([cleared.x, undone.x] == [open.x, open.x])
+    }
+
+    @Test func openedAgainItIsCenteredAgain() { #expect(hang(from: 780).keeping(nil).x == 660) }
+
+    @Test func itMovesWithTheIndicatorToTheMenuBarOrAnotherScreen() {
+        let open = hang(from: 760), icon = hang(from: 1400, to: 1440, isAtNotch: false), other = hang(from: 2500, to: 2600, on: right)
+        #expect(icon.keeping(open) == icon)
+        #expect(other.keeping(open) == other)
+    }
+}

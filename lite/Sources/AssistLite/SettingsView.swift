@@ -5,35 +5,43 @@ struct SettingsPage: View {
     var model: AppModel
     var maxHeight: CGFloat
     @Environment(\.theme) private var theme
-    @State private var contentHeight: CGFloat = 0
+    @State private var contentHeight: CGFloat
+    private static let frame: CGFloat = 91
+
+    init(model: AppModel, maxHeight: CGFloat) {
+        (self.model, self.maxHeight) = (model, maxHeight)
+        // It goes on from the height of the list.
+        _contentHeight = State(initialValue: max(0, model.height - SettingsPage.frame))
+    }
 
     var body: some View {
         HStack {
-            Button { model.page = .list } label: {
-                HStack(spacing: 5) { Icon(kind: .back, size: 15); Text("Settings") }
-                    .font(.system(size: 14, weight: .semibold)).padding(.leading, 5).padding(.trailing, 8).frame(height: 28)
+            Button { model.turn(to: .list) } label: {
+                HStack(spacing: 5) { Icon(kind: .back, size: 15, weight: .large); Text("Settings") }
+                    .font(.system(size: 14, weight: .semibold)).padding(.leading, 5).padding(.trailing, 9).frame(height: 32)
             }
-            .buttonStyle(QuietStyle()).accessibilityLabel("Back to the list")
+            .look(QuietStyle.icon).accessibilityLabel("Back to the list")
             Spacer()
             Keys("esc")
             Text("back").font(.system(size: 12)).foregroundStyle(theme.muted)
             if model.isPinned { CloseButton(model: model) }
         }
-        .padding(.leading, 8).padding(.trailing, model.isPinned ? 8 : 16).frame(height: 44)
+        .padding(.leading, 8).padding(.trailing, model.isPinned ? 8 : 16).frame(height: 50)
         .modifier(Handle(model: model))
 
         // As tall as it is, until the screen ends.
         ScrollView {
-            VStack(spacing: 0) { groups }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            VStack(spacing: 0) { groups }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { new in withAnimation(model.motion?.animation) { contentHeight = new } }
+                .modifier(Arrives(x: 8, animation: model.motion == nil ? nil : Motion.glide(0.18)))
         }
-        .scrollBounceBehavior(.basedOnSize).frame(height: min(contentHeight, maxHeight - 85))
+        .scrollBounceBehavior(.basedOnSize).frame(height: min(contentHeight, maxHeight - SettingsPage.frame))
 
         HStack {
             Text("assist lite \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")").foregroundStyle(theme.muted)
             Spacer()
             QuitButton()
         }
-        .font(.system(size: 12)).padding(.horizontal, 16).frame(height: 41)
+        .font(.system(size: 12)).padding(.horizontal, 16).frame(height: 40).padding(.top, 1)
         .overlay(alignment: .top) { theme.line.frame(height: 1) }
     }
 
@@ -70,7 +78,10 @@ struct SettingsPage: View {
                 GridRow { pair("Fold, unfold", "Space", "←", "→"); pair("Show shortcuts", "?") }
                 GridRow { pair("Open the menu", "⌘ ."); pair("Pin, unpin", "⌘ P") }
                 GridRow { pair("Select", "⇧ ↑", "⇧ ↓"); pair("Select, unselect", "⌘ →", "⌘ ←") }
-                if !model.isPinned { GridRow { pair("Close", "esc", "⌘ W") } }
+                GridRow {
+                    if !model.isPinned { pair("Close", "esc", "⌘ W") }
+                    pair("Undo", "⌘ Z")
+                }
             }
             .padding(.init(top: 5, leading: 16, bottom: 6, trailing: 16))
         }
@@ -88,7 +99,7 @@ struct SettingsPage: View {
             .padding(.horizontal, 16).padding(.vertical, 9)
             HStack(spacing: 16) {
                 name("GitHub", account).frame(maxWidth: .infinity, alignment: .leading)
-                if model.isSignedOut { Button("Sign in") { model.page = .list }.buttonStyle(PushStyle()) }
+                if model.isSignedOut { Button("Sign in to GitHub") { model.turn(to: .list) }.look(PushStyle()) }
             }
             .padding(.horizontal, 16).padding(.vertical, 9)
         }
@@ -107,7 +118,7 @@ struct SettingsPage: View {
         if model.atNotch {
             HStack(spacing: 16) {
                 name("See the glow", "Lights up the notch for 7 seconds.").frame(maxWidth: .infinity, alignment: .leading)
-                Button("Show the glow") { model.tryGlow() }.buttonStyle(PushStyle())
+                Button("Show the glow") { model.tryGlow() }.look(PushStyle())
             }
             .padding(.horizontal, 16).padding(.vertical, 9)
         }
@@ -150,8 +161,8 @@ struct SettingsPage: View {
     }
 
     private func choice(_ title: String, _ value: String, @ViewBuilder _ items: () -> some View) -> some View {
-        Menu(content: items) { HStack(spacing: 6) { Text(value); Icon(kind: .choose, size: 11, weight: 2.6) } }
-            .menuStyle(.button).menuIndicator(.hidden).buttonStyle(PushStyle()).fixedSize().accessibilityLabel("\(title), \(value)")
+        Menu(content: items) { HStack(spacing: 6) { Text(value); Icon(kind: .choose, size: 11, weight: .semibold) } }
+            .menuStyle(.button).menuIndicator(.hidden).look(PushStyle(end: 8)).fixedSize().accessibilityLabel("\(title), \(value)")
     }
 
     private func field(_ title: String, text: Binding<String>, hint: String) -> some View {
@@ -172,15 +183,15 @@ struct SettingsPage: View {
             case .off:
                 name("Open the list", "Works in any app.").frame(maxWidth: .infinity, alignment: .leading)
                 Keys(model.shortcut.keys)
-                Button("Change") { model.startRecording() }.buttonStyle(PushStyle()).accessibilityLabel("Change the shortcut")
+                Button("Change shortcut") { model.startRecording() }.look(PushStyle())
             case .waiting:
                 name("Open the list", "Press the new keys, or **esc** to cancel.").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Waiting for keys").font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 28)
+                Text("Waiting for keys…").font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 28)
                     .background(theme.button, in: .rect(cornerRadius: 7)).overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(theme.ink, lineWidth: 2) }
             case .refused(let why):
                 name("Open the list", why).frame(maxWidth: .infinity, alignment: .leading)
-                Button("Try again") { model.startRecording() }.buttonStyle(PushStyle())
-                Button("Cancel") { model.stopRecording() }.buttonStyle(PushStyle())
+                Button("Try again") { model.startRecording() }.look(PushStyle())
+                Button("Cancel") { model.stopRecording() }.look(PushStyle())
             }
         }
     }

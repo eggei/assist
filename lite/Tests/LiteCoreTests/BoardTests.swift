@@ -495,3 +495,110 @@ private struct World {
         #expect(world.board.reviewed[0].isClearable == false)
     }
 }
+
+@Suite struct Undoing {
+    /// Runs an action on rows, and returns the way back.
+    private func undo(_ world: inout World, _ keys: [Key], _ action: (inout Memory, Snapshot) -> Void) -> Undo {
+        let before = world.memory
+        action(&world.memory, world.snapshot)
+        return Undo("Done", of: keys, from: before, to: world.memory)
+    }
+
+    @Test func aSnoozedPullComesBackAsItWas() {
+        var world = World()
+        let key = world.request(1)
+        let before = world.refresh().row(key)
+        let undo = undo(&world, [key]) { memory, _ in memory.snooze(key, for: .day, now: at(1)) }
+        #expect(world.board.count == 0)
+        undo.putBack(in: &world.memory)
+        #expect(world.refresh(2).row(key) == before)
+    }
+
+    @Test func clearedNewsComesBackWithItsDot() {
+        var world = World()
+        world.refresh()
+        let commented = world.reviewedPull(1), asked = world.request(2, updated: 1)
+        world.comment(commented, 2)
+        let before = world.refresh(3), rows = [commented, asked].map { before.row($0)! }
+        #expect(rows.map(\.isNew) == [true, true])
+        let undo = undo(&world, rows.map(\.id)) { memory, snapshot in for row in rows { memory.open(row, in: snapshot) } }
+        #expect(world.board.attention.isEmpty)
+        undo.putBack(in: &world.memory)
+        #expect(world.board.row(commented) == rows[0])
+        #expect(world.board.row(asked) == rows[1])
+    }
+
+    @Test func theNewsOnYourOwnPullComesBack() {
+        var world = World()
+        world.refresh()
+        let key = world.add(1)
+        world.snapshot.mine.insert(key)
+        world.snapshot.states[key] = PullState(head: "a", merge: .conflicts)
+        let row = world.refresh(1).news[0]
+        let undo = undo(&world, [key]) { $0.open(row, in: $1) }
+        #expect(world.refresh(2).news.isEmpty)
+        undo.putBack(in: &world.memory)
+        #expect(world.refresh(3).news == [row])
+    }
+
+    /// The list can refresh between the action and ⌘Z.
+    @Test func whatCameMeanwhileStays() {
+        var world = World()
+        world.refresh()
+        let cleared = world.reviewedPull(1), other = world.reviewedPull(2)
+        world.comment(cleared, 2)
+        let row = world.refresh(3).row(cleared)!
+        let undo = undo(&world, [cleared]) { $0.open(row, in: $1) }
+        world.comment(cleared, 4)
+        world.comment(other, 4)
+        world.refresh(5)
+        undo.putBack(in: &world.memory)
+        let board = world.refresh(6)
+        #expect(Set(board.attention.map(\.id)) == [cleared, other])
+        #expect(board.row(cleared)?.url == row.url, "opens the oldest comment again")
+    }
+
+    /// It was snoozed, the time ran out or you woke it: there is nothing left to undo.
+    @Test func whatChangedSinceIsLeftAlone() {
+        var world = World()
+        let key = world.request(1)
+        world.refresh()
+        let undo = undo(&world, [key]) { memory, _ in memory.snooze(key, for: .fourHours, now: at(1)) }
+        world.refresh(242)
+        undo.putBack(in: &world.memory)
+        #expect(world.board.row(key)?.isNew == true)
+    }
+
+    @Test func aPullThatLeftDoesNotComeBack() {
+        var world = World()
+        let key = world.request(1)
+        world.refresh()
+        let undo = undo(&world, [key]) { memory, _ in memory.snooze(key, for: .day, now: at(1)) }
+        world.snapshot.requested.remove(key)
+        world.refresh(2)
+        undo.putBack(in: &world.memory)
+        #expect(world.refresh(3).rows.isEmpty)
+        #expect(world.memory.requests.isEmpty)
+    }
+
+    @Test func theFooterSaysWhatHappened() {
+        #expect(Nap.day.done(1) == "Snoozed for 24 hours")
+        #expect(Nap.twoDays.done(3) == "3 PRs snoozed for 2d")
+        #expect(clearedText(1, ofSelection: false) == "News cleared")
+        #expect(clearedText(1, ofSelection: true) == "News on 1 PR cleared")
+        #expect(clearedText(2, ofSelection: true) == "News on 2 PRs cleared")
+    }
+}
+
+@Suite struct Ages {
+    private func age(_ seconds: Double) -> Age { Age(of: start, now: start.addingTimeInterval(seconds)) }
+
+    @Test func theHeaderIsShort() {
+        #expect([2, 12, 250, 7300].map { age($0).short } == ["just now", "12s\u{a0}ago", "4m\u{a0}ago", "2h\u{a0}ago"])
+        #expect(age(-3).short == "just now", "the clock of the Mac was set back")
+    }
+
+    @Test func aSentenceDoesNotCountSeconds() {
+        #expect([12, 250, 7300].map { age($0).long } == ["less than a minute ago", "4 min ago", "2 h ago"])
+    }
+}
