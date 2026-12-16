@@ -80,7 +80,7 @@ enum Terminal {
         if Bundle(url: app)?.bundleIdentifier == ghostty, await runs(inGhostty: script) { return }
         do {
             _ = try await NSWorkspace.shared.open([script], withApplicationAt: app, configuration: .init())
-        } catch { throw Failure(text: "\(name(app)) did not open.") }
+        } catch { throw Failure(text: "\(name(app)) didn’t open. Choose another terminal, or open \(name(app)) and try the chat again.") }
     }
 
     private static let ghostty = "com.mitchellh.ghostty"

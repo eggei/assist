@@ -36,32 +36,119 @@ private final class KeyPanel: OverlayPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// The wide, soft shadow behind the list, on top of the small one macOS draws.
+/// The shadow behind the list: a close one, one that lifts it, and a wide, soft one. macOS would draw its own around the window, which is taller than the list while that moves.
 private final class ShadeView: NSView {
     static let margin: CGFloat = 170
-    private let shade = CALayer()
+    private let shades = [(2.0, 6.0, 0.12), (12, 32, 0.2), (32, 90, 0.38)].map { down, blur, strength in
+        let shade = CALayer()
+        shade.shadowOpacity = Float(strength)
+        // As in CSS, where the blur is twice as wide.
+        shade.shadowRadius = blur / 2
+        shade.shadowOffset = CGSize(width: 0, height: -down)
+        return shade
+    }
+    /// Nothing under the list itself, which shines through while it fades.
+    private let hole = CAShapeLayer()
+
+    /// How tall the list is. It hangs from the top.
+    var height: CGFloat = 0 { didSet { if height != oldValue { draw() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
-        shade.shadowOpacity = 0.6
-        shade.shadowRadius = 50
-        shade.shadowOffset = CGSize(width: 0, height: -28)
-        layer?.addSublayer(shade)
+        hole.fillRule = .evenOdd
+        layer?.mask = hole
+        for shade in shades { layer?.addSublayer(shade) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    /// The list is the window without its margin.
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
-        let list = bounds.insetBy(dx: ShadeView.margin, dy: ShadeView.margin)
+        draw()
+    }
+
+    private func draw() {
+        let m = ShadeView.margin, list = CGRect(x: m, y: bounds.height - m - height, width: bounds.width - 2 * m, height: height)
         guard list.width > 28, list.height > 28 else { return }
+        let path = CGPath(roundedRect: list, cornerWidth: 14, cornerHeight: 14, transform: nil), around = CGMutablePath()
+        around.addRect(bounds)
+        around.addPath(path)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        shade.frame = bounds
-        shade.shadowPath = CGPath(roundedRect: list, cornerWidth: 14, cornerHeight: 14, transform: nil)
+        for shade in shades {
+            shade.frame = bounds
+            shade.shadowPath = path
+        }
+        hole.frame = bounds
+        hole.path = around
         CATransaction.commit()
+    }
+}
+
+/// The list grows out of the notch, and goes back into it, together with its shadow.
+@MainActor
+private enum Entrance {
+    static let comes: TimeInterval = 0.18, leaves: TimeInterval = 0.12
+
+    /// `top` is how far the top of the list is below the top of `view`.
+    static func play(_ view: NSView?, top: CGFloat = 0, leaving: Bool = false) {
+        guard let view, let layer = view.layer else { return }
+        // Around the middle of the top edge of the list.
+        let x = view.frame.midX - layer.position.x, y = view.frame.maxY - top - layer.position.y, size = leaving ? 0.985 : 0.97
+        let small = CATransform3DTranslate(CATransform3DScale(CATransform3DMakeTranslation(x, y, 0), size, size, 1), -x, -y, 0)
+        let scale = CABasicAnimation(keyPath: "transform"), fade = CABasicAnimation(keyPath: "opacity"), both = CAAnimationGroup()
+        if leaving { (scale.toValue, fade.toValue) = (small, 0) } else { (scale.fromValue, fade.fromValue) = (small, 0) }
+        both.animations = [scale, fade]
+        both.duration = leaving ? leaves : comes
+        both.timingFunction = leaving ? CAMediaTimingFunction(name: .easeOut) : Motion.timing
+        both.isRemovedOnCompletion = !leaving
+        both.fillMode = leaving ? .forwards : .removed
+        layer.add(both, forKey: "entrance")
+    }
+
+    static func stop(_ view: NSView?) { view?.layer?.removeAnimation(forKey: "entrance") }
+}
+
+/// What the list looked like when it closed. It fades away in its place, while the list itself is gone and can open again.
+@MainActor
+private final class Farewell {
+    private let window: NSPanel, shade: NSPanel
+    private var isDone = false
+
+    init?(of panel: NSPanel, shade: NSPanel, in window: NSPanel) {
+        guard let view = panel.contentView, let look = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: look)
+        (self.window, self.shade) = (window, shade)
+        let host = NSView(frame: view.bounds)
+        host.wantsLayer = true
+        host.layer?.contents = look.cgImage
+        window.ignoresMouseEvents = true
+        window.level = panel.level
+        window.setFrame(panel.frame, display: false)
+        window.contentView = host
+        window.orderFrontRegardless()
+        // It is on the screen before the list goes.
+        window.displayIfNeeded()
+        CATransaction.flush()
+    }
+
+    func leave() {
+        Entrance.play(window.contentView, leaving: true)
+        Entrance.play(shade.contentView, top: ShadeView.margin, leaving: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Entrance.leaves) { [self] in
+            guard !isDone else { return }
+            shade.orderOut(nil)
+            end()
+        }
+    }
+
+    /// Also when the list opens again meanwhile.
+    func end() {
+        isDone = true
+        Entrance.stop(shade.contentView)
+        window.orderOut(nil)
+        window.contentView = nil
     }
 }
 
@@ -70,9 +157,14 @@ private final class ShadeView: NSView {
 final class Windows: NSObject, NSWindowDelegate, ListWindow {
     private let model: AppModel
     private let panel = KeyPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-    private let pill = Windows.overlay(), glow = Windows.overlay(), shade = Windows.overlay()
+    private let pill = Windows.overlay(), glow = Windows.overlay(), shade = Windows.overlay(), last = Windows.overlay()
     private var item: NSStatusItem?
     private var panelHeight: CGFloat = 0
+    /// While the list changes its height, the window has room for all of it, and the list alone moves. Two things that move together never meet exactly.
+    private var isRoomy = false
+    private var farewell: Farewell?
+    /// You clicked to open the list, so it comes out of the notch. By shortcut it is just there.
+    private var isClicked = false
     /// How tall the list can be.
     private var space: CGFloat = 0
     /// From the top left corner of the list to the mouse that drags it.
@@ -99,7 +191,7 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
         panel.delegate = self
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
         panel.collectionBehavior = Windows.everywhere
@@ -159,7 +251,7 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
 
     private func build(_ notch: Notch) {
         let view = ClickView(rootView: Pill(model: model, notch: notch.frame.size))
-        view.click = { [weak self] in self?.toggle() }
+        view.click = { [weak self] in self?.click() }
         view.sizingOptions = []
         pill.contentView = view
         pill.level = .statusBar + 2
@@ -226,7 +318,14 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
 
     // MARK: The list
 
-    @objc private func clickItem() { toggle() }
+    @objc private func clickItem() { click() }
+
+    private func click() {
+        isClicked = true
+        toggle()
+        // The window follows the model a moment later.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.isClicked = false }
+    }
 
     func toggle() {
         // The click that closed the list just now is not a click to open it again.
@@ -238,10 +337,12 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
         guard model.isOpen else {
             if panel.isVisible {
                 closedAt = .now
+                farewell = Motion.isOff ? nil : Farewell(of: panel, shade: shade, in: last)
                 panel.orderOut(nil)
                 panel.contentView = nil
-                shade.orderOut(nil)
+                if let farewell { farewell.leave() } else { shade.orderOut(nil) }
                 grip = nil
+                isRoomy = false
             }
             return
         }
@@ -253,6 +354,8 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
         if panel.isVisible { return arrange() }
         guard let place = place() else { return }
         space = place.space
+        farewell?.end()
+        farewell = nil
         let view = PanelHost(rootView: panelView)
         view.sizingOptions = []
         panel.contentView = view
@@ -263,15 +366,37 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
         // Pinned before it opened: the app just started, and nobody asked for the keys.
         if isPinned { panel.orderFrontRegardless() } else { focus() }
         panel.makeFirstResponder(nil)
+        if isClicked, !Motion.isOff {
+            Entrance.play(view)
+            Entrance.play(shade.contentView, top: ShadeView.margin)
+        }
     }
 
-    private var panelView: PanelView { PanelView(model: model, maxHeight: space) { [weak self] height in self?.resize(height) } }
+    private var panelView: PanelView {
+        PanelView(model: model, maxHeight: space) { [weak self] height in self?.resize(height) } drawn: { [weak shade = shade.contentView as? ShadeView] height in shade?.height = height }
+    }
 
     private func resize(_ height: CGFloat) {
         guard height > 0, height != panelHeight else { return }
         panelHeight = height
         arrange()
-        DispatchQueue.main.async { [panel] in panel.invalidateShadow() }
+    }
+
+    func makeRoom() {
+        guard panel.isVisible, !isRoomy else { return }
+        isRoomy = true
+        arrange()
+        takeRoom(after: 0.4)
+    }
+
+    /// Nothing moves any more: the window is as tall as the list again.
+    private func takeRoom(after wait: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, isRoomy else { return }
+            if model.motion != nil { return takeRoom(after: 0.1) }
+            isRoomy = false
+            arrange()
+        }
     }
 
     /// Puts the list in its place. A new `space` can change its height, which comes back through `resize`.
@@ -281,13 +406,12 @@ final class Windows: NSObject, NSWindowDelegate, ListWindow {
             space = place.space
             (panel.contentView as? PanelHost<PanelView>)?.rootView = panelView
         }
-        let frame = CGRect(x: place.corner.x, y: place.corner.y - panelHeight, width: PanelView.width, height: panelHeight)
-        guard frame != panel.frame else { return }
-        panel.setFrame(frame, display: true)
-        placeShade()
+        func frame(_ height: CGFloat) -> CGRect { CGRect(x: place.corner.x, y: place.corner.y - height, width: PanelView.width, height: height) }
+        // The shade always has room for the tallest list.
+        let room = max(space, panelHeight), all = frame(room).insetBy(dx: -ShadeView.margin, dy: -ShadeView.margin), list = frame(isRoomy ? room : panelHeight)
+        if list != panel.frame { panel.setFrame(list, display: true) }
+        if all != shade.frame { shade.setFrame(all, display: true) }
     }
-
-    private func placeShade() { shade.setFrame(panel.frame.insetBy(dx: -ShadeView.margin, dy: -ShadeView.margin), display: true) }
 
     /// The top left corner of the list, and the space below it: where you put it, or else under the notch or the icon.
     private func place() -> (corner: CGPoint, space: CGFloat)? {

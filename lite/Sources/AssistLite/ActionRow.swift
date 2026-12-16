@@ -18,12 +18,13 @@ struct ActionRow<Content: View>: View {
                 .background {
                     // The gray goes under the light, so the pointer never hides what is selected.
                     ZStack {
-                        if isSelected { theme.selected }
-                        if isPicked { SelectionGlow() }
+                        theme.selected.isCursor(isSelected)
+                        SelectionGlow().paced(isPicked ? Motion.light : Motion.leave) { $0.opacity(isPicked ? 1 : 0) }
                     }
                     .clipShape(.rect(cornerRadius: 8))
                 }
-                .overlay(alignment: .topLeading) { if isPicked { SelectedMark() } }
+                .overlay { CursorRing(isOn: isSelected && model.isByKey) }
+                .overlay(alignment: .topLeading) { if isPicked { SelectedMark().transition(Soft.mark) } }
         }
         .buttonStyle(.plain).help(row.subject.key.description)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -39,6 +40,14 @@ struct ActionRow<Content: View>: View {
     }
 }
 
+/// The gray of the cursor is faint, so the arrow keys give it a ring. The pointer does not need one.
+struct CursorRing: View {
+    var isOn: Bool
+    @Environment(\.theme) private var theme
+
+    var body: some View { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.focus, lineWidth: 1.5).isCursor(isOn).allowsHitTesting(false) }
+}
+
 /// Selecting with the pointer, but not when the list scrolls under a pointer at rest.
 struct Selects: ViewModifier {
     var model: AppModel
@@ -49,7 +58,7 @@ struct Selects: ViewModifier {
         content.onContinuousHover { phase in
             guard case .active = phase else { return }
             let now = NSEvent.mouseLocation
-            if now != Selects.last, model.selected != stop { model.selected = stop }
+            if now != Selects.last { model.point(at: stop) }
             Selects.last = now
         }
     }

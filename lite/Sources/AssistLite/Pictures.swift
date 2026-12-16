@@ -9,13 +9,14 @@ enum Pictures {
 
     static func write(to folder: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Motion.isStill = true
         // Opening a row saves the list. Keep the made-up one away from yours.
         let home = FileManager.default.temporaryDirectory.appending(path: "assist-lite-pictures-\(ProcessInfo.processInfo.processIdentifier)")
         setenv("ASSIST_LITE_HOME", home.path, 1)
         defer { try? FileManager.default.removeItem(at: home) }
         // Settings changed for a picture are not for the next one.
         defer { UserDefaults().removePersistentDomain(forName: "pictures") }
-        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1000, _ change: (AppModel) -> Void = { _ in }) throws {
+        func panel(_ name: String, dark: Bool = false, maxHeight: CGFloat = 1100, _ change: (AppModel) -> Void = { _ in }) throws {
             UserDefaults().removePersistentDomain(forName: "pictures")
             let model = sample()
             model.open()
@@ -42,7 +43,18 @@ enum Pictures {
                 $0.pretend(selecting: [Key("acme/web", 497), Key("acme/web", 496), Key("acme/web", 495)])
                 $0.selected = .row(Key("acme/web", 495))
             }
+            // Snoozed, with the way back. The arrow keys moved the cursor, so it has a ring.
+            try panel("list-undo" + (dark ? "-dark" : ""), dark: dark) { model in
+                if let row = model.walk.first(where: { $0.id.number == 482 }) { model.run(.snooze, on: row) }
+                model.pretend(keyedTo: .row(Key("acme/api", 490)))
+            }
         }
+        try panel("list-undo-many") { model in
+            model.pretend(selecting: [Key("acme/api", 482), Key("acme/api", 490)])
+            if let row = model.walk.first(where: { $0.id.number == 482 }) { model.run(.snooze, on: row) }
+        }
+        try panel("list-selected-refused") { $0.pretend(selecting: [Key("acme/api", 482)], refused: "Unselect acme/api first") }
+        try panel("list-selected-scrolls", maxHeight: 420) { $0.pretend(selecting: [Key("acme/api", 482)]) }
         try panel("list-keys-copied") { $0.toggleKeys(); $0.pretend(hasCopied: true) }
         try panel("list-scrolls", maxHeight: 420)
         try panel("list-command") { $0.holdsCommand = true }
@@ -69,7 +81,7 @@ enum Pictures {
         try panel("list-short-keys", maxHeight: Spot.least) { $0.togglePin(); $0.toggleKeys() }
         try panel("list-pinned-command") { $0.togglePin(); $0.holdsCommand = true }
         try panel("settings-pinned") { $0.togglePin(); $0.page = .settings }
-        try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty did not open.") }
+        try panel("chat-trouble") { $0.pretend(chatTrouble: "Ghostty didn’t open. Choose another terminal, or open Ghostty and try the chat again.") }
         try panel("list-refreshing") { $0.pretend(isChecking: true, checkedAt: now - 30) }
         try panel("offline") { $0.pretend(trouble: .offline, checkedAt: now - 250) }
         try panel("limited") { $0.pretend(trouble: .limited(until: now + 900), checkedAt: now - 130) }
