@@ -47,3 +47,4 @@ list only finds what it names, so together they catch common breaks but prove no
    ```
 4. **It contacts only GitHub, and has no analytics.** The API is `api.github.com`, and profile
    pictures come from `*.githubusercontent.com`. Your browser and `claude` make their own connections.
+5. **No third-party packages.**

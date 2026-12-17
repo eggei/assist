@@ -31,5 +31,9 @@ never 4 "analytics or crash reports" 'Analytics|Telemetry|Crashlytics|Sentry|Mix
 found=$(grep -rnoHE --include='*.swift' '[a-z]+://[^/"\\ ]+' lite/Sources | grep -vE '://(api\.)?github\.com$')
 [ -z "$found" ] || report 4 "an address that is not GitHub's" "$found"
 
+# Rule 5: no third-party packages.
+never 5 "Package.swift takes in a package, a binary or flags of its own" '\.package\(|binaryTarget|unsafeFlags'
+[ ! -e lite/Package.resolved ] || report 5 "there is a list of downloaded packages" lite/Package.resolved
+
 [ "$failed" = 0 ] || { echo "See the rules of assist lite in SECURITY.md."; exit 1; }
 echo "Nothing on the list of assist lite's rules was found."
