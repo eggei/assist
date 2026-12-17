@@ -91,6 +91,15 @@ none "another way to reach the network" "$(
 )"
 needs $APP/Avatars.swift 'guard let url, url.scheme == "https", url.host?.hasSuffix(".githubusercontent.com") == true'
 
+rule 5 "No third-party packages"
+none "lite/Package.swift takes in a package or a binary" "$(grep -nE '\.(package|product|binaryTarget|plugin)\(' lite/Package.swift || true)"
+none "there is a list of downloaded packages" "$(ls lite/Package.resolved 2>/dev/null || true)"
+# A framework of macOS that is new here can be added to the list.
+none "an import that is not a known framework of macOS" "$(
+  found '^[^:]*:[0-9]+:[[:space:]]*(@[^ ]+ +)*([a-z]+ +)?import ' \
+    'import (Accessibility|AppKit|Carbon\.HIToolbox|CoreGraphics|Foundation|LiteCore|Network|Observation|ServiceManagement|SwiftUI|UniformTypeIdentifiers)$'
+)"
+
 if ((failed)); then
   echo "A rule of assist lite is broken. The rules are in SECURITY.md."
   exit 1
