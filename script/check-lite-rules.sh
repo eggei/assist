@@ -79,6 +79,10 @@ needs $APP/GitHub.swift 'config.urlCache = nil'
 needs $APP/GitHub.swift 'session = URLSession(configuration: config)'
 none "a session can keep answers on disk" "$(found 'URLSession\.shared|URLSessionConfiguration\.(default|background)' | grep -aF "$APP/GitHub.swift:" || true)"
 
+rule 3 "It only reads from GitHub, never writes"
+none "a request is not a plain GET" "$(found 'httpMethod|httpBody|[uU]pload(Task)?\(|webSocketTask')"
+none "gh does more than give the token" "$(gh_commands)"
+
 if ((failed)); then
   echo "A rule of assist lite is broken. The rules are in SECURITY.md."
   exit 1
