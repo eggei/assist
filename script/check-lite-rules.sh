@@ -35,5 +35,14 @@ found=$(grep -rnoHE --include='*.swift' '[a-z]+://[^/"\\ ]+' lite/Sources | grep
 never 5 "Package.swift takes in a package, a binary or flags of its own" '\.package\(|binaryTarget|unsafeFlags'
 [ ! -e lite/Package.resolved ] || report 5 "there is a list of downloaded packages" lite/Package.resolved
 
+# Rule 6: it never watches your typing in other apps, and never asks for Accessibility, Input
+# Monitoring, Screen Recording or Full Disk Access.
+never 6 "keys typed in other apps are read" \
+  'addGlobalMonitorForEvents.*(key|flagsChanged|\.any)|EventTap|tapCreate|IOHID|ListenEventAccess|keyState\(|GetKeys\('
+never 6 "other apps are controlled, which needs Accessibility" 'AXIsProcessTrusted|AXUIElement|AXObserver|kAXTrusted|PostEventAccess|System Events'
+never 6 "the screen is captured, which needs Screen Recording" \
+  'ScreenCaptureKit|SCStream|SCShareable|SCScreenshot|CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream|ScreenCaptureAccess'
+never 6 "a privacy setting is opened or read" 'Privacy_|com\.apple\.TCC|TCC\.db|x-apple\.systempreferences'
+
 [ "$failed" = 0 ] || { echo "See the rules of assist lite in SECURITY.md."; exit 1; }
 echo "Nothing on the list of assist lite's rules was found."
