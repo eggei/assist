@@ -1,4 +1,5 @@
 import AppKit
+import LiteCore
 import Observation
 import SwiftUI
 
@@ -16,7 +17,7 @@ final class Avatars {
     }
 
     private func load(_ login: String, at url: URL?) {
-        guard let url, url.scheme == "https", url.host?.hasSuffix(".githubusercontent.com") == true, Date.now.timeIntervalSince(asked[login] ?? .distantPast) > 300 else { return }
+        guard let url, isAvatar(url), Date.now.timeIntervalSince(asked[login] ?? .distantPast) > 300 else { return }
         asked[login] = .now
         Task {
             let small = url.appending(queryItems: [URLQueryItem(name: "s", value: "48")])

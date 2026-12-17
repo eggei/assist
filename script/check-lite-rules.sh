@@ -24,5 +24,12 @@ never 2 "the code that holds the token logs or saves something" 'print\(|NSLog|o
 never 3 "a request that is not a plain GET" 'httpMethod|httpBody|[uU]pload|webSocket|"(POST|PUT|PATCH|DELETE)"'
 never 3 "gh is asked for more than the token" '(^|[^[:alnum:]])gh[^[:alnum:]]+(api|pr|issue|repo|release|gist|workflow|label|secret)([^[:alnum:]]|$)'
 
+# Rule 4: it contacts only GitHub, and has no analytics.
+never 4 "another way to reach the network" \
+  'NWConnection|NWListener|NWBrowser|NSURLConnection|CFSocket|CFStream|CFHTTP|getaddrinfo|[^[:alnum:]_.]socket\(|WebView|AsyncImage|SFSafari'
+never 4 "analytics or crash reports" 'Analytics|Telemetry|Crashlytics|Sentry|Mixpanel|Amplitude|PostHog|Firebase'
+found=$(grep -rnoHE --include='*.swift' '[a-z]+://[^/"\\ ]+' lite/Sources | grep -vE '://(api\.)?github\.com$')
+[ -z "$found" ] || report 4 "an address that is not GitHub's" "$found"
+
 [ "$failed" = 0 ] || { echo "See the rules of assist lite in SECURITY.md."; exit 1; }
 echo "Nothing on the list of assist lite's rules was found."

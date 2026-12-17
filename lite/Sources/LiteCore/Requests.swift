@@ -21,3 +21,6 @@ public enum GitHubAPI {
         return request
     }
 }
+
+/// True for a profile picture's address, which is on GitHub's servers for pictures.
+public func isAvatar(_ url: URL) -> Bool { url.scheme == "https" && url.host?.hasSuffix(".githubusercontent.com") == true }

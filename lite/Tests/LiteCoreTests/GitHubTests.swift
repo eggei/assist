@@ -149,3 +149,16 @@ import FoundationNetworking
         #expect(request.httpBodyStream == nil)
     }
 }
+
+/// Rule 4 in SECURITY.md: assist lite contacts only GitHub. Profile pictures come from *.githubusercontent.com.
+@Suite struct OnlyGitHub {
+    @Test(arguments: ["https://avatars.githubusercontent.com/u/1?v=4", "https://avatars.githubusercontent.com/octocat"])
+    func pictures(_ address: String) throws { #expect(isAvatar(try #require(URL(string: address)))) }
+
+    @Test(arguments: [
+        "http://avatars.githubusercontent.com/u/1", "https://githubusercontent.com/u/1", "https://evilgithubusercontent.com/u/1",
+        "https://avatars.githubusercontent.com.evil.com/u/1", "https://avatars.githubusercontent.com@evil.com/u/1",
+        "https://evil.com/avatars.githubusercontent.com/u/1", "https://evil.com/?.githubusercontent.com", "ftp://avatars.githubusercontent.com/u/1",
+    ])
+    func noOtherPictures(_ address: String) throws { #expect(!isAvatar(try #require(URL(string: address)))) }
+}
