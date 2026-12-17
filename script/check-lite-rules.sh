@@ -100,6 +100,17 @@ none "an import that is not a known framework of macOS" "$(
     'import (Accessibility|AppKit|Carbon\.HIToolbox|CoreGraphics|Foundation|LiteCore|Network|Observation|ServiceManagement|SwiftUI|UniformTypeIdentifiers)$'
 )"
 
+rule 6 "It never watches your typing in other apps, and never asks for Accessibility, Input Monitoring, Screen Recording or Full Disk Access"
+none "events of other apps that are not clicks" "$(
+  found 'addGlobalMonitorForEvents' 'addGlobalMonitorForEvents\(matching: \[(\.(left|right|other)Mouse(Down|Up)(, )?)+\]\)'
+)"
+none "a way to read keys anywhere, which can need Input Monitoring" "$(found 'CGEventTap|tapCreate|ListenEventAccess|IOHID|keyState\(|[^A-Za-z.]GetKeys\(')"
+none "a way to control other apps, which needs Accessibility" "$(found 'AXIsProcessTrusted|AXUIElement|AXObserver|PostEventAccess|System Events')"
+none "a way to see the screen, which needs Screen Recording" "$(
+  found 'ScreenCapture|SCStream|SCShareableContent|SCScreenshotManager|CGWindowListCreateImage|CGDisplayCreateImage|CGDisplayStream'
+)"
+none "a request for a permission in System Settings" "$(found 'Privacy_(Accessibility|ListenEvent|ScreenCapture|AllFiles)|com\.apple\.TCC')"
+
 if ((failed)); then
   echo "A rule of assist lite is broken. The rules are in SECURITY.md."
   exit 1
