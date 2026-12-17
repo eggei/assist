@@ -65,6 +65,20 @@ none "a shell runs something new" "$(
     '\["-lc", ("command -v gh"|terminalCommand\(own, script: script\.path\))\]|\\\(shellQuoted\(shell\)\) -lic \\\(shellQuoted\(\$0\)\)'
 )"
 
+rule 2 "The GitHub token stays in memory and goes only to api.github.com"
+none "the token is used outside GitHub.swift" "$(found 'CLI\.token|Authorization|Bearer|"token"' | outside $APP/GitHub.swift)"
+header=$(found 'Authorization')
+[[ $(grep -c . <<<"$header") -le 1 ]] || none "the token is sent from more than one place" "$header"
+none "GitHub.swift, which holds the token, saves or prints something" "$(
+  found 'UserDefaults|\.write\(|createFile|forWriting|print\(|NSLog|Logger|os_log|SecItem' | grep -aF "$APP/GitHub.swift:" || true
+)"
+needs $APP/GitHub.swift 'private var token: String?'
+needs $APP/GitHub.swift 'guard let url, url.host == "api.github.com" else { throw'
+needs $APP/GitHub.swift 'let config = URLSessionConfiguration.ephemeral'
+needs $APP/GitHub.swift 'config.urlCache = nil'
+needs $APP/GitHub.swift 'session = URLSession(configuration: config)'
+none "a session can keep answers on disk" "$(found 'URLSession\.shared|URLSessionConfiguration\.(default|background)' | grep -aF "$APP/GitHub.swift:" || true)"
+
 if ((failed)); then
   echo "A rule of assist lite is broken. The rules are in SECURITY.md."
   exit 1

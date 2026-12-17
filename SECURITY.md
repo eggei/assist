@@ -33,3 +33,4 @@ and is no proof.
 
 1. **Chat never checks out a branch or runs anything from a PR.** It opens your checkout as it is and
    gives Claude the link.
+2. **The GitHub token stays in memory and goes only to `api.github.com`.**
