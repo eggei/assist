@@ -83,6 +83,14 @@ rule 3 "It only reads from GitHub, never writes"
 none "a request is not a plain GET" "$(found 'httpMethod|httpBody|[uU]pload(Task)?\(|webSocketTask')"
 none "gh does more than give the token" "$(gh_commands)"
 
+rule 4 "It contacts only GitHub, and has no analytics"
+none "an address that is not GitHub's" "$(found '[a-z]://' 'https://(api\.)?github\.com["/]|hasPrefix\("https://"\)')"
+none "a request outside GitHub.swift and Avatars.swift" "$(found 'URLSession|URLRequest' | outside $APP/GitHub.swift $APP/Avatars.swift)"
+none "another way to reach the network" "$(
+  found 'NWConnection|NWListener|NWBrowser|NSURLConnection|CFSocket|CFStream|CFHTTP|getaddrinfo|[^A-Za-z.]socket\(|WKWebView|AsyncImage|contentsOf: *URL\(string:'
+)"
+needs $APP/Avatars.swift 'guard let url, url.scheme == "https", url.host?.hasSuffix(".githubusercontent.com") == true'
+
 if ((failed)); then
   echo "A rule of assist lite is broken. The rules are in SECURITY.md."
   exit 1
