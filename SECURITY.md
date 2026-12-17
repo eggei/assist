@@ -32,3 +32,6 @@ them in two ways. Tests in [`lite/Tests`](lite/Tests) check what the code does, 
 request may go. [`script/check-lite-rules.sh`](script/check-lite-rules.sh) fails when the code uses
 something on its list of what must never appear. The tests only see the code they call, and the
 list only finds what it names, so together they catch common breaks but prove nothing.
+
+1. **Chat never checks out a branch or runs anything from a PR.** It opens your checkout as it is and
+   gives Claude the link.

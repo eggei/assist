@@ -10,5 +10,10 @@ report() { printf 'Rule %s is broken: %s\n%s\n' "$1" "$2" "$(sed 's/^/  /' <<<"$
 # never RULE REASON PATTERN [FILES]: the rule is broken where PATTERN (grep -E) is in the Swift code.
 never() { local found; found=$(grep -rnHE --include='*.swift' -e "$3" ${4:-$code}); [ $? = 1 ] || report "$1" "$2" "$found"; }
 
+# Rule 1: Chat never checks out a branch or runs anything from a PR.
+changes='checkout|switch|fetch|pull|reset|restore|clone|worktree|merge|rebase|stash|clean|apply|am|cherry-pick|submodule'
+never 1 "git is asked to change a checkout" "(^|[^[:alnum:]])git([^[:alnum:]].*\"|( [^\"]*)? )($changes)([^[:alnum:]-]|$)"
+never 1 "the code of a PR is fetched" 'pr"?,? +"?checkout|refs/pull|pull/[^ ]*/head'
+
 [ "$failed" = 0 ] || { echo "See the rules of assist lite in SECURITY.md."; exit 1; }
 echo "Nothing on the list of assist lite's rules was found."
