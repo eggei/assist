@@ -44,6 +44,27 @@ needs() {
   [[ $(grep -aF "$1:" <<<"$code") == *"$2"* ]] || none "this is missing in $1" "$2"
 }
 
+rule 1 "Chat never checks out a branch or runs anything from a PR"
+none "git does more than read the remotes and the folder of a checkout" "$(
+  found '[^A-Za-z]git\(|/git"|["&;|] *git [a-z-]' \
+    'func git\(|git\(folder, "(config", "--get-regexp|rev-parse", "--show-toplevel)"|CLI\.run\("/usr/bin/git", \["-C", folder\] \+ arguments\)'
+)"
+# gh_commands: every use of gh but asking for the token, looking for gh, and the commands the list shows to people without a login.
+gh_commands() {
+  found '["&;|] *gh [a-z]|[/ "(]gh[",]' \
+    'run\(gh, \["auth", "token", "--hostname", "github\.com"\]\)|"command -v gh"|let usual = \[[^]]*\]|"brew install gh"|"gh auth login"'
+}
+none "gh does more than give the token" "$(gh_commands)"
+none "a program is started outside CLI in GitHub.swift" "$(
+  found '[^A-Za-z]Process\(|NSUser[A-Za-z]*Task|NSAppleScript|OSAScript|posix_spawn|popen\(|[^A-Za-z.]system\(|[^A-Za-z.]exec[lv][a-zA-Z]*\(|do shell script' |
+    outside $APP/GitHub.swift
+)"
+none "a new program is started" "$(found '"[^" ]*/s?bin/[^"]*"' '"/usr/bin/(git|osascript)"|"/bin/zsh"|let usual = \[[^]]*\]')"
+none "a shell runs something new" "$(
+  found '\["-[a-z]*c"| -l?i?c \\\(' \
+    '\["-lc", ("command -v gh"|terminalCommand\(own, script: script\.path\))\]|\\\(shellQuoted\(shell\)\) -lic \\\(shellQuoted\(\$0\)\)'
+)"
+
 if ((failed)); then
   echo "A rule of assist lite is broken. The rules are in SECURITY.md."
   exit 1

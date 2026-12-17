@@ -30,3 +30,6 @@ about assist, such as where its token goes, is not about assist lite.
 No change to assist lite may break these rules, and only the maintainer changes a rule. CI looks for
 breaks with [`script/check-lite-rules.sh`](script/check-lite-rules.sh), which catches the obvious ones
 and is no proof.
+
+1. **Chat never checks out a branch or runs anything from a PR.** It opens your checkout as it is and
+   gives Claude the link.
