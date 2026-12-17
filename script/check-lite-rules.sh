@@ -20,5 +20,9 @@ never 2 "a secret in the keychain, or a token for other programs" 'SecItem|SecKe
 never 2 "the code that holds the token logs or saves something" 'print\(|NSLog|os_log|Logger|UserDefaults|\.write\(|createFile|forWriting' \
   "lite/Sources/AssistLite/GitHub.swift lite/Sources/LiteCore/Requests.swift"
 
+# Rule 3: it only reads from GitHub, never writes.
+never 3 "a request that is not a plain GET" 'httpMethod|httpBody|[uU]pload|webSocket|"(POST|PUT|PATCH|DELETE)"'
+never 3 "gh is asked for more than the token" '(^|[^[:alnum:]])gh[^[:alnum:]]+(api|pr|issue|repo|release|gist|workflow|label|secret)([^[:alnum:]]|$)'
+
 [ "$failed" = 0 ] || { echo "See the rules of assist lite in SECURITY.md."; exit 1; }
 echo "Nothing on the list of assist lite's rules was found."

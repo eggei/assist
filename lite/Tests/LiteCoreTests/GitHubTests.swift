@@ -138,3 +138,14 @@ import FoundationNetworking
         #expect(GitHubAPI.request(url, token: "test-token", tag: nil).allHTTPHeaderFields == ["Authorization": "Bearer test-token"])
     }
 }
+
+/// Rule 3 in SECURITY.md: assist lite only reads from GitHub.
+@Suite struct OnlyReading {
+    @Test(arguments: ["\"abc\"", nil])
+    func aPlainGet(_ tag: String?) throws {
+        let request = GitHubAPI.request(try #require(GitHubAPI.url("/notifications")), token: "test-token", tag: tag)
+        #expect(request.httpMethod == "GET")
+        #expect(request.httpBody == nil)
+        #expect(request.httpBodyStream == nil)
+    }
+}
