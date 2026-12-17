@@ -21,3 +21,12 @@ assist runs on your Mac with your own logins. It's worth knowing what it does wi
   Code session with your own tools and permission prompts. Treat what the PR says with the same
   care as any code you didn't write.
 - **Local data.** Records, diffs, worktrees and logs live in `~/.assist` (or `$ASSIST_HOME`).
+
+## assist lite: security rules
+
+assist lite, the menu bar and notch app in [`lite/`](lite), has its own rules. What this file says
+about assist, such as where its token goes, is not about assist lite.
+
+No change to assist lite may break these rules, and only the maintainer changes a rule. CI looks for
+breaks with [`script/check-lite-rules.sh`](script/check-lite-rules.sh), which catches the obvious ones
+and is no proof.
