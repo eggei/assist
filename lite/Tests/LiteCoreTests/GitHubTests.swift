@@ -1,6 +1,10 @@
 import Foundation
 import Testing
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @testable import LiteCore
 
 @Suite struct Mentions {
@@ -107,5 +111,30 @@ import Testing
         #expect(Interval.fiveMinutes.isRecent(now - 310, now: now))
         #expect(!Interval.fiveMinutes.isRecent(now - 400, now: now))
         #expect(!Interval.minute.isRecent(nil, now: now))
+    }
+}
+
+/// Rule 2 in SECURITY.md: the token goes only to api.github.com.
+@Suite struct TheToken {
+    @Test(arguments: [
+        ("/user", "https://api.github.com/user"),
+        ("/repos/acme/web/pulls?per_page=100", "https://api.github.com/repos/acme/web/pulls?per_page=100"),
+        ("https://api.github.com/repositories/1/pulls?page=2", "https://api.github.com/repositories/1/pulls?page=2"),
+    ])
+    func goesToTheAPI(_ path: String, _ address: String) { #expect(GitHubAPI.url(path)?.absoluteString == address) }
+
+    @Test(arguments: [
+        "https://github.com/acme/web", "https://uploads.github.com/x", "https://api.github.com.evil.com/user", "https://evil.com/api.github.com/user",
+        "https://api.github.com@evil.com/user", "https://api.github.com:443@evil.com/user", "http://api.github.com/user", "https://evil.com",
+        ".evil.com/user", "@evil.com/user", ":443@evil.com/user", "HTTPS://evil.com/user",
+    ])
+    func goesNowhereElse(_ path: String) { #expect(GitHubAPI.url(path) == nil) }
+
+    @Test func onlyInItsHeader() throws {
+        let url = try #require(GitHubAPI.url("/user"))
+        let request = GitHubAPI.request(url, token: "test-token", tag: "\"abc\"")
+        #expect(request.url == url)
+        #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer test-token", "If-None-Match": "\"abc\""])
+        #expect(GitHubAPI.request(url, token: "test-token", tag: nil).allHTTPHeaderFields == ["Authorization": "Bearer test-token"])
     }
 }

@@ -78,11 +78,8 @@ actor GitHub {
     }
 
     private func send(_ path: String, tag: String?) async throws -> Answer {
-        let url = path.hasPrefix("https://") ? URL(string: path) : URL(string: "https://api.github.com" + path)
-        guard let url, url.host == "api.github.com" else { throw Trouble.failed("Bad address.") }
-        var request = URLRequest(url: url)
-        request.setValue("Bearer \(token ?? "")", forHTTPHeaderField: "Authorization")
-        if let tag { request.setValue(tag, forHTTPHeaderField: "If-None-Match") }
+        guard let url = GitHubAPI.url(path) else { throw Trouble.failed("Bad address.") }
+        let request = GitHubAPI.request(url, token: token ?? "", tag: tag)
 
         let data: Data, response: URLResponse
         do { (data, response) = try await session.data(for: request) } catch is CancellationError { throw CancellationError() } catch { throw Trouble.offline }

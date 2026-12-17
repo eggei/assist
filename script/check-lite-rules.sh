@@ -15,5 +15,10 @@ changes='checkout|switch|fetch|pull|reset|restore|clone|worktree|merge|rebase|st
 never 1 "git is asked to change a checkout" "(^|[^[:alnum:]])git([^[:alnum:]].*\"|( [^\"]*)? )($changes)([^[:alnum:]-]|$)"
 never 1 "the code of a PR is fetched" 'pr"?,? +"?checkout|refs/pull|pull/[^ ]*/head'
 
+# Rule 2: the GitHub token stays in memory and goes only to api.github.com.
+never 2 "a secret in the keychain, or a token for other programs" 'SecItem|SecKeychain|kSecClass|GH_TOKEN|GITHUB_TOKEN'
+never 2 "the code that holds the token logs or saves something" 'print\(|NSLog|os_log|Logger|UserDefaults|\.write\(|createFile|forWriting' \
+  "lite/Sources/AssistLite/GitHub.swift lite/Sources/LiteCore/Requests.swift"
+
 [ "$failed" = 0 ] || { echo "See the rules of assist lite in SECURITY.md."; exit 1; }
 echo "Nothing on the list of assist lite's rules was found."
