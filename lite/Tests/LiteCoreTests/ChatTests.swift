@@ -108,3 +108,45 @@ private func run(_ program: String, _ arguments: [String]) throws -> String {
         #expect(terminalCommand("kitty ", script: "/tmp/a b") == "kitty '/tmp/a b'")
     }
 }
+
+/// Rule 1 in SECURITY.md: a chat opens your checkout as it is and runs only the chat command.
+@Suite struct ChatsLeaveTheCheckout {
+    @Test(arguments: ["claude", "claude --model opus", "codex"], [false, true])
+    func noGitAndNoGH(_ command: String, _ isAgain: Bool) {
+        for saved in [nil, chat] {
+            let lines = ChatCommand(command).lines(chatPrompt(link, stack: 7), chat: saved, isAgain: isAgain)
+            #expect(lines.allSatisfy { $0.hasPrefix(command + " ") }, "every line is the chat command")
+            let script = chatScript(lines, in: "/tmp/web", shell: "/bin/zsh", note: "/tmp/web.window", title: "acme/web#2")
+            for text in lines + [script] { #expect(text.firstMatch(of: /\b(git|gh)\b/) == nil, "\(text)") }
+        }
+    }
+
+    /// A stand-in shell writes down what it is asked to run, and stand-ins for git and gh write down that they ran.
+    @Test func theScriptRunsOnlyTheChatCommand() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "acme web \(UUID())"), bin = folder.appending(path: "bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let log = shellQuoted(folder.appending(path: "log").path)
+        func tool(_ name: String, _ body: String) throws -> String {
+            let path = bin.appending(path: name).path
+            try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            return path
+        }
+        for name in ["git", "gh"] { _ = try tool(name, "echo \(name) >> \(log)") }
+        // It fails, so the next line runs too.
+        let shell = try tool("shell", "printf '%s ' \"$(pwd)\" \"$@\" >> \(log); echo >> \(log); exit 1")
+        let lines = ChatCommand("claude").lines(chatPrompt(link, stack: nil), chat: chat, isAgain: true)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", chatScript(lines, in: folder.path, shell: shell, note: folder.appending(path: "window").path)]
+        process.environment = ["PATH": "\(bin.path):/usr/bin:/bin"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        #expect(lines.count == 2)
+        #expect(try String(contentsOfFile: folder.appending(path: "log").path, encoding: .utf8) == lines.map { "\(folder.path) -lic \($0) \n" }.joined())
+    }
+}

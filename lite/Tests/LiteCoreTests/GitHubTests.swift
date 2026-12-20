@@ -1,6 +1,10 @@
 import Foundation
 import Testing
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
 @testable import LiteCore
 
 @Suite struct Mentions {
@@ -108,4 +112,53 @@ import Testing
         #expect(!Interval.fiveMinutes.isRecent(now - 400, now: now))
         #expect(!Interval.minute.isRecent(nil, now: now))
     }
+}
+
+/// Rule 2 in SECURITY.md: the token goes only to api.github.com.
+@Suite struct TheToken {
+    @Test(arguments: [
+        ("/user", "https://api.github.com/user"),
+        ("/repos/acme/web/pulls?per_page=100", "https://api.github.com/repos/acme/web/pulls?per_page=100"),
+        ("https://api.github.com/repositories/1/pulls?page=2", "https://api.github.com/repositories/1/pulls?page=2"),
+    ])
+    func goesToTheAPI(_ path: String, _ address: String) { #expect(GitHubAPI.url(path)?.absoluteString == address) }
+
+    @Test(arguments: [
+        "https://github.com/acme/web", "https://uploads.github.com/x", "https://api.github.com.evil.com/user", "https://evil.com/api.github.com/user",
+        "https://api.github.com@evil.com/user", "https://api.github.com:443@evil.com/user", "http://api.github.com/user", "https://evil.com",
+        ".evil.com/user", "@evil.com/user", ":443@evil.com/user", "HTTPS://evil.com/user",
+    ])
+    func goesNowhereElse(_ path: String) { #expect(GitHubAPI.url(path) == nil) }
+
+    @Test func onlyInItsHeader() throws {
+        let url = try #require(GitHubAPI.url("/user"))
+        let request = GitHubAPI.request(url, token: "test-token", tag: "\"abc\"")
+        #expect(request.url == url)
+        #expect(request.allHTTPHeaderFields == ["Authorization": "Bearer test-token", "If-None-Match": "\"abc\""])
+        #expect(GitHubAPI.request(url, token: "test-token", tag: nil).allHTTPHeaderFields == ["Authorization": "Bearer test-token"])
+    }
+}
+
+/// Rule 3 in SECURITY.md: assist lite only reads from GitHub.
+@Suite struct OnlyReading {
+    @Test(arguments: ["\"abc\"", nil])
+    func aPlainGet(_ tag: String?) throws {
+        let request = GitHubAPI.request(try #require(GitHubAPI.url("/notifications")), token: "test-token", tag: tag)
+        #expect(request.httpMethod == "GET")
+        #expect(request.httpBody == nil)
+        #expect(request.httpBodyStream == nil)
+    }
+}
+
+/// Rule 4 in SECURITY.md: assist lite contacts only GitHub. Profile pictures come from *.githubusercontent.com.
+@Suite struct OnlyGitHub {
+    @Test(arguments: ["https://avatars.githubusercontent.com/u/1?v=4", "https://avatars.githubusercontent.com/octocat"])
+    func pictures(_ address: String) throws { #expect(isAvatar(try #require(URL(string: address)))) }
+
+    @Test(arguments: [
+        "http://avatars.githubusercontent.com/u/1", "https://githubusercontent.com/u/1", "https://evilgithubusercontent.com/u/1",
+        "https://avatars.githubusercontent.com.evil.com/u/1", "https://avatars.githubusercontent.com@evil.com/u/1",
+        "https://evil.com/avatars.githubusercontent.com/u/1", "https://evil.com/?.githubusercontent.com", "ftp://avatars.githubusercontent.com/u/1",
+    ])
+    func noOtherPictures(_ address: String) throws { #expect(!isAvatar(try #require(URL(string: address)))) }
 }

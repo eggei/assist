@@ -49,5 +49,7 @@ jobs:
     container: swift:6.2
     steps:
       - uses: actions/checkout@v7
+      - name: Security rules
+        run: script/check-lite-rules.sh
       - name: Test
         run: swift test --package-path lite
