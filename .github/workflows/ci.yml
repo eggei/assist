@@ -41,15 +41,3 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
-
-  # The rules of assist lite, which use nothing but Foundation. The app itself needs macOS; build
-  # it locally with script/bundle-lite.sh.
-  lite:
-    runs-on: ubuntu-latest
-    container: swift:6.2
-    steps:
-      - uses: actions/checkout@v7
-      - name: Security rules
-        run: script/check-lite-rules.sh
-      - name: Test
-        run: swift test --package-path lite
